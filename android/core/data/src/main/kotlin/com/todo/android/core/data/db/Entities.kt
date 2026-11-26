@@ -103,3 +103,27 @@ data class LocalHlcEntity(
     @ColumnInfo(name = "counter") val counter: Long,
     @ColumnInfo(name = "node_id") val nodeId: String,
 )
+
+/**
+ * dsh 降级通道的本地投递队列（§6.1，Room v3）。
+ *
+ * 存在的理由只有一个：让「ack 了但没展示」在结构上不可能发生。
+ * 顺序固定为「落库 → ack → 推进游标 → 展示」，落库失败就不 ack，服务端会重投。
+ * `displayedAt` 为 null 表示还没展示过，补显时只需要扫这一批。
+ */
+@Entity(tableName = "dsh_inbox")
+data class DshInboxEntity(
+    @PrimaryKey @ColumnInfo(name = "msg_id") val msgId: String,
+    @ColumnInfo(name = "seq") val seq: Long,
+    @ColumnInfo(name = "kind") val kind: String,
+    /** 原始 payload JSON，展示时才解析——格式演进了也不用迁移。 */
+    @ColumnInfo(name = "payload") val payload: String,
+    @ColumnInfo(name = "received_at") val receivedAt: Long,
+    /** null = 未展示。 */
+    @ColumnInfo(name = "displayed_at") val displayedAt: Long? = null,
+    /** shown / skipped / failed；null 表示还没尝试过。 */
+    @ColumnInfo(name = "display_result") val displayResult: String? = null,
+    @ColumnInfo(name = "attempts") val attempts: Int = 0,
+    /** 超过这个时刻还没展示就只记账不弹（避免开机补显一堆旧通知）。 */
+    @ColumnInfo(name = "expires_at") val expiresAt: Long,
+)
