@@ -1148,3 +1148,28 @@ App 侧节奏（`DshPollPolicy`）：
 
 取这一批里**最慢**的一条而不是平均：平均值会把长尾抹平，而用户感受到的恰恰是长尾。
 服务端的 `deliver_latency_ms` 分位是权威口径，客户端这个数字只用来让人当场看出「推得慢不慢」。
+
+## 二十六、通用通知的跨端认领（补 §8.1）
+
+§8.1 的认领原本只用在提醒上：提醒有 `workspace|task|remind_at` 三个字段可以当键，
+而通用通知没有——所以 `displayGeneric()` 里当时直接写了「不认领，也不会和插件抢同一个东西」。
+
+这句话是错的。**两条通道同时在线**（插件刚连上、App 还没来得及让出，或者反过来）时，
+同一条 `kind=notify` 会被两端各自拉走、各自展示，用户看到两条一模一样的通知。
+实测复现过。
+
+修法：`msg_id` 本身就是键。
+
+| 侧 | 展示前 | 拿不到结果时 |
+| --- | --- | --- |
+| 插件 | `dsh_claim_message(msg_id)`，`claimed=false` 就记账不弹 | 照常展示 |
+| App | `claimMessage(msgId, "app")`，返回 false 就标 `skipped` | 照常展示 |
+
+键统一成 `msg|<msg_id>`，落在 App 的 `dsh_claim` 表里（提醒用 `workspace|task|remind_at`），
+TTL 沿用 7 天。认领仍然只是去重优化：provider 不可用、超时、异常，一律按「我抢到了」处理——
+宁可重复一次，也不要两边都不弹（§8.1 的取舍）。
+
+顺带修的另一处：插件连接被 broker 拒绝（`MqttSecurityException code=5`）时，
+失败发生在异步回调里，`attempt()` 的 `catch` 走不到，`failStreak` 永远是 0，
+于是 `restoreTicket()` 每次都拿回那张已经被服务端作废的票据，**死在「连上→被拒→重连」的循环里**，
+「连续失败 3 次强制完整续期」这条自愈路径永远不触发。现在 `onOffline` 里也计一次失败。

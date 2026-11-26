@@ -129,6 +129,17 @@ public final class NotifyModule {
             return true;
         }
 
+        // 普通通知也要跨端认领：提醒有 task/remind_at 当键，通知只能靠 msg_id。
+        // 不认领的话，两条通道同时在线时同一条通知会弹两次（实测确实如此）。
+        if (!reminder && todoClient != null && msgId != null && !msgId.isEmpty()) {
+            if (!todoClient.dshClaimMessage(msgId)) {
+                markDone(msgId, false);
+                last = Json.obj("level", level, "title", title, "shown", false);
+                log.i("notify", "通知已由 App 展示，插件跳过 tag=" + tag);
+                if (session != null) session.noteApplied();
+                return true;
+            }
+        }
         boolean shown = sink.show(tag, title, body, level, url);
         markDone(msgId, shown);
         last = Json.obj("level", level, "title", title, "shown", shown);

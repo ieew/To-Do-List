@@ -234,6 +234,13 @@ class ImeTaskProvider : ContentProvider() {
                 out.putBoolean(ImeContract.EXTRA_CLAIMED, claimed)
             }
 
+            ImeContract.METHOD_DSH_CLAIM_MESSAGE -> {
+                val msgId = extras?.getString(ImeContract.EXTRA_MSG_ID)
+                    ?: arg?.trim().orEmpty()
+                val claimed = runBlocking { manager.claimMessage(msgId, "ime") }
+                out.putBoolean(ImeContract.EXTRA_CLAIMED, claimed)
+            }
+
             else -> throw IllegalArgumentException("unsupported dsh method: $method")
         }
         return out

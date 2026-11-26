@@ -60,6 +60,13 @@ object ImeContract {
     /** 插件展示提醒前先认领，抢不到就不弹（防止与 App 重复提醒）。 */
     const val METHOD_DSH_CLAIM = "dsh_claim_reminder"
 
+    /**
+     * 通用消息认领（§8.1）：提醒有 task/remind_at 可以当键，普通通知没有，
+     * 只能用 msg_id。不加这一条，两条通道同时在线时同一条通知会弹两次。
+     */
+    const val METHOD_DSH_CLAIM_MESSAGE = "dsh_claim_message"
+    const val EXTRA_MSG_ID = "msg_id"
+
     // dsh 调用用到的 extras
     const val EXTRA_AVAILABLE = "available"
     const val EXTRA_SERVER = "server"

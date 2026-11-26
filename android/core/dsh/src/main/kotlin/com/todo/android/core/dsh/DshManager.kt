@@ -153,6 +153,29 @@ class DshManager @Inject constructor(
      * 单一展示者：`INSERT OR IGNORE` 成功才返回 true。
      * 输入法插件通过 provider 调用到这里，App 内部也走这里。
      */
+    /**
+     * 通用消息的跨端认领（§8.1）：同一条 msg_id 只允许一端展示。
+     *
+     * 返回 true 表示「我抢到了，可以展示」；false 表示另一端已经在展示。
+     * 认领是去重优化：读不到、异常、超时都按 true 处理（宁可重复一次，也不要都不弹）。
+     */
+    suspend fun claimMessage(msgId: String, source: String): Boolean {
+        if (msgId.isBlank()) return true
+        return try {
+            val rowId = claimDao.claim(
+                DshClaimEntity(
+                    dedupeKey = "msg|$msgId",
+                    claimedAt = System.currentTimeMillis(),
+                    source = source,
+                ),
+            )
+            claimDao.prune(System.currentTimeMillis() - CLAIM_TTL_MS)
+            rowId > 0
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
     suspend fun claimReminder(
         workspaceId: String,
         taskId: String,
