@@ -422,8 +422,10 @@ public final class Session {
         sched.run(new Runnable() {
             @Override
             public void run() {
-                if (!ensureToken() || !ensureDevice()) {
-                    log.w("session", "剪贴板上行跳过：还没登录/设备未就绪");
+                // 必须走 ensureAuth（设备凭证优先）：插件常态是「只有设备凭证、没有账号 token」，
+                // 早先这里调 ensureToken，只看 access/refresh，于是上行永远被判「还没登录」。
+                if (!ensureAuth() || !ensureDevice()) {
+                    log.w("session", "剪贴板上行跳过：授权/设备未就绪");
                     fireStatus();
                     return;
                 }
@@ -1155,7 +1157,7 @@ public final class Session {
     public static final int PROTOCOL = 1;
 
     /** dex 版本号。放在 core 层，JVM 测试才能编译（Kit 依赖 Android，core 不能反向依赖它）。 */
-    public static final String PLUGIN_VERSION = "0.3.25";
+    public static final String PLUGIN_VERSION = "0.3.27";
 
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<String, Object>();

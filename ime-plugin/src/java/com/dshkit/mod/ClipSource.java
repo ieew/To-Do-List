@@ -30,6 +30,8 @@ public final class ClipSource {
     }
 
     public static final int MAX_BYTES = 32 * 1024;
+    /** 同一内容在这个窗口内不重复上行（键盘反复触发 onStartInput 时去抖）。 */
+    private static final long REPEAT_SUPPRESS_MS = 60_000L;
 
     private final Context ctx;
     private final Log log;
@@ -109,6 +111,12 @@ public final class ClipSource {
      * （日志里就是「剪贴板变了但读不到内容」）。所以借 `onStartInput` 这个 IME 活跃的
      * 时机补一次同步 —— 用户复制完通常都会点输入框去粘贴，这一下正好把内容带上去。
      */
+    /** 发送失败时调用：忘掉「已发过」的指纹，让同样的内容还能再试一次。 */
+    public void forgetLastSent() {
+        lastSentFp = "";
+        lastSentAt = 0L;
+    }
+
     public void pushNow() {
         String text = currentText();
         if (text.isEmpty()) {
@@ -116,8 +124,11 @@ public final class ClipSource {
             return;
         }
         String fp = Fingerprint.of(text);
-        if (fp.equals(lastSentFp) || fp.equals(lastRemoteFp)) {
-            log.i("clip", "主动同步：内容没变，跳过");
+        if (fp.equals(lastRemoteFp)) return;
+        // 只做短时去抖：键盘会反复触发 onStartInput，但同一条内容几分钟后仍允许重试，
+        // 否则一旦某次发送失败，这段内容就永远上不去了。
+        if (fp.equals(lastSentFp)
+                && System.currentTimeMillis() - lastSentAt < REPEAT_SUPPRESS_MS) {
             return;
         }
         if (!Fingerprint.fits(text, MAX_BYTES)) {
