@@ -14,9 +14,11 @@ from fastapi import APIRouter, Depends, Header, Query, Request, status
 
 from app.api.deps import get_current_user, get_services
 from app.core_domain.errors import AppError
+from app.features.dsh import apps as dsh_apps
 from app.features.dsh import usecase
 from app.features.dsh.schemas import (
     AckRequest,
+    AppCreateRequest,
     ClipRequest,
     CredentialRefreshRequest,
     PushRequest,
@@ -122,6 +124,7 @@ async def push(
     is_admin = bool(
         admin_token and x_admin_token and constant_time_equals(x_admin_token, admin_token)
     )
+    app_authed = False
     if is_admin:
         if not payload.user_id:
             raise AppError("invalid_request", message="admin 推送必须指定 user_id")
@@ -129,13 +132,23 @@ async def push(
     else:
         if not authorization or not authorization.lower().startswith("bearer "):
             raise AppError("unauthorized")
-        token = authorization.split(" ", 1)[1].strip()
+        token = authorization.split(" ")[-1].strip()
         if not token:
             raise AppError("unauthorized")
-        user_id = decode_access_token(services.settings.jwt_secret, token)
+        # 应用长期凭证（§13 Q4）：持 token 即可代表所属用户推送。
+        # 先于 JWT 解析尝试，因为 dshapp_* 不是 JWT；不设配额，即推即达。
+        app_user = await dsh_apps.resolve(services, token)
+        if app_user is not None:
+            app_authed = True
+            await dsh_apps.touch(services, token)
+            user_id = app_user
+        else:
+            user_id = decode_access_token(services.settings.jwt_secret, token)
         if payload.user_id and payload.user_id != user_id:
             raise AppError("forbidden")
-    return await usecase.push(services, user_id=user_id, payload=payload)
+    return await usecase.push(
+        services, user_id=user_id, payload=payload, skip_rate_limit=app_authed
+    )
 
 
 @router.post("/clip")
@@ -206,3 +219,27 @@ async def state(services: Container, user_id: CurrentUser) -> dict:
 @router.get("/metrics")
 async def metrics(services: Container, user_id: CurrentUser) -> dict:
     return await usecase.metrics(services, user_id)
+
+
+# ---------------------------------------------------------------- 应用凭证
+
+
+@router.post("/apps", status_code=status.HTTP_201_CREATED)
+async def create_app(
+    payload: AppCreateRequest, services: Container, user_id: CurrentUser
+) -> dict:
+    """创建长期推送凭证。明文 token **只在这一次响应里出现**，之后只能撤销重建。"""
+    return await dsh_apps.create(services, user_id=user_id, name=payload.name)
+
+
+@router.get("/apps")
+async def list_apps(services: Container, user_id: CurrentUser) -> dict:
+    return {"apps": await dsh_apps.list_for_user(services, user_id)}
+
+
+@router.delete("/apps/{app_id}")
+async def revoke_app(app_id: str, services: Container, user_id: CurrentUser) -> dict:
+    ok = await dsh_apps.revoke(services, user_id=user_id, app_id=app_id)
+    if not ok:
+        raise AppError("not_found", message="应用不存在或已撤销")
+    return {"revoked": True, "app_id": app_id}
