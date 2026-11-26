@@ -97,6 +97,185 @@ async def latest_task_fields(
     return out
 
 
+def hlc_key(physical_ms: int, counter: int, node_id: str, op_id: str) -> str:
+    """HLC 全序的字符串编码（字典序 = 全序），与 op_log 的 LWW 规则完全一致。
+
+    补零是为了让「位数不同」不影响字典序：13 位毫秒到 2286 年都不会溢出，
+    6 位 counter 足以覆盖同一毫秒内的连续编辑。
+    """
+    return f"{int(physical_ms):013d}:{int(counter):06d}:{node_id}:{op_id}"
+
+
+_INDEX_FIELDS = ("remind_at", "title", "status", "__deleted")
+
+
+async def apply_op_index(conn: aiosqlite.Connection, op: Any) -> None:
+    """把一条已接受的 task op 写进提醒索引（§4.1）。
+
+    **逐字段独立比较**：每个字段带自己的 HLC，只改 title 的 op 不会覆盖 remind_at。
+
+    这里的 `COALESCE(..., '')` 不能省：字段从未被写过时 HLC 是 NULL，而 SQL 里
+    `x > NULL` 求值为 NULL（既不真也不假），`WHERE` 不成立 —— 首次写入会被静默吞掉，
+    索引永远为空、提醒永不触发，而且不报任何错。
+    """
+    if op.entity_type != "task" or op.field not in _INDEX_FIELDS:
+        return
+    key = hlc_key(op.physical_ms, op.counter, op.node_id, op.op_id)
+    ws, tid = str(op.workspace_id), str(op.entity_id)
+
+    if op.field == "remind_at":
+        raw = op.value if isinstance(op.value, str) and op.value.strip() else None
+        ms = parse_rfc3339(raw)
+        await conn.execute(
+            """
+            INSERT INTO dsh_remind_index (workspace_id, task_id, remind_at, remind_hlc, remind_ms)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(workspace_id, task_id) DO UPDATE SET
+              remind_at  = excluded.remind_at,
+              remind_hlc = excluded.remind_hlc,
+              remind_ms  = excluded.remind_ms
+            WHERE excluded.remind_hlc > COALESCE(dsh_remind_index.remind_hlc, '')
+            """,
+            (ws, tid, raw, key, ms),
+        )
+    elif op.field == "title":
+        title = op.value if isinstance(op.value, str) else None
+        await conn.execute(
+            """
+            INSERT INTO dsh_remind_index (workspace_id, task_id, title, title_hlc)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(workspace_id, task_id) DO UPDATE SET
+              title     = excluded.title,
+              title_hlc = excluded.title_hlc
+            WHERE excluded.title_hlc > COALESCE(dsh_remind_index.title_hlc, '')
+            """,
+            (ws, tid, title, key),
+        )
+    elif op.field == "status":
+        status = op.value if isinstance(op.value, str) else None
+        await conn.execute(
+            """
+            INSERT INTO dsh_remind_index (workspace_id, task_id, status, status_hlc)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(workspace_id, task_id) DO UPDATE SET
+              status     = excluded.status,
+              status_hlc = excluded.status_hlc
+            WHERE excluded.status_hlc > COALESCE(dsh_remind_index.status_hlc, '')
+            """,
+            (ws, tid, status, key),
+        )
+    else:  # __deleted
+        # 软删除：只置标记，不删行——否则同一 task 之后被恢复时没有行可更新。
+        deleted = 1 if op.value is True else 0
+        await conn.execute(
+            """
+            INSERT INTO dsh_remind_index (workspace_id, task_id, deleted, deleted_hlc)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(workspace_id, task_id) DO UPDATE SET
+              deleted     = excluded.deleted,
+              deleted_hlc = excluded.deleted_hlc
+            WHERE excluded.deleted_hlc > COALESCE(dsh_remind_index.deleted_hlc, '')
+            """,
+            (ws, tid, deleted, key),
+        )
+
+
+async def backfill_index(services: Services) -> int:
+    """首次启动时从 `op_log` 回填一次（索引非空就跳过，所以重启是幂等的）。
+
+    只跑一次，之后索引靠 `apply_op_index` 增量维护，不再碰 `op_log`。
+    分批写（每批 500 个 task）是为了不让一个长事务卡住写入——
+    回填期间客户端仍然可以正常 push。
+    """
+    async with services.read.acquire() as conn:
+        cursor = await conn.execute("SELECT COUNT(*) AS n FROM dsh_remind_index")
+        existing = await cursor.fetchone()
+        await cursor.close()
+        if existing and int(existing["n"]) > 0:
+            return 0
+        cursor = await conn.execute(
+            """
+            WITH ranked AS (
+              SELECT workspace_id, entity_id, field, value_json,
+                     printf('%013d:%06d:%s:%s', physical_ms, counter, node_id, op_id) AS hlc,
+                     ROW_NUMBER() OVER (
+                       PARTITION BY workspace_id, entity_id, field
+                       ORDER BY physical_ms DESC, counter DESC, node_id DESC, op_id DESC
+                     ) AS rn
+              FROM op_log
+              WHERE entity_type = 'task' AND field IN ('remind_at', 'title', 'status', '__deleted')
+            )
+            SELECT workspace_id, entity_id, field, value_json, hlc FROM ranked WHERE rn = 1
+            """
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+
+    if not rows:
+        return 0
+
+    import json
+
+    tasks: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (str(row["workspace_id"]), str(row["entity_id"]))
+        item = tasks.setdefault(
+            key,
+            {
+                "workspace_id": key[0],
+                "task_id": key[1],
+                "remind_at": None,
+                "remind_hlc": None,
+                "remind_ms": None,
+                "title": None,
+                "title_hlc": None,
+                "status": None,
+                "status_hlc": None,
+                "deleted": 0,
+                "deleted_hlc": None,
+            },
+        )
+        field = str(row["field"])
+        try:
+            value = json.loads(row["value_json"])
+        except (TypeError, ValueError):
+            continue
+        if field == "remind_at":
+            item["remind_at"] = value if isinstance(value, str) and value.strip() else None
+            item["remind_ms"] = parse_rfc3339(item["remind_at"])
+            item["remind_hlc"] = row["hlc"]
+        elif field == "title":
+            item["title"] = value if isinstance(value, str) else None
+            item["title_hlc"] = row["hlc"]
+        elif field == "status":
+            item["status"] = value if isinstance(value, str) else None
+            item["status_hlc"] = row["hlc"]
+        elif field == "__deleted":
+            item["deleted"] = 1 if value is True else 0
+            item["deleted_hlc"] = row["hlc"]
+
+    items = list(tasks.values())
+
+    async def txn(conn: aiosqlite.Connection) -> int:
+        for start in range(0, len(items), 500):
+            chunk = items[start : start + 500]
+            await conn.executemany(
+                """
+                INSERT OR REPLACE INTO dsh_remind_index
+                  (workspace_id, task_id, remind_at, remind_hlc, remind_ms,
+                   title, title_hlc, status, status_hlc, deleted, deleted_hlc)
+                VALUES (:workspace_id, :task_id, :remind_at, :remind_hlc, :remind_ms,
+                        :title, :title_hlc, :status, :status_hlc, :deleted, :deleted_hlc)
+                """,
+                chunk,
+            )
+        return len(items)
+
+    count = await services.writer.submit(txn)
+    logger.info("提醒索引回填完成：%s 个 task", count)
+    return int(count)
+
+
 async def workspace_members(
     conn: aiosqlite.Connection, workspace_ids: list[str]
 ) -> dict[str, list[str]]:
@@ -123,32 +302,33 @@ async def due_reminders(services: Services, *, now: int) -> list[Reminder]:
     lead_ms = max(0, settings.dsh_reminder_lead_s) * 1000
     window_ms = max(0, settings.dsh_reminder_window_s) * 1000
 
+    # §4.1：不再对 op_log 做全表 ROW_NUMBER()，直接查增量维护的小表。
+    # lead 在查询时减（不预存），所以改配置不需要重建索引。
     async with services.read.acquire() as conn:
-        fields = await latest_task_fields(conn)
+        cursor = await conn.execute(
+            """
+            SELECT workspace_id, task_id, remind_at, remind_ms, title
+            FROM dsh_remind_index
+            WHERE deleted = 0
+              AND (status IS NULL OR status <> 'done')
+              AND remind_ms IS NOT NULL
+              AND remind_ms - :lead <= :now
+              AND (:window <= 0 OR remind_ms - :lead > :now - :window)
+            """,
+            {"lead": lead_ms, "now": now, "window": window_ms},
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
 
     due: list[Reminder] = []
-    for (workspace_id, task_id), values in fields.items():
-        if values.get("__deleted") is True:
-            continue
-        if values.get("status") == "done":
-            continue
-        raw = values.get("remind_at")
-        remind_ms = parse_rfc3339(raw)
-        if remind_ms is None:
-            continue
-        fire_at = remind_ms - lead_ms
-        if fire_at > now:
-            continue
-        if window_ms and now - fire_at > window_ms:
-            continue
-        title = values.get("title")
+    for row in rows:
         due.append(
             Reminder(
-                workspace_id=workspace_id,
-                task_id=task_id,
-                remind_at_ms=remind_ms,
-                remind_at_raw=str(raw),
-                title=str(title) if isinstance(title, str) and title else "未命名任务",
+                workspace_id=str(row["workspace_id"]),
+                task_id=str(row["task_id"]),
+                remind_at_ms=int(row["remind_ms"]),
+                remind_at_raw=str(row["remind_at"] or ""),
+                title=str(row["title"]) if row["title"] else "未命名任务",
             )
         )
     return due
