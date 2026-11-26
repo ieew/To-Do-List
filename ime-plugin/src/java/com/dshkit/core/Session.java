@@ -576,6 +576,11 @@ public final class Session {
         online = false;
         if (detail != null && !detail.isEmpty()) lastError = detail;
         log.w("session", "MQTT 断开：" + detail);
+        // 被 broker 拒绝（rc=5 / Not authorized）也要计入失败次数。
+        // 否则会死在「restoreTicket() 每次都拿回那张已被作废的票据」的循环里：
+        // 连接失败发生在异步回调，attempt() 的 catch 走不到，failStreak 永远是 0，
+        // 「连续失败 3 次强制完整续期」这条自愈路径根本不会触发。
+        if (looksLikeAuthFailure(detail)) failStreak++;
         fireStatus();
         reportState(false, detail == null ? "" : detail);
         scheduleReconnect();

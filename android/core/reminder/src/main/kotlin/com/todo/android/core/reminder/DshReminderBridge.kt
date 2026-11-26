@@ -131,7 +131,10 @@ class DshReminderBridge @Inject constructor(
 
     /**
      * 通用通知（A5）：`kind=notify` 但不带任务语义的消息。
-     * 不认领——没有 key 可认，也不会和插件抢同一个东西。
+     *
+     * 以前这里不认领，理由是「没有 key 可认」——那是错的：msg_id 就是 key。
+     * 两条通道同时在线时（插件刚连上、App 还没来得及让出），同一条通知会弹两次；
+     * 实测确实弹了两次。所以展示前用 `msg|msg_id` 走一次跨端认领（§8.1）。
      */
     private suspend fun displayGeneric(row: DshInboxEntity, payload: JsonObject): String {
         val settings = settingsStore.current()
@@ -146,6 +149,8 @@ class DshReminderBridge @Inject constructor(
             ?: payload["message"]?.jsonPrimitive?.content
             ?: ""
         if (title.isBlank() && body.isBlank()) return "skipped"
+        // 认领失败（另一端已经弹过）就记账不弹；认领本身不可用时照常展示。
+        if (!dsh.claimMessage(row.msgId, "app")) return "skipped"
         val url = payload["url"]?.jsonPrimitive?.content
         notifier.notifyGeneric(row.msgId, title, body, url)
         return "shown"
