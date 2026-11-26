@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlin.math.abs
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +77,14 @@ fun SettingsScreen(
     val now = TimeText.now()
 
     // 手指滑动与点击标签双向同步。
-    LaunchedEffect(pagerState.currentPage) { tab = pagerState.currentPage }
+    //
+    // 但反向同步必须避开「程序滚动」：点「提醒」时 tab 立刻变成 3，而 animateScrollToPage
+    // 会让 currentPage 依次经过 1、2、3，每变一次都把 tab 拽回去——用户看到的就是
+    // 高亮先到目标、再闪回中间项、最后才落定。跨页滚动改成瞬间跳转，抖动就没有了。
+    var programmaticScroll by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState.currentPage) {
+        if (!programmaticScroll) tab = pagerState.currentPage
+    }
 
     LaunchedEffect(state.toast) {
         if (state.toast != null) {
@@ -125,7 +133,19 @@ fun SettingsScreen(
                             .background(if (active) colors.primary else colors.card)
                             .clickable {
                                 tab = index
-                                scope.launch { pagerState.animateScrollToPage(index) }
+                                scope.launch {
+                                    programmaticScroll = true
+                                    try {
+                                        // 相邻页滑动有方向感；跨多页直接跳，避免一路掠过中间页
+                                        if (abs(index - pagerState.currentPage) <= 1) {
+                                            pagerState.animateScrollToPage(index)
+                                        } else {
+                                            pagerState.scrollToPage(index)
+                                        }
+                                    } finally {
+                                        programmaticScroll = false
+                                    }
+                                }
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
