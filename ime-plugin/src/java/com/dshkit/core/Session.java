@@ -1160,6 +1160,9 @@ public final class Session {
         // §3.0.1 版本协商：App 据此判断插件是偏旧还是偏新，决定提示哪一侧升级。
         out.put("version", PLUGIN_VERSION);
         out.put("protocol", Integer.valueOf(PROTOCOL));
+        // §3.0.1 协议只增不改：`connected` 是给判活方用的布尔值，`state` 留给界面的四态文案。
+        // 之前只有 state，导致 App 的 ping 解析器读不到 connected，永远判「插件没连」。
+        out.put("connected", Boolean.valueOf(online));
         out.put("state", revoked ? "revoked" : (!running ? "stopped" : (online ? "online" : "offline")));
         out.put("reason", diagnose());
         out.put("reason_text", diagnoseText());

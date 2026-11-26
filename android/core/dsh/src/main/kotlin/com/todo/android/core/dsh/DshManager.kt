@@ -129,6 +129,8 @@ class DshManager @Inject constructor(
     }
 
     fun refreshNow() {
+        // 用户点「重建」就是想要最新结论，别等下一个 60 秒周期
+        scope.launch { runGuarded { probeAndAdjust() } }
         scope.launch { runGuarded { boot(forceReconnect = true) } }
     }
 
@@ -394,11 +396,14 @@ class DshManager @Inject constructor(
         // 结果是两边都不工作且没有任何提示。所以直接问它：800ms 没应答就自己接管。
         val probed = if (settings.dshPreferIme) ImeProbe.probe(context) else null
         val imeMode = settings.dshPreferIme && probed?.healthy == true
-        if (probed != null && probed.alive) {
-            _status.value = _status.value.copy(
-                imeVersion = probed.version,
-                imeProtocol = probed.protocol,
-            )
+        if (probed != null) {
+            _status.value = _status.value.copy(imeAlive = probed.alive)
+            if (probed.alive) {
+                _status.value = _status.value.copy(
+                    imeVersion = probed.version,
+                    imeProtocol = probed.protocol,
+                )
+            }
         }
         _status.value = _status.value.copy(
             enabled = true,
@@ -472,6 +477,7 @@ class DshManager @Inject constructor(
         val settings = settingsStore.current()
         if (!settings.dshChannelEnabled || !settings.dshPreferIme) return
         val r = ImeProbe.probe(context)
+        _status.value = _status.value.copy(imeAlive = r.alive)
         if (r.alive) {
             _status.value = _status.value.copy(
                 imeVersion = r.version,
@@ -771,7 +777,12 @@ class DshManager @Inject constructor(
         /** 未展示记录的保留时长：超过就不再弹（开机补显时只记为 skipped）。 */
         const val INBOX_TTL_MS = 24L * 3600_000L
 
-        private const val PROBE_INTERVAL_MS = 15L * 60_000L
+        /**
+         * 60 秒一次。ping 是本机广播，不出网、不耗电，却决定了「插件回来了 App 多久让出」——
+         * 15 分钟太久了：插件被系统杀掉又自己起来（很常见），用户要在降级通道上多等一刻钟，
+         * 期间两条通道都在线、都在 ack，看起来就像「App 收不到插件应答」。
+         */
+        private const val PROBE_INTERVAL_MS = 60_000L
 
         private const val LAST_PULL_PERSIST_MS = 5L * 60_000L
         private const val PROBE_OK_STREAK = 3
