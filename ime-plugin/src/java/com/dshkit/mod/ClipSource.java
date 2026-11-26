@@ -63,6 +63,7 @@ public final class ClipSource {
             watcher = new ClipboardManager.OnPrimaryClipChangedListener() {
                 @Override
                 public void onPrimaryClipChanged() {
+                    log.i("clip", "剪贴板变化回调");
                     try {
                         onChanged();
                     } catch (Throwable t) {
@@ -100,6 +101,35 @@ public final class ClipSource {
         lastRemoteFp = Fingerprint.of(text);
     }
 
+    /**
+     * 主动读一次剪贴板上行（键盘弹出时由主题钩子调用）。
+     *
+     * 为什么需要它：Android 10+ 的后台读限制下，只有**当前焦点应用**或**活跃的默认 IME**
+     * 能读剪贴板。键盘没弹出时 `getPrimaryClip()` 返回空，监听回调会触发却读不到内容
+     * （日志里就是「剪贴板变了但读不到内容」）。所以借 `onStartInput` 这个 IME 活跃的
+     * 时机补一次同步 —— 用户复制完通常都会点输入框去粘贴，这一下正好把内容带上去。
+     */
+    public void pushNow() {
+        String text = currentText();
+        if (text.isEmpty()) {
+            log.w("clip", "主动同步：仍读不到剪贴板（此时非活跃 IME）");
+            return;
+        }
+        String fp = Fingerprint.of(text);
+        if (fp.equals(lastSentFp) || fp.equals(lastRemoteFp)) {
+            log.i("clip", "主动同步：内容没变，跳过");
+            return;
+        }
+        if (!Fingerprint.fits(text, MAX_BYTES)) {
+            log.w("clip", "主动同步：文本超过 " + MAX_BYTES + " 字节");
+            return;
+        }
+        lastSentFp = fp;
+        lastSentAt = System.currentTimeMillis();
+        log.i("clip", "主动同步上行 " + text.length() + " 字");
+        if (listener != null) listener.onLocalClip(text, fp);
+    }
+
     /** 当前剪贴板文本；没有就返回空串。 */
     public String currentText() {
         try {
@@ -116,9 +146,17 @@ public final class ClipSource {
     }
 
     private void onChanged() {
-        if (!started) return;
+        if (!started) {
+            log.w("clip", "剪贴板回调但监听未启动（started=false）");
+            return;
+        }
         String text = currentText();
-        if (text.isEmpty()) return;
+        if (text.isEmpty()) {
+            // Android 10+ 的读限制：只有默认 IME 或当前焦点应用能读剪贴板。
+            // 这里留一条日志，否则「回调了但读不到」和「根本没回调」在日志上长得一模一样。
+            log.w("clip", "剪贴板变了但读不到内容（非焦点/非默认 IME 时会这样）");
+            return;
+        }
         String fp = Fingerprint.of(text);
         if (fp.equals(lastRemoteFp)) {
             log.i("clip", "对端写入的内容回环，跳过");
@@ -126,6 +164,7 @@ public final class ClipSource {
         }
         long now = System.currentTimeMillis();
         if (fp.equals(lastSentFp) && now - lastSentAt < 2000) {
+            log.i("clip", "同内容 2 秒内重复，跳过");
             return;
         }
         if (!Fingerprint.fits(text, MAX_BYTES)) {
@@ -144,6 +183,11 @@ public final class ClipSource {
         }
         lastSentFp = fp;
         lastSentAt = now;
-        if (listener != null) listener.onLocalClip(text, fp);
+        if (listener == null) {
+            log.w("clip", "没有 listener，剪贴板上行无处可去");
+            return;
+        }
+        log.i("clip", "上行派发 " + text.length() + " 字 fp=" + fp);
+        listener.onLocalClip(text, fp);
     }
 }

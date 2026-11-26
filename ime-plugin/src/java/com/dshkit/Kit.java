@@ -72,7 +72,15 @@ public final class Kit {
     /** 进程级主实例：每个 Lua 入口会新建 DexClassLoader，宿主缓存又存不了 Java 对象，
      *  所以同时可能有几个 Kit。只让第一个启动网络/剪贴板/通知，其余当空壳。 */
     private final boolean primary;
-    /** §3.0.1：插件靠 App 发凭证，App 没装就别空转。启动时查一次，查不到就停在未授权。 */
+    /**
+     * 「能不能看到待办 App」的**提示用**结果，**不作为启动门槛**。
+     *
+     * Android 11+ 的包可见性：没有在 manifest 里声明 `<queries>` 的应用查不到别的包，
+     * `getPackageInfo` 直接抛 NameNotFoundException。插件是注入式 dex，改不了 trime 的
+     * manifest，也拿不到 QUERY_ALL_PACKAGES —— 所以这里查不到**不代表 App 没装**。
+     * 早先把它当门槛用，结果插件误判「App 未安装」后彻底停摆（不建连接、不启剪贴板），
+     * 表现为「上行剪贴板完全没动作」。
+     */
     private final boolean appInstalled;
     private BroadcastReceiver cmdReceiver;
     private Ui ui;
@@ -316,10 +324,13 @@ public final class Kit {
         INSTANCE.log.i("probe", h.probe());
         INSTANCE.log.i("config", "source=" + INSTANCE.config.source
                 + " server=" + INSTANCE.config.server + " user=" + INSTANCE.config.username);
-        if (INSTANCE.primary && !INSTANCE.appInstalled) {
-            // 反复重试授权只会刷日志、耗电，而且用户看不出原因。
-            INSTANCE.log.w("boot", "未检测到待办 App（com.todo.android）：停在未授权状态，不建连接");
-        } else if (INSTANCE.primary) {
+        if (INSTANCE.primary) {
+            if (!INSTANCE.appInstalled) {
+                // 只记一笔：查不到多半是包可见性限制，不是真没装。
+                // 真没装的话，接下来 provider 拿不到凭证会自然停下，不需要在这里提前掐死。
+                INSTANCE.log.w("boot", "看不到 com.todo.android（可能受包可见性限制），照常启动，"
+                        + "授权失败会自行停下");
+            }
             INSTANCE.session.setStateNotifier(new Session.StateNotifier() {
                 @Override
                 public void stateChanged(boolean online, boolean revoked) {
@@ -335,6 +346,17 @@ public final class Kit {
                     }
                 }
             });
+            // 钩子升级：老版本块里没有 clip.push（键盘弹出时补同步剪贴板），
+            // 这里自动替换，用户不用回工具页重新勾一次「自启动」。
+            try {
+                if (INSTANCE.themeHook.isInstalled() && !INSTANCE.themeHook.hasPushHook()) {
+                    if (INSTANCE.themeHook.install()) {
+                        INSTANCE.log.i("theme/hook", "钩子已升级（加入剪贴板补同步）");
+                    }
+                }
+            } catch (Throwable t) {
+                INSTANCE.log.e("theme/hook", t);
+            }
             INSTANCE.session.start();
             // 剪贴板：config.json 的 clip_enabled 与工具页开关取交（默认开）
             INSTANCE.clipOn = INSTANCE.config.clipEnabled
@@ -353,6 +375,11 @@ public final class Kit {
         return appInstalled;
     }
 
+    /**
+     * 粗查包是否安装。**结果不可靠**：Android 11+ 受包可见性限制，
+     * 未声明 queries 的宿主查不到别的包，会误判「未安装」。
+     * 只用于面板提示，任何功能都不得以它为开关条件。
+     */
     private static boolean isPackageInstalled(Context ctx, String pkg) {
         try {
             ctx.getPackageManager().getPackageInfo(pkg, 0);
@@ -581,6 +608,10 @@ public final class Kit {
                     log.e("todo/add", t);
                     host.toast(todoErrorText(t));
                 }
+                return null;
+            }
+            if (action.equals("clip.push")) {
+                if (primary) clipSource.pushNow();
                 return null;
             }
             if (action.equals("clip.peek")) {

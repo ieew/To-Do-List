@@ -68,7 +68,14 @@ local ok, err = pcall(function()
     if not src.exists() then
         error("找不到 " .. SRC_DEX)
     end
-    if (not private.exists()) or private.length() ~= src.length() then
+    -- 复制条件：长度不同 **或** 源文件比副本新。
+    -- 只比长度会漏掉「长度相同但内容变了」的更新（例如只把版本号 0.3.22 改成 0.3.23，
+    -- 六个字符换成六个字符，长度一模一样）——那种情况下新 dex 永远不会被复制，
+    -- 进程重启后加载的还是旧代码，排查时极难看出来。
+    local stale = not private.exists()
+        or private.length() ~= src.length()
+        or private.lastModified() < src.lastModified()
+    if stale then
         if private.exists() then private.delete() end
         local fi = io.open(SRC_DEX, "rb")
         if not fi then error("读不到 " .. SRC_DEX) end

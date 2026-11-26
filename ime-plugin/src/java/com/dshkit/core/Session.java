@@ -411,8 +411,14 @@ public final class Session {
 
     /** 剪贴板上行：best-effort，失败不重试（服务端默认也不落库）。 */
     public void sendClip(final String text, final String fp) {
-        if (!cfg.clipEnabled) return;
-        if (text == null || text.isEmpty()) return;
+        if (!cfg.clipEnabled) {
+            log.w("session", "剪贴板上行跳过：config 里 clip_enabled=false");
+            return;
+        }
+        if (text == null || text.isEmpty()) {
+            log.w("session", "剪贴板上行跳过：文本为空");
+            return;
+        }
         sched.run(new Runnable() {
             @Override
             public void run() {
@@ -1149,7 +1155,7 @@ public final class Session {
     public static final int PROTOCOL = 1;
 
     /** dex 版本号。放在 core 层，JVM 测试才能编译（Kit 依赖 Android，core 不能反向依赖它）。 */
-    public static final String PLUGIN_VERSION = "0.3.22";
+    public static final String PLUGIN_VERSION = "0.3.25";
 
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<String, Object>();

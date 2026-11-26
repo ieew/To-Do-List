@@ -39,7 +39,10 @@ public final class ClipModule {
 
     /** 本机复制 → 上行。 */
     public void sendLocal(String text, String fp) {
-        if (session == null) return;
+        if (session == null) {
+            log.w("clip", "剪贴板上行跳过：session 不可用");
+            return;
+        }
         last = Json.obj("dir", "up", "len", text.length(), "fp", fp, "at",
                 System.currentTimeMillis());
         session.sendClip(text, fp);
