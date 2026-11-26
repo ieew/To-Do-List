@@ -188,6 +188,12 @@ internal fun ReminderPanel(state: SettingsUiState, viewModel: SettingsViewModel)
                 append(if (dsh.connected) "已连接" else "未连接")
                 append(" · 游标 ")
                 append(dsh.cursor)
+                // §8.2：端到端时延（服务端 created_at → 本地收到）。用户能直观感到「推得慢不慢」。
+                if (dsh.lastDeliverLagMs > 0) {
+                    append(" · 时延 ")
+                    append(dsh.lastDeliverLagMs)
+                    append("ms")
+                }
                 if (dsh.lastError.isNotBlank()) append(" · ").append(dsh.lastError)
             },
             onClick = { viewModel.refreshDsh() },

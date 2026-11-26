@@ -14,6 +14,7 @@ import json
 import aiosqlite
 
 from app.core_domain.errors import AppError
+from app.features.dsh import metrics as dsh_metrics
 from app.features.dsh import port
 from app.features.dsh.port import ServicesPort as Services
 from app.features.dsh.schemas import (
@@ -239,10 +240,12 @@ async def push(
     user_id: str,
     payload: PushRequest,
     skip_rate_limit: bool = False,
+    source_kind: str = "api",
 ) -> dict:
     settings = services.settings
     if not skip_rate_limit and services.dsh_limiter is not None:
         if not await services.dsh_limiter.allow(user_id):
+            dsh_metrics.METRICS.note_push_rejected()
             raise AppError("rate_limited")
 
     body = payload.payload
@@ -252,6 +255,7 @@ async def push(
         body = {**body, "level": payload.level}
     raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     if len(raw.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+        dsh_metrics.METRICS.note_push_rejected()
         raise AppError(
             "payload_too_large",
             message=f"推送内容超过 {MAX_PAYLOAD_BYTES} 字节上限",
@@ -304,6 +308,7 @@ async def push(
             payload=raw,
             created_at=at,
             expires_at=expires_at,
+            source_kind=source_kind,
         )
         trimmed = 0
         if payload.device_id:
@@ -329,6 +334,8 @@ async def push(
         nudged = await runtime.publish_nudge(
             user_id=user_id, device_id=payload.device_id, seq=int(result["seq"])
         )
+
+    dsh_metrics.METRICS.note_push(duplicate=bool(result["duplicate"]))
 
     return {
         "msg_id": msg_id,
@@ -475,6 +482,7 @@ async def pull(
         await services.writer.submit(touch)
 
     next_seq = int(rows[-1]["seq"]) if rows else since_seq
+    dsh_metrics.METRICS.note_pull(empty=not rows)
     return {
         "messages": [
             {
@@ -498,17 +506,21 @@ async def pull(
 async def ack(services: Services, *, user_id: str, device_id: str, seqs: list[int]) -> dict:
     at = now_ms()
 
-    async def txn(conn: aiosqlite.Connection) -> int:
+    async def txn(conn: aiosqlite.Connection) -> tuple[int, list[int]]:
         row = await port.get_device(conn, device_id)
         if row is None or str(row["user_id"]) != user_id:
             raise AppError("device_not_found")
         if int(row["revoked"]):
             raise AppError("device_revoked")
-        return await port.ack_messages(
+        # §4.6 的时延口径：push 被接受（created_at）→ 客户端 ack，中间的一切都算进去。
+        created = await port.message_created_at(conn, user_id=user_id, seqs=seqs)
+        acked = await port.ack_messages(
             conn, user_id=user_id, device_id=device_id, seqs=seqs, at_ms=at
         )
+        return acked, [at - ms for ms in created]
 
-    acked = await services.writer.submit(txn)
+    acked, latencies = await services.writer.submit(txn)
+    dsh_metrics.METRICS.note_ack(latencies)
     return {"device_id": device_id, "acked": acked, "requested": len(seqs)}
 
 
@@ -544,6 +556,27 @@ async def state(services: Services, user_id: str) -> dict:
         "messages": {"pending": pending, "latest_seq": latest_seq, "server_ms": at},
         "writer_queue_depth": services.writer.queue_depth,
     }
+
+
+async def metrics(services: Services, user_id: str) -> dict:
+    """§4.6 指标：进程内计数 + broker 实时状态。
+
+    鉴权与 /state 一致：登录用户。返回里不含任何消息内容，只有计数与时延分位。
+    """
+    runtime = services.dsh
+    broker = runtime.snapshot() if runtime is not None else {}
+    snap = dsh_metrics.METRICS.snapshot()
+    snap.update(
+        {
+            "nudge_enqueued": int(broker.get("nudges_sent", 0)),
+            "nudge_coalesced": int(broker.get("nudges_coalesced", 0)),
+            "nudge_dropped": int(broker.get("nudges_dropped", 0)),
+            "devices_online": int(broker.get("devices_online", 0)),
+            "queue_depth": int(broker.get("publish_queue_depth", 0)),
+            "broker_online": bool(broker.get("online", False)),
+        }
+    )
+    return snap
 
 
 async def cleanup_expired(services: Services, *, batch: int = 500) -> int:
