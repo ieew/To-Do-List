@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -25,13 +27,14 @@ android {
         // 绝不能让 Gradle 自动生成 debug.keystore —— 签名不同会装不上去。
         create("dsh") {
             val fallback = "/storage/emulated/0/MT2/keystore/qianxue.jks"
-            val fromProps = rootProject
-                .file("local.properties")
-                .takeIf { it.exists() }
-                ?.let { file ->
-                    java.util.Properties().apply { file.inputStream().use { load(it) } }
-                        .getProperty("dsh.keystore")
-                }
+            val propsFile = rootProject.file("local.properties")
+            val fromProps: String? = if (propsFile.exists()) {
+                val props = Properties()
+                propsFile.inputStream().use { props.load(it) }
+                props.getProperty("dsh.keystore")
+            } else {
+                null
+            }
             storeFile = rootProject.file(System.getenv("DSH_KEYSTORE") ?: fromProps ?: fallback)
             storePassword = System.getenv("DSH_KEYSTORE_PASS") ?: "Fw34r@3468"
             keyAlias = System.getenv("DSH_KEY_ALIAS") ?: "qianxue"
