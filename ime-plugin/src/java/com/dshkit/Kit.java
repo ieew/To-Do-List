@@ -42,6 +42,8 @@ import java.util.Map;
 public final class Kit {
 
     public static final String VERSION = Session.PLUGIN_VERSION;
+    /** 插件 → App 的状态变化通知（§6.7 事件驱动，配合 App 的轮询兜底）。 */
+    public static final String ACTION_STATE = "com.todo.android.dsh.STATE";
 
     private static Kit INSTANCE;
 
@@ -318,6 +320,21 @@ public final class Kit {
             // 反复重试授权只会刷日志、耗电，而且用户看不出原因。
             INSTANCE.log.w("boot", "未检测到待办 App（com.todo.android）：停在未授权状态，不建连接");
         } else if (INSTANCE.primary) {
+            INSTANCE.session.setStateNotifier(new Session.StateNotifier() {
+                @Override
+                public void stateChanged(boolean online, boolean revoked) {
+                    try {
+                        // 广播只在状态变化时发一次：App 没在跑就没人收，也不会把它拉起来。
+                        android.content.Intent it = new android.content.Intent(ACTION_STATE);
+                        it.setPackage("com.todo.android");
+                        it.putExtra("connected", online);
+                        it.putExtra("revoked", revoked);
+                        INSTANCE.host.context().sendBroadcast(it);
+                    } catch (Throwable t) {
+                        INSTANCE.log.e("notify", t);
+                    }
+                }
+            });
             INSTANCE.session.start();
             // 剪贴板：config.json 的 clip_enabled 与工具页开关取交（默认开）
             INSTANCE.clipOn = INSTANCE.config.clipEnabled

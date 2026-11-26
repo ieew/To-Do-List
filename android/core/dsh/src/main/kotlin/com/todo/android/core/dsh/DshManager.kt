@@ -80,6 +80,7 @@ class DshManager @Inject constructor(
     private var startedAt = 0L
     private var lastPullPersistAt = 0L
     private var imeProbeOkStreak = 0
+    private var stateReceiver: android.content.BroadcastReceiver? = null
     /** boot() 可能被多处并发触发；注册/签凭证串行化，避免一次启动注册出两个设备。 */
     private val deviceLock = Mutex()
     private var appTicket: String = ""
@@ -94,12 +95,15 @@ class DshManager @Inject constructor(
     fun start() {
         started = true
         startedAt = System.currentTimeMillis()
+        registerImeStateReceiver()
         scope.launch { runGuarded { boot() } }
     }
 
     @Synchronized
     fun stop() {
         started = false
+        stateReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+        stateReceiver = null
         pollJob?.cancel()
         pollJob = null
         reconnectJob?.cancel()
@@ -473,6 +477,28 @@ class DshManager @Inject constructor(
      * 宁可短暂双连，也不要出现两条通道都沉默的空档：插件一没应答就立刻接管，
      * 但接管之后要连续 3 次 ping 成功才让回去——单次成功可能只是它刚重连上。
      */
+    /**
+     * 插件状态一变就立刻复判，不用等 60 秒轮询——这把「插件回来了 App 多久知道」
+     * 从最长 3 分钟压到一个广播的时间。插件只在结论变化时发一次，不是心跳。
+     */
+    private fun registerImeStateReceiver() {
+        if (stateReceiver != null) return
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, intent: android.content.Intent?) {
+                scope.launch { runGuarded { probeAndAdjust() } }
+            }
+        }
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
+                r,
+                android.content.IntentFilter(DshContract.ACTION_IME_STATE),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            stateReceiver = r
+        }.onFailure { _status.value = _status.value.copy(lastError = "无法监听插件状态通知") }
+    }
+
     private suspend fun probeAndAdjust() {
         val settings = settingsStore.current()
         if (!settings.dshChannelEnabled || !settings.dshPreferIme) return

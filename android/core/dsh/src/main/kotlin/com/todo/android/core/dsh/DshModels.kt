@@ -80,6 +80,8 @@ object DshContract {
     const val METHOD_AUTHORIZE = "dsh_authorize"
     const val METHOD_CREDENTIAL_UPDATE = "dsh_credential_update"
     const val METHOD_STATUS = "dsh_status"
+    /** 插件 → App：连接状态变了（§6.7 事件驱动；App 没在跑就没人收，靠轮询兜底）。 */
+    const val ACTION_IME_STATE = "com.todo.android.dsh.STATE"
     const val METHOD_NUDGE = "dsh_nudge"
     const val METHOD_CLAIM = "dsh_claim_reminder"
 
