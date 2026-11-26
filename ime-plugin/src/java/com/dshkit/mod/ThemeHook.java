@@ -31,10 +31,17 @@ public final class ThemeHook {
     private static final String KEY_THEME = "theme";
     private static final String BEGIN = "-- dsh-kit auto-boot begin";
     private static final String END = "-- dsh-kit auto-boot end";
+    /** 旧版本块里没有 clip.push，检测到就整个替换（`ensure` 会重写）。 */
+    private static final String MARK_PUSH = "clip.push";
     private static final String BLOCK = BEGIN + "\n"
             + "-- 输入法进程复活时自动拉起 dsh-kit（dsh-kit 工具页「自启动」开关维护这个块）\n"
             + "function onStartInput()\n"
-            + "    if dshkit ~= nil then return end\n"
+            + "    if dshkit ~= nil then\n"
+            + "        -- 键盘弹出的瞬间 IME 才活跃，这时才读得到剪贴板（Android 10+ 后台读限制），\n"
+            + "        -- 借这次回调把本机复制的内容补同步上去。\n"
+            + "        pcall(function() dshkit.call(\"clip.push\", \"\") end)\n"
+            + "        return\n"
+            + "    end\n"
             + "    pcall(dofile, \"/sdcard/Documents/rime/scripts/dsh_boot.lua\")\n"
             + "end\n"
             + END + "\n";
@@ -69,6 +76,12 @@ public final class ThemeHook {
     public boolean isInstalled() {
         String text = readMain();
         return text != null && text.contains(END);
+    }
+
+    /** 已装的钩子是否带剪贴板补同步（老版本没有，需要在启动时升级）。 */
+    public boolean hasPushHook() {
+        String text = readMain();
+        return text != null && text.contains(MARK_PUSH);
     }
 
     /** 把钩子写进当前主题（幂等：已有标记块就只替换，不重复追加）。 */
