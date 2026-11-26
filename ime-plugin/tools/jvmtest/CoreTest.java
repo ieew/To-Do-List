@@ -32,6 +32,8 @@ public final class CoreTest {
         testQueueSurvivesHalfLine();
         testQueueDoneIsIdempotent();
         testQueueWriteVolume();
+        testLogLevelFilter();
+        testLogRotateKeepsThree();
         testProtocolNudge();
         testProtocolClip();
         testProtocolEnvelope();
@@ -320,6 +322,49 @@ public final class CoreTest {
         long n = 0L;
         for (File f : fs) n += f.length();
         return n;
+    }
+
+
+    /** §7.4：debug 默认不落盘，开了才写；错误级立即刷盘（崩溃现场最重要）。 */
+    private static void testLogLevelFilter() throws Exception {
+        File dir = new File(System.getProperty("java.io.tmpdir"), "dsh-log-" + System.nanoTime());
+        Log log = new Log(dir);
+        log.d("t", "这条不该出现");
+        log.flush();
+        File today = new File(dir, "logs/" + "kit-" + new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(new java.util.Date()) + ".log");
+        check("log.debug-filtered-by-default", !today.exists() || today.length() == 0);
+        log.setLevel("debug");
+        log.d("t", "这条该出现");
+        log.flush();
+        check("log.debug-kept-when-enabled", today.exists() && today.length() > 0);
+        log.e("t", "错误立即落盘");
+        check("log.error-immediate", today.length() > 0);
+    }
+
+    /** §7.4：轮转只保留当前 + 两份历史（总共 1.5MB 上限）。 */
+    private static void testLogRotateKeepsThree() throws Exception {
+        File dir = new File(System.getProperty("java.io.tmpdir"), "dsh-rot-" + System.nanoTime());
+        Log log = new Log(dir);
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; i < 1024; i++) big.append('x');
+        // 每条 1KB，写 600 条跨过 512KB 阈值
+        for (int i = 0; i < 600; i++) log.e("rot", big.toString());
+        log.flush();
+        File logs = new File(dir, "logs");
+        String[] names = logs.list();
+        int total = 0;
+        int files = 0;
+        if (names != null) {
+            for (String n : names) {
+                if (n.startsWith("kit-")) {
+                    files++;
+                    File f = new File(logs, n);
+                    total += f.length();
+                }
+            }
+        }
+        check("log.rotate-files", files >= 2 && files <= 3);
+        check("log.rotate-size", total <= 1600 * 1024);
     }
 
     private static void check(String name, boolean ok) {

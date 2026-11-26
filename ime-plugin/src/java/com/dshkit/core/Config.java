@@ -28,6 +28,8 @@ public final class Config {
     public final int defaultLevel;
     public final boolean clipEnabled;
     public final int keepAlive;
+    /** §7.4：debug/info/warn/error，默认 info（debug 不落盘）。 */
+    public final String logLevel;
     public final List<String> ignoreApps;
     public final String source;
 
@@ -42,6 +44,7 @@ public final class Config {
             int defaultLevel,
             boolean clipEnabled,
             int keepAlive,
+            String logLevel,
             List<String> ignoreApps,
             String source) {
         this.server = trimSlash(server);
@@ -54,6 +57,7 @@ public final class Config {
         this.defaultLevel = Levels.clamp(defaultLevel);
         this.clipEnabled = clipEnabled;
         this.keepAlive = Math.max(15, Math.min(600, keepAlive));
+        this.logLevel = logLevel == null ? "info" : logLevel.trim().toLowerCase();
         this.ignoreApps = ignoreApps;
         this.source = source;
     }
@@ -84,7 +88,7 @@ public final class Config {
 
     public static Config defaults() {
         return new Config("", "", "", "手机", "", false, false, Levels.DEFAULT, true, 60,
-                new ArrayList<String>(), "默认");
+                "info", new ArrayList<String>(), "默认");
     }
 
     /** 读取失败、字段缺失都不抛异常；说明写在 {@link #source} 里供面板显示。 */
@@ -132,6 +136,7 @@ public final class Config {
                     Levels.normalize(merged.get("default_level")),
                     Json.bool(merged, "clip_enabled", true),
                     Json.integer(merged, "keep_alive", 60),
+                    Json.str(merged, "log_level", "info"),
                     ignore,
                     file.getPath());
         } catch (Throwable t) {
@@ -151,6 +156,7 @@ public final class Config {
         out.put("default_level", Integer.valueOf(defaultLevel));
         out.put("clip_enabled", Boolean.valueOf(clipEnabled));
         out.put("keep_alive", keepAlive);
+        out.put("log_level", logLevel);
         out.put("ignore_apps", ignoreApps);
         out.put("source", source);
         return out;
@@ -159,6 +165,6 @@ public final class Config {
     /** 清掉内存里的密码（登录成功后调用）。 */
     public Config withoutPassword() {
         return new Config(server, username, "", deviceName, deviceId, autoConnect,
-                silentDefault, defaultLevel, clipEnabled, keepAlive, ignoreApps, source);
+                silentDefault, defaultLevel, clipEnabled, keepAlive, logLevel, ignoreApps, source);
     }
 }
