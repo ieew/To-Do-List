@@ -863,6 +863,13 @@ dsh 通道的「不重复展示」由四层共同保证，每层各管一件事�
 `pending` 是投递后该设备仍未确认的条数，`nudged=false` 表示设备不在线（等它 pull）。
 单设备待投超过 `TODO_SERVER_DSH_MSG_MAX_PENDING` 时淘汰最旧（`trimmed`）。
 
+> **指定 `device_id` 与 IME 模式的坑**：插件与 App 是两台独立设备（`dsh-ime-*` / `dsh-app-*`）。
+> 指定 `device_id=dsh-app-*` 时，nudge 只发给 App 自己，**插件收不到**——如果 App 正处在
+> IME 模式（自己不建长连接）或已被冻结，这条消息要等到下一次触发 pull 才被拉走，
+> 实测能延迟 60 秒以上。要么不指定 `device_id`（广播给所有在线设备），
+> 要么明确推给当前持有通道的那一个。排查「推送成功但没弹」时先看这里。
+
+
 ### 15.5.1 nudge 合并与发布背压（服务端实现细节，§4.2/4.3）
 
 `publish_nudge` 不再「一条消息一个 MQTT 报文」。客户端每收到一个 nudge 就会发一次
