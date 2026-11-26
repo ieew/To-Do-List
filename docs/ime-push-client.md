@@ -1149,6 +1149,22 @@ App 侧节奏（`DshPollPolicy`）：
 取这一批里**最慢**的一条而不是平均：平均值会把长尾抹平，而用户感受到的恰恰是长尾。
 服务端的 `deliver_latency_ms` 分位是权威口径，客户端这个数字只用来让人当场看出「推得慢不慢」。
 
+## 二十五点五、判活的三个坑（§6.7 实现记录）
+
+这一节记的是把判活真正跑通时踩到的东西，都表现为「App 一直认为插件不在」，
+但三种原因完全不同：
+
+1. **插件 `status()` 里没有 `connected` 字段**。它只有 `state`（`online`/`offline`/`stopped`/`revoked`），
+   而 App 的解析器读的是 `optBoolean("connected", false)` —— 永远读到 false。
+   于是插件明明在线（`cursor` 在推进、`last_pull_at` 刚刚），App 却永远判定「没连上」，
+   永远不切回主通道。修法：插件补 `connected` 字段（协议只增不改），App 同时兼容
+   `connected` 缺失时回落到 `state == "online"`（旧插件也能被正确识别）。
+2. **连接被拒时 `failStreak` 不递增**。`MqttSecurityException code=5` 在 Paho 的异步回调里发生，
+   `attempt()` 的 `catch` 走不到，失败计数恒为 0，`restoreTicket()` 反复复用已被作废的票据，
+   卡在「连上→被拒→重连」，「连续失败 3 次强制续期」永不触发。
+3. **判活间隔 15 分钟太长**。ping 是本机广播、不出网，但插件被系统杀掉又自己起来很常见；
+   15 分钟意味着用户要在降级通道上多等一下刻钟。降到 60 秒；点「重建」时立即探一次。
+
 ## 二十六、通用通知的跨端认领（补 §8.1）
 
 §8.1 的认领原本只用在提醒上：提醒有 `workspace|task|remind_at` 三个字段可以当键，

@@ -31,6 +31,8 @@ data class DshStatus(
     val imeRevokedAt: Long = 0,
     /** 本地已停发但服务端还没收到（断网撤销）：被偷的凭证这期间仍然有效。 */
     val imeRevokePending: Boolean = false,
+    /** 判活结果：插件进程应答了（不代表它连上了服务端）。用来区分「不在」与「在但没连」。 */
+    val imeAlive: Boolean = false,
     /** 插件上报的 dex 版本与协议版本（§3.0.1）；空/0 表示插件太旧、根本没上报。 */
     val imeVersion: String = "",
     val imeProtocol: Int = 0,
