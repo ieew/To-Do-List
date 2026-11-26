@@ -59,6 +59,8 @@ public final class Session {
     private static final long SAFETY_PULL_MS = 15L * 60_000L;
     private static final long SAFETY_TICK_MS = 30_000L;
     private volatile boolean uiVisible;
+    private volatile StateNotifier stateNotifier;
+    private String lastNotifiedLine;
     /** §7.7：上一次写入日志的通道结论与时间，状态不变时最多 5 分钟一行。 */
     private volatile String lastStateLine = "";
     private volatile long lastStateLogAt;
@@ -1235,11 +1237,37 @@ public final class Session {
         } catch (Throwable ignored) {
         }
         Listener l = listener;
-        if (l == null) return;
-        try {
-            l.onSessionChanged(status());
-        } catch (Throwable t) {
-            log.e("session/listener", t);
+        if (l != null) {
+            try {
+                l.onSessionChanged(status());
+            } catch (Throwable t) {
+                log.e("session/listener", t);
+            }
         }
+        // §6.7 事件驱动：连接状态变了就主动告诉 App 一次。
+        // 这不是心跳——只在「结论变化」时才发，App 进程不在就没人接收、也不会被拉起，
+        // 由 App 自己的 60 秒轮询兜底。作用是把「插件回来了 App 多久知道」从最长 3 分钟
+        // （60 秒轮询 + 连续 3 次确认）压到一个广播的时间。
+        StateNotifier n = stateNotifier;
+        if (n != null) {
+            String line2 = diagnose() + "|" + online + "|" + revoked;
+            if (!line2.equals(lastNotifiedLine)) {
+                lastNotifiedLine = line2;
+                try {
+                    n.stateChanged(online, revoked);
+                } catch (Throwable t) {
+                    log.e("session/notify", t);
+                }
+            }
+        }
+    }
+
+    /** 状态变化的对外通道（由 Kit 用广播实现）。 */
+    public interface StateNotifier {
+        void stateChanged(boolean online, boolean revoked);
+    }
+
+    public void setStateNotifier(StateNotifier n) {
+        this.stateNotifier = n;
     }
 }
