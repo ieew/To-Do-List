@@ -245,7 +245,7 @@ async def push(
     settings = services.settings
     if not skip_rate_limit and services.dsh_limiter is not None:
         if not await services.dsh_limiter.allow(user_id):
-            dsh_metrics.METRICS.note_push_rejected()
+            dsh_metrics.METRICS.note_push_rejected(device_id=payload.device_id)
             raise AppError("rate_limited")
 
     body = payload.payload
@@ -255,7 +255,7 @@ async def push(
         body = {**body, "level": payload.level}
     raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     if len(raw.encode("utf-8")) > MAX_PAYLOAD_BYTES:
-        dsh_metrics.METRICS.note_push_rejected()
+        dsh_metrics.METRICS.note_push_rejected(device_id=payload.device_id)
         raise AppError(
             "payload_too_large",
             message=f"推送内容超过 {MAX_PAYLOAD_BYTES} 字节上限",
@@ -335,7 +335,7 @@ async def push(
             user_id=user_id, device_id=payload.device_id, seq=int(result["seq"])
         )
 
-    dsh_metrics.METRICS.note_push(duplicate=bool(result["duplicate"]))
+    dsh_metrics.METRICS.note_push(duplicate=bool(result["duplicate"]), device_id=payload.device_id)
 
     return {
         "msg_id": msg_id,
@@ -482,7 +482,7 @@ async def pull(
         await services.writer.submit(touch)
 
     next_seq = int(rows[-1]["seq"]) if rows else since_seq
-    dsh_metrics.METRICS.note_pull(empty=not rows)
+    dsh_metrics.METRICS.note_pull(empty=not rows, device_id=device_id)
     return {
         "messages": [
             {
