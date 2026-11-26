@@ -146,7 +146,49 @@ cd server && ../.toolchain/pyenv/bin/python -m pytest tests -q     # 102 项
 
 ## 七、待办（用户 m04330 确认的优先级）
 
-### P1：`/v1/dsh/metrics` 的计数器按设备区分
+### P0：推送到达时「App 在接、插件毫无反应」
+
+用户实测（m04544，2026-11-26 21:47）：
+
+> 上次那个 app 和插件之间的协同工作还是没解决掉，刚刚你推送是 app 在接，插件没有一点反应。
+
+服务端侧**完全正常**，不要往服务端查：
+
+```
+seq=40  nudged=true  devices_online=2
+deliver_latency_ms p50=359ms
+by_device: dsh-app-fb173c20 pull=10, dsh-ime-184d567b pull=4
+```
+
+也就是说：nudge 发出去了、两个设备都在线、确实有设备 ack 了。但用户看到的是 App 弹通知、
+插件毫无反应——**问题在两端的分工判定，不在这条链路通不通**。
+
+已知的疑点（按可能性排序）：
+
+1. **App 没让出主通道。** 判活如果仍认为「插件不在」，App 就自己建了 MQTT 并在接消息，
+   插件即使收到 nudge 也「不该」展示（§6.7 的互斥）。判据要去看
+   `adb logcat -s dsh-probe`（`ImeProbe` 每次探活打印 alive/connected/version）
+   与 App 的 `dsh_ime_status` meta。
+2. **插件收到 nudge 但没完成展示。** 之前出现过一次：nudge 到了、`dumpsys notification`
+   里没有该条目。插件的队列是 append-only JSONL，`markDone` 只影响留档，不影响展示；
+   要看是不是 `NotifyModule` 在 claim 那一跳被跳过（`msg|msg_id` 键）。
+3. **插件根本没连上 broker（rc=5）。** 历史上出现过：票据被服务端作废后
+   `failStreak` 不递增导致死循环。虽然已修，但要确认设备是不是又换了
+   （`dsh_devices` 里 `dsh-ime-184d567b` 之后有没有更新的）。
+
+排查手段（用户 m04544 提议）：用手机上的 **dsh-go**（有 root）直接读插件私有目录，
+这样能绕过 `run-as` 的限制：
+
+- `files/dsh-kit/logs/kit-*.log` —— 插件自己的日志（含 claim 判定、nudge 接收、连接错误）
+- `files/dsh-kit/queue/*.jsonl` —— 是否真的把消息落盘了
+- `files/dsh-kit/prefs.json` —— 当前 device_id 与凭证
+
+验收：一条广播推送，插件与 App **各弹一次是错的**，正确行为是主通道在时只有插件弹、
+App 只落库不弹（反之亦然）。
+
+
+
+### P1（已完成，`71949ac`）：`/v1/dsh/metrics` 的计数器按设备区分
 
 现在 `pull_total` / `pull_empty` / `push_total` 都是进程级全局计数，只能看到「总共发生多少次」，
 看不到「**是哪一端在空转**」。Windows 端断线时每 30 秒 pull 一次（24h 2880 次），
