@@ -13,6 +13,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -104,6 +105,7 @@ class DshReminderBridge @Inject constructor(
             ?: return "skipped"
         if (task?.done == true) return "skipped"
 
+        if (dsh.isImeModeActive()) delay(PRIMARY_GRACE_MS)
         val claimed = if (remindAt > 0) {
             dsh.claimReminder(workspaceId, taskId, remindAt, "app")
         } else {
@@ -149,6 +151,10 @@ class DshReminderBridge @Inject constructor(
             ?: payload["message"]?.jsonPrimitive?.content
             ?: ""
         if (title.isBlank() && body.isBlank()) return "skipped"
+        // 主通道在时先让它认领：两条通道都收到同一条消息，认领是先到先得，
+        // App 抢到就会变成「App 弹、插件不弹」，与用户预期相反。
+        // 只等一小会儿——插件真不在时 App 照常兜底，宁可晚 2 秒也不漏。
+        if (dsh.isImeModeActive()) delay(PRIMARY_GRACE_MS)
         // 认领失败（另一端已经弹过）就记账不弹；认领本身不可用时照常展示。
         if (!dsh.claimMessage(row.msgId, "app")) return "skipped"
         val url = payload["url"]?.jsonPrimitive?.content
@@ -159,6 +165,8 @@ class DshReminderBridge @Inject constructor(
     private companion object {
         /** 超过这么久还没展示的，开机时只记账不弹（§6.2）。 */
         const val CATCHUP_WINDOW_MS = 10L * 60_000L
+        /** 主通道在线时，App 认领前先等这么久，把认领优先权让给插件。 */
+        const val PRIMARY_GRACE_MS = 2_000L
     }
 
     private fun parseRfc3339(raw: String): Long? = runCatching {
