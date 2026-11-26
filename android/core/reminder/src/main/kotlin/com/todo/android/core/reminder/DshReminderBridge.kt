@@ -1,11 +1,12 @@
 package com.todo.android.core.reminder
 
 import com.todo.android.core.data.ProjectionHolder
+import com.todo.android.core.data.db.DshInboxDao
+import com.todo.android.core.data.db.DshInboxEntity
 import com.todo.android.core.data.db.TaskLocalDao
 import com.todo.android.core.data.db.TaskLocalEntity
 import com.todo.android.core.data.settings.SettingsStore
 import com.todo.android.core.dsh.DshManager
-import com.todo.android.core.network.wire.DshMessage
 import java.time.OffsetDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -18,10 +19,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * 把 dsh 通道上的 `notify`（服务端提醒）接进 Android 的提醒管道。
+ * dsh 降级通道的展示器（§6.1–6.3）。
  *
- * 「单一展示者」：展示前先在 `dsh_claim` 里认领 `workspace|task|remind_at`；
- * 抢不到说明输入法插件已经弹过，App 只 ack，不再重复提醒。
+ * 数据来源是 `dsh_inbox` 表，不是内存里的消息流——这一条是 at-least-once 的关键：
+ * 消息在 ack 之前就已经落库，进程在任何时刻被杀，下次启动 `flushPending()` 还能补上。
+ * 内存流的角色降级成「有新消息了，去表里看看」的提示。
+ *
+ * 展示前仍要认领（`dsh_claim`）：两条通道可能同时收到同一条提醒（§8.1 允许短暂双连）。
  */
 @Singleton
 class DshReminderBridge @Inject constructor(
@@ -30,28 +34,63 @@ class DshReminderBridge @Inject constructor(
     private val settingsStore: SettingsStore,
     private val projectionHolder: ProjectionHolder,
     private val taskLocalDao: TaskLocalDao,
+    private val inboxDao: DshInboxDao,
     private val json: Json,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     fun start() {
         scope.launch {
-            dsh.messages.collect { message ->
-                runCatching { handle(message) }
+            dsh.messages.collect { flushPending() }
+        }
+        // 进程刚起来时先补一次：上次可能死在「已落库、未展示」之间。
+        scope.launch { runCatching { flushPending() } }
+    }
+
+    /** 给没有协程作用域的入口（前台服务、provider）用：后台补一次，不等结果。 */
+    fun kick() {
+        scope.launch { runCatching { flushPending() } }
+    }
+
+    /** 把表里所有「未展示且没过期」的记录处理掉。可重入，重复调用不会重复弹。 */
+    suspend fun flushPending() {
+        val now = System.currentTimeMillis()
+        val rows = runCatching { inboxDao.pending(now, 50) }.getOrNull() ?: return
+        for (row in rows) {
+            // 补显窗口：进程死久了再开机，不该把几小时前的通知一股脑弹出来。
+            // 只记为 skipped（已处理、未展示），避免下次启动再试。
+            if (now - row.receivedAt > CATCHUP_WINDOW_MS) {
+                runCatching { inboxDao.markDisplayed(row.msgId, now, "skipped") }
+                continue
+            }
+            val result = runCatching { display(row) }.getOrElse { "failed" }
+            // 失败也记录：attempts 会 +1，但 displayed_at 不设，下次启动还会再试。
+            if (result != "failed") {
+                runCatching { inboxDao.markDisplayed(row.msgId, System.currentTimeMillis(), result) }
             }
         }
     }
 
-    private suspend fun handle(message: DshMessage) {
-        if (message.kind != "notify") return
-        val payload = message.payload as? JsonObject ?: return
-        if (payload["type"]?.jsonPrimitive?.content != "reminder") return
+    /** @return shown / skipped / failed */
+    private suspend fun display(row: DshInboxEntity): String {
+        if (row.kind != "notify") return "skipped"
+        val payload = runCatching {
+            json.parseToJsonElement(row.payload) as? JsonObject
+        }.getOrNull() ?: return "skipped"
 
+        return if (payload["type"]?.jsonPrimitive?.content == "reminder") {
+            displayReminder(row, payload)
+        } else {
+            displayGeneric(row, payload)
+        }
+    }
+
+    private suspend fun displayReminder(row: DshInboxEntity, payload: JsonObject): String {
         val taskId = payload["task_id"]?.jsonPrimitive?.content.orEmpty()
         val workspaceId = payload["workspace_id"]?.jsonPrimitive?.content.orEmpty()
         val rawRemindAt = payload["remind_at"]?.jsonPrimitive?.content.orEmpty()
         val remindAt = parseRfc3339(rawRemindAt) ?: 0L
-        if (taskId.isEmpty()) return
+        if (taskId.isEmpty()) return "skipped"
 
         val settings = settingsStore.current()
         val now = System.currentTimeMillis()
@@ -62,15 +101,15 @@ class DshReminderBridge @Inject constructor(
         val title = payload["title"]?.jsonPrimitive?.content
             ?.takeIf { it.isNotBlank() }
             ?: task?.title
-            ?: return
-        if (task?.done == true) return
+            ?: return "skipped"
+        if (task?.done == true) return "skipped"
 
         val claimed = if (remindAt > 0) {
             dsh.claimReminder(workspaceId, taskId, remindAt, "app")
         } else {
             true
         }
-        if (!claimed) return
+        if (!claimed) return "skipped"
 
         // 免打扰 / 关闭通知时只记账，保证下次不重复补发。
         if (settings.notifications && !inDnd) {
@@ -87,6 +126,34 @@ class DshReminderBridge @Inject constructor(
                 ),
             )
         }
+        return "shown"
+    }
+
+    /**
+     * 通用通知（A5）：`kind=notify` 但不带任务语义的消息。
+     * 不认领——没有 key 可认，也不会和插件抢同一个东西。
+     */
+    private suspend fun displayGeneric(row: DshInboxEntity, payload: JsonObject): String {
+        val settings = settingsStore.current()
+        if (!settings.notifications) return "skipped"
+        val now = System.currentTimeMillis()
+        if (settings.dndEnabled && ReminderScheduler.isInDnd(now, settings.dndStart, settings.dndEnd)) {
+            return "skipped"
+        }
+        val title = payload["title"]?.jsonPrimitive?.content.orEmpty()
+        val body = payload["body"]?.jsonPrimitive?.content
+            ?: payload["text"]?.jsonPrimitive?.content
+            ?: payload["message"]?.jsonPrimitive?.content
+            ?: ""
+        if (title.isBlank() && body.isBlank()) return "skipped"
+        val url = payload["url"]?.jsonPrimitive?.content
+        notifier.notifyGeneric(row.msgId, title, body, url)
+        return "shown"
+    }
+
+    private companion object {
+        /** 超过这么久还没展示的，开机时只记账不弹（§6.2）。 */
+        const val CATCHUP_WINDOW_MS = 10L * 60_000L
     }
 
     private fun parseRfc3339(raw: String): Long? = runCatching {

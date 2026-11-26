@@ -51,6 +51,35 @@ class ReminderNotifier @Inject constructor(
             ?.notify(taskId.hashCode(), notification)
     }
 
+    /**
+     * 通用通知（§6.3 A5）：dsh 通道上非 reminder 的消息也要能被看见。
+     *
+     * 之前这类消息到了 App 这边只进 SharedFlow，没人展示，等于「推送成功但用户永远看不到」。
+     * 没有任务语义，所以不认领、不带稍后动作，点开就是 url（如果有）。
+     */
+    fun notifyGeneric(msgId: String, title: String, body: String, url: String?) {
+        val contentIntent = url?.takeIf { it.isNotBlank() }?.let { link ->
+            runCatching {
+                PendingIntent.getActivity(
+                    context,
+                    msgId.hashCode(),
+                    Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }.getOrNull()
+        }
+        val notification = NotificationCompat.Builder(context, ReminderReceiver.CHANNEL_REMINDER)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle(title.ifBlank { "待办提醒" })
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
+            .build()
+        context.getSystemService(NotificationManager::class.java)?.notify(msgId.hashCode(), notification)
+    }
+
     /** 通知上的「稍后提醒」：只推迟本地响铃，不改任务的 remind_at。 */
     private fun snoozeIntent(taskId: String, minutes: Int): PendingIntent {
         val intent = Intent(context, ReminderSnoozeReceiver::class.java).apply {
