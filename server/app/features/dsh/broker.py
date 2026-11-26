@@ -99,9 +99,46 @@ class _Binding:
 # 服务端保证单进程单 broker（`<db>.lock`），所以这里用模块级活动实例即可。
 _ACTIVE_RUNTIME: DshRuntime | None = None
 
+# §4.2 合并窗口：100–200ms。取值偏小端——窗口越长省得越多，但用户可感知的延迟也越大。
+_COALESCE_MS = 150
+
 
 def active_runtime() -> DshRuntime | None:
     return _ACTIVE_RUNTIME
+
+
+class NudgeCoalescer:
+    """§4.2：每设备一个待发槽，窗口内的 N 条通知只发 1 个 nudge。
+
+    客户端每收一个 nudge 就发一次 HTTP pull。50 条通知 = 50 次往返 vs 1 次，
+    这是整条链路里最大的一处无效网络开销。合并只合并「信号」，不合并消息本身——
+    消息在服务端库里，设备 pull 一次按 limit=100 全拿走。
+
+    抽成独立小类是为了能单测：合并窗口的正确性靠真机很难观察。
+    """
+
+    def __init__(self) -> None:
+        # topic -> (最大 seq, 最新 pending 提示数)
+        self._slots: dict[str, tuple[int, int]] = {}
+        self.coalesced = 0
+
+    def add(self, topic: str, seq: int, n: int) -> None:
+        current = self._slots.get(topic)
+        if current is None:
+            self._slots[topic] = (int(seq), int(n))
+            return
+        # 同一设备在一个窗口里被唤醒多次：只保留最大的 seq（设备按 pull 结果为准）
+        self.coalesced += 1
+        self._slots[topic] = (max(current[0], int(seq)), int(n))
+
+    def drain(self) -> list[tuple[str, int, int]]:
+        items = [(topic, seq, n) for topic, (seq, n) in self._slots.items()]
+        self._slots.clear()
+        return items
+
+    @property
+    def empty(self) -> bool:
+        return not self._slots
 
 
 class DshRuntime:
@@ -123,6 +160,10 @@ class DshRuntime:
         self._refresh_task: asyncio.Task | None = None
         self._nudges_sent = 0
         self._nudges_dropped = 0
+        self._nudges_coalesced = 0
+        self._coalescer = NudgeCoalescer()
+        self._nudge_wake = asyncio.Event()
+        self._last_drop_warn = 0.0
         self._publish_ms: int | None = None
         self._reminder_task: asyncio.Task | None = None
         self._last_reminder_sweep: int | None = None
@@ -367,13 +408,11 @@ class DshRuntime:
         # n 只是提示「大约还有几条」，设备一律以 pull 结果为准。
         async with self._services.read.acquire() as conn:
             pending = await port.pending_unacked(conn, user_id, now_ms())
-        payload = json.dumps(
-            {"t": "nudge", "seq": int(seq), "n": int(pending)}, separators=(",", ":")
-        ).encode("utf-8")
-        nudged = False
         for target in targets:
-            nudged = self._enqueue(topic_in(user_id, target), payload) or nudged
-        return nudged
+            self._coalescer.add(topic_in(user_id, target), seq, pending)
+        # 叫醒发布循环，剩下的靠 150ms 窗口合并（§4.2）
+        self._nudge_wake.set()
+        return True
 
     async def publish_sync(
         self, *, user_id: str, workspaces: list[str] | None = None, seq: int = 0
@@ -469,23 +508,62 @@ class DshRuntime:
             return False
 
     async def _publish_loop(self) -> None:
+        """合并窗口 + 发布（§4.2/§4.3）。
+
+        每轮最多等 `_COALESCE_MS`：窗口内同一设备的多个 nudge 合成一个；
+        sync/clip 这类即时消息照旧走队列、不参与合并。
+        """
+        loop = asyncio.get_running_loop()
         while True:
-            topic, payload = await self._nudge_queue.get()
-            broker = self._broker
-            if broker is None:
-                continue
-            context = broker.plugins_manager.app_context
-            loop = asyncio.get_running_loop()
+            try:
+                await asyncio.wait_for(self._nudge_wake.wait(), timeout=_COALESCE_MS / 1000)
+            except asyncio.TimeoutError:
+                pass
+            self._nudge_wake.clear()
+            # 合并槽展开成 payload：n 只是提示，设备一律以 pull 结果为准
+            for topic, seq, n in self._coalescer.drain():
+                self._nudges_coalesced = self._coalescer.coalesced
+                payload = json.dumps(
+                    {"t": "nudge", "seq": int(seq), "n": int(n)}, separators=(",", ":")
+                ).encode("utf-8")
+                self._enqueue(topic, payload)
+            await self._drain_queue(loop)
+
+    async def _drain_queue(self, loop: asyncio.AbstractEventLoop) -> None:
+        broker = self._broker
+        if broker is None:
+            return
+        context = broker.plugins_manager.app_context
+        while not self._nudge_queue.empty():
+            try:
+                topic, payload = self._nudge_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
             started = loop.time()
             try:
-                # 内部广播只入 broker 队列，不等 QoS1 ack，不会把事件循环拖住。
-                await context.broadcast_message(topic, payload, qos=1)
+                # 单条广播最多等 20ms：一个卡住的会话不能拖住整条队列（§4.3）。
+                # 内部广播只入 broker 队列、不等 QoS1 ack，正常是亚毫秒级。
+                await asyncio.wait_for(
+                    context.broadcast_message(topic, payload, qos=1), timeout=0.02
+                )
+            except asyncio.TimeoutError:
+                self._nudges_dropped += 1
+                self._warn_drop("dsh 推送超时（>20ms），已丢弃：topic=%s", topic)
             except Exception:  # noqa: BLE001 - 单条推送失败不能带崩发布循环
                 self._nudges_dropped += 1
                 logger.warning("dsh 推送发布失败：topic=%s", topic, exc_info=True)
             else:
                 self._nudges_sent += 1
                 self._publish_ms = int((loop.time() - started) * 1000)
+
+    def _warn_drop(self, message: str, topic: str) -> None:
+        """丢弃告警节流：一分钟内最多一条，否则队列打满会刷屏（§4.3）。"""
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        if now - self._last_drop_warn < 60.0:
+            return
+        self._last_drop_warn = now
+        logger.warning(message, topic)
 
     # ------------------------------------------------------------ 清理
 
@@ -539,6 +617,7 @@ class DshRuntime:
             "publish_ms": self._publish_ms,
             "nudges_sent": self._nudges_sent,
             "nudges_dropped": self._nudges_dropped,
+            "nudges_coalesced": self._nudges_coalesced,
             "reminders": {
                 "enabled": bool(self._settings.dsh_reminders_enabled),
                 "level": int(self._settings.dsh_reminder_level),
