@@ -52,7 +52,13 @@ public final class Session {
     private static final long TOKEN_MARGIN_MS = 60_000L;
     private static final long TICKET_MARGIN_MS = 60_000L;
     private static final long CREDENTIAL_MARGIN_MS = 86_400_000L;
-    private static final long SAFETY_PULL_MS = 120_000L;
+    /**
+     * §7.2 自适应兜底：在线时 15 分钟才 pull 一次（推送是主路径，轮询只防信号丢失）；
+     * 面板可见时用户在看着，降到 30 秒；离线不轮询——onOnline 会立即补一次。
+     */
+    private static final long SAFETY_PULL_MS = 15L * 60_000L;
+    private static final long SAFETY_TICK_MS = 30_000L;
+    private volatile boolean uiVisible;
 
     private static final String K_DEVICE_ID = "device_id";
     /** §5.1：device_id + 票据 + 过期时刻 + broker 端点，加密后落盘，冷启动免一次 HTTP。 */
@@ -251,9 +257,23 @@ public final class Session {
         sched.every(new Runnable() {
             @Override
             public void run() {
-                if (running && online) pullNow("safety");
+                safetyTick();
             }
-        }, SAFETY_PULL_MS, SAFETY_PULL_MS);
+        }, SAFETY_TICK_MS, SAFETY_TICK_MS);
+    }
+
+    /** §7.2：每 30 秒判一次「该不该兜底 pull」，判断本身不发请求。 */
+    private void safetyTick() {
+        if (!running || !online || revoked) return;
+        long now = System.currentTimeMillis();
+        long interval = uiVisible ? 30_000L : SAFETY_PULL_MS;
+        if (now - lastPullAt < interval) return;
+        pullNow("safety");
+    }
+
+    /** 面板打开/关闭时由 Ui 告知：可见期间缩短兜底间隔（§7.2）。 */
+    public void setUiVisible(boolean visible) {
+        this.uiVisible = visible;
     }
 
     /** 面板上的「重新授权」：清终态后重新走一次授权与连接。 */
