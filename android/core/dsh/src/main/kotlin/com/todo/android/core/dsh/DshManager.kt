@@ -80,6 +80,8 @@ class DshManager @Inject constructor(
     private var startedAt = 0L
     private var lastPullPersistAt = 0L
     private var imeProbeOkStreak = 0
+    /** 连续几次 ping 失败才认定主通道不在了（进程被 ping 唤醒需要时间）。 */
+    private var imeProbeFailStreak = 0
     private var stateReceiver: android.content.BroadcastReceiver? = null
     /** boot() 可能被多处并发触发；注册/签凭证串行化，避免一次启动注册出两个设备。 */
     private val deviceLock = Mutex()
@@ -133,8 +135,8 @@ class DshManager @Inject constructor(
     }
 
     fun refreshNow() {
-        // 用户点「重建」就是想要最新结论，别等下一个 60 秒周期
-        scope.launch { runGuarded { probeAndAdjust() } }
+        // 用户点「重建」就是想要最新结论，别等下一个兜底周期
+        scope.launch { runGuarded { probeAndAdjust(trusted = true) } }
         scope.launch { runGuarded { boot(forceReconnect = true) } }
     }
 
@@ -485,7 +487,8 @@ class DshManager @Inject constructor(
         if (stateReceiver != null) return
         val r = object : android.content.BroadcastReceiver() {
             override fun onReceive(c: android.content.Context?, intent: android.content.Intent?) {
-                scope.launch { runGuarded { probeAndAdjust() } }
+                // trusted：这是插件自己报的结论，比 800ms 的 ping 权威
+                scope.launch { runGuarded { probeAndAdjust(trusted = true) } }
             }
         }
         runCatching {
@@ -499,7 +502,12 @@ class DshManager @Inject constructor(
         }.onFailure { _status.value = _status.value.copy(lastError = "无法监听插件状态通知") }
     }
 
-    private suspend fun probeAndAdjust() {
+    /**
+     * @param trusted 这次探活由插件主动上报触发（`com.todo.android.dsh.STATE`）。
+     *   ping 是被动的、只有 800ms；插件自己说「我连上了」比 ping 更权威，不需要再等
+     *   连续 3 次成功才让出——否则一次误判要 15 分钟才能收敛回来。
+     */
+    private suspend fun probeAndAdjust(trusted: Boolean = false) {
         val settings = settingsStore.current()
         if (!settings.dshChannelEnabled || !settings.dshPreferIme) return
         val r = ImeProbe.probe(context)
@@ -512,13 +520,21 @@ class DshManager @Inject constructor(
         }
         when {
             !r.healthy && _status.value.mode == DshMode.IME -> {
-                _status.value = _status.value.copy(mode = DshMode.SELF)
                 imeProbeOkStreak = 0
-                connectMqtt()
+                imeProbeFailStreak += 1
+                // ping 会把 idle 的输入法进程拉起来，而 Kit 与会话要几百毫秒才建好：
+                // 单次超时很可能只是「刚醒还没答上话」。立刻切走会白丢一次主通道，
+                // 还要连续 3 次成功才能收回。所以给它一次机会。
+                if (imeProbeFailStreak >= PROBE_FAIL_STREAK) {
+                    imeProbeFailStreak = 0
+                    _status.value = _status.value.copy(mode = DshMode.SELF)
+                    connectMqtt()
+                }
             }
 
             r.healthy && _status.value.mode == DshMode.SELF -> {
-                imeProbeOkStreak += 1
+                imeProbeFailStreak = 0
+                imeProbeOkStreak = if (trusted) PROBE_OK_STREAK else imeProbeOkStreak + 1
                 if (imeProbeOkStreak >= PROBE_OK_STREAK) {
                     imeProbeOkStreak = 0
                     _status.value = _status.value.copy(mode = DshMode.IME, connected = r.connected)
@@ -526,7 +542,10 @@ class DshManager @Inject constructor(
                 }
             }
 
-            else -> imeProbeOkStreak = 0
+            else -> {
+                imeProbeOkStreak = 0
+                imeProbeFailStreak = 0
+            }
         }
     }
 
@@ -804,14 +823,20 @@ class DshManager @Inject constructor(
         const val INBOX_TTL_MS = 24L * 3600_000L
 
         /**
-         * 60 秒一次。ping 是本机广播，不出网、不耗电，却决定了「插件回来了 App 多久让出」——
-         * 15 分钟太久了：插件被系统杀掉又自己起来（很常见），用户要在降级通道上多等一刻钟，
-         * 期间两条通道都在线、都在 ack，看起来就像「App 收不到插件应答」。
+         * 5 分钟一次兜底。
+         *
+         * 及时性不靠它：插件状态一变会主动发 `com.todo.android.dsh.STATE`，App 收到立刻复判。
+         * 之所以不能更勤——ping 是广播，会把处于 idle 的 Trime 进程从零拉起
+         * （logcat 里能看到 `SmartPower: com.nirenr.trime … broadcast start Intent { act=com.dshkit.CMD }`）。
+         * 为了探活反而叫醒最该省的那个进程，方向是错的。
          */
-        private const val PROBE_INTERVAL_MS = 60_000L
+        private const val PROBE_INTERVAL_MS = 5L * 60_000L
 
         private const val LAST_PULL_PERSIST_MS = 5L * 60_000L
         private const val PROBE_OK_STREAK = 3
+
+        /** 连续两次失败才切降级：单次超时可能只是「刚被这次 ping 唤醒，还没初始化完」。 */
+        private const val PROBE_FAIL_STREAK = 2
         private const val PAGE_SIZE = 100
         private const val MAX_PAGES = 20
         private const val CREDENTIAL_RENEW_MARGIN_MS = 3L * 86_400_000L

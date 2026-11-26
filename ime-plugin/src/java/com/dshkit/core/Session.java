@@ -1246,8 +1246,9 @@ public final class Session {
         }
         // §6.7 事件驱动：连接状态变了就主动告诉 App 一次。
         // 这不是心跳——只在「结论变化」时才发，App 进程不在就没人接收、也不会被拉起，
-        // 由 App 自己的 60 秒轮询兜底。作用是把「插件回来了 App 多久知道」从最长 3 分钟
-        // （60 秒轮询 + 连续 3 次确认）压到一个广播的时间。
+        // 由 App 自己 5 分钟的兜底 ping 补漏。作用是让「插件回来了 App 多久知道」
+        // 不依赖 ping：ping 是广播，反而会把 idle 的输入法进程唤醒，
+        // 越勤越费电，方向与「主通道省资源」相反。
         StateNotifier n = stateNotifier;
         if (n != null) {
             String line2 = diagnose() + "|" + online + "|" + revoked;
