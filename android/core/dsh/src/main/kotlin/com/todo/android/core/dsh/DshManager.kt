@@ -72,6 +72,9 @@ class DshManager @Inject constructor(
 
     private var started = false
     private var pollJob: Job? = null
+    /** 上次判活时间与「连续几次 ping 成功」——让出主通道要求连续 N 次（§6.7）。 */
+    private var lastProbeAt = 0L
+    private var imeProbeOkStreak = 0
     /** boot() 可能被多处并发触发；注册/签凭证串行化，避免一次启动注册出两个设备。 */
     private val deviceLock = Mutex()
     private var appTicket: String = ""
@@ -357,7 +360,17 @@ class DshManager @Inject constructor(
             return
         }
         val cursor = metaDao.get(CURSOR)?.toLongOrNull() ?: 0L
-        val imeMode = settings.dshPreferIme && isTrimeDefaultIme()
+        // §6.7：不能只看「trime 是不是默认输入法」——设成默认 ≠ 插件活着。
+        // 插件 dex 没加载、通道开关关了、崩了没重启，都会让 App 一直等一个不存在的通道，
+        // 结果是两边都不工作且没有任何提示。所以直接问它：800ms 没应答就自己接管。
+        val probed = if (settings.dshPreferIme) ImeProbe.probe(context) else null
+        val imeMode = settings.dshPreferIme && probed?.healthy == true
+        if (probed != null && probed.alive) {
+            _status.value = _status.value.copy(
+                imeVersion = probed.version,
+                imeProtocol = probed.protocol,
+            )
+        }
         _status.value = _status.value.copy(
             enabled = true,
             mode = if (imeMode) DshMode.IME else DshMode.SELF,
@@ -396,7 +409,48 @@ class DshManager @Inject constructor(
             while (isActive) {
                 delay(POLL_INTERVAL_MS)
                 runGuarded { pullUntilIdle() }
+                // 主通道「看起来在线」时每 15 分钟确认一次（§6.7 的 ping 时机之一）
+                if (System.currentTimeMillis() - lastProbeAt >= PROBE_INTERVAL_MS) {
+                    lastProbeAt = System.currentTimeMillis()
+                    runGuarded { probeAndAdjust() }
+                }
             }
+        }
+    }
+
+    /**
+     * 判活后的互斥调整（§6.7）。
+     *
+     * 宁可短暂双连，也不要出现两条通道都沉默的空档：插件一没应答就立刻接管，
+     * 但接管之后要连续 3 次 ping 成功才让回去——单次成功可能只是它刚重连上。
+     */
+    private suspend fun probeAndAdjust() {
+        val settings = settingsStore.current()
+        if (!settings.dshChannelEnabled || !settings.dshPreferIme) return
+        val r = ImeProbe.probe(context)
+        if (r.alive) {
+            _status.value = _status.value.copy(
+                imeVersion = r.version,
+                imeProtocol = r.protocol,
+            )
+        }
+        when {
+            !r.healthy && _status.value.mode == DshMode.IME -> {
+                _status.value = _status.value.copy(mode = DshMode.SELF)
+                imeProbeOkStreak = 0
+                connectMqtt()
+            }
+
+            r.healthy && _status.value.mode == DshMode.SELF -> {
+                imeProbeOkStreak += 1
+                if (imeProbeOkStreak >= PROBE_OK_STREAK) {
+                    imeProbeOkStreak = 0
+                    _status.value = _status.value.copy(mode = DshMode.IME, connected = r.connected)
+                    mqtt.disconnect()
+                }
+            }
+
+            else -> imeProbeOkStreak = 0
         }
     }
 
@@ -638,6 +692,8 @@ class DshManager @Inject constructor(
         const val TICKET_MARGIN_MS = 60_000L
 
         private const val POLL_INTERVAL_MS = 60_000L
+        private const val PROBE_INTERVAL_MS = 15L * 60_000L
+        private const val PROBE_OK_STREAK = 3
         private const val PAGE_SIZE = 100
         private const val MAX_PAGES = 20
         private const val CREDENTIAL_RENEW_MARGIN_MS = 3L * 86_400_000L

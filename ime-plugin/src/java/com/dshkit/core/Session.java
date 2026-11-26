@@ -1070,6 +1070,9 @@ public final class Session {
     /** 当前插件实现的协议版本；只增不改，新能力走新字段（§3.0.1）。 */
     public static final int PROTOCOL = 1;
 
+    /** dex 版本号。放在 core 层，JVM 测试才能编译（Kit 依赖 Android，core 不能反向依赖它）。 */
+    public static final String PLUGIN_VERSION = "0.3.22";
+
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("server", api.server().isEmpty() ? cfg.server : api.server());
@@ -1091,7 +1094,7 @@ public final class Session {
         // 终态：面板据此显示「已在 App 中撤销推送权限」并给出重新授权入口。
         out.put("revoked", Boolean.valueOf(revoked));
         // §3.0.1 版本协商：App 据此判断插件是偏旧还是偏新，决定提示哪一侧升级。
-        out.put("version", com.dshkit.Kit.VERSION);
+        out.put("version", PLUGIN_VERSION);
         out.put("protocol", Integer.valueOf(PROTOCOL));
         out.put("state", revoked ? "revoked" : (!running ? "stopped" : (online ? "online" : "offline")));
         return out;
