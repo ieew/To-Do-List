@@ -65,6 +65,11 @@ async def push(
             else:
                 results.append({"op_id": op.op_id, "status": "accepted", "seq": seq})
                 accepted += 1
+                # §4.1：提醒索引在同一事务里增量维护，所以它永远和 op_log 一致；
+                # 失败会让整次 push 回滚，不会出现「op 收了但索引没更新」。
+                from app.features.dsh import reminder as dsh_reminder
+
+                await dsh_reminder.apply_op_index(conn, op)
 
         server_hlc = await ops_repo.server_hlc_snapshot(conn)
         server_seq = await ops_repo.latest_seq(conn)
