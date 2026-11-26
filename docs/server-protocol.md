@@ -936,6 +936,32 @@ HLC 比较自动丢弃，不需要按时间窗口过滤——客户端离线几�
 升级迁移：新增 `0005_dsh_remind_index.sql` 只建表；启动时 `backfill_index()` 若发现索引为空
 就从 `op_log` 回填一次（按 workspace 分批），之后不再碰 `op_log`。
 
+### 15.6.2 `GET /v1/dsh/metrics`（§4.6）
+
+鉴权与 `/state` 一致（登录用户）。只返回计数与分位，不含任何消息内容。
+
+```json
+{
+  "push_total": 12031, "push_duplicate": 12, "push_rejected": 0,
+  "pull_total": 14000, "pull_empty": 9200,
+  "nudge_enqueued": 9800, "nudge_coalesced": 2100, "nudge_dropped": 0,
+  "deliver_latency_ms": {"p50": 180, "p95": 1400, "p99": 3900, "samples": 1024},
+  "devices_online": 2, "queue_depth": 0, "broker_online": true,
+  "reminders": {"sweeps": 2880, "fired": 140, "last_sweep_ms": 4.1}
+}
+```
+
+- `deliver_latency_ms` 的口径是 **push 被接受（`created_at`）→ 客户端 ack**，
+  中间包括 nudge 投递、客户端 pull、落库、展示排队。这是唯一可信的端到端指标——
+  只看服务端发出时间或者只看客户端处理时间都会漏掉最慢的那一段。
+- 采样窗口 1024 条（环形），够算 p50/p95/p99 又不占内存。
+- 计数是**进程内**的，重启归零。这些是「现在跑得怎么样」的观测值，不是业务数据；
+  要看长期趋势用 `dsh_messages.source_kind` / `dsh_acks` 在库里查。
+- `nudge_*` 来自 broker 运行时；`reminders.last_sweep_ms` 是最近一次扫描的耗时。
+
+审计字段：`dsh_messages` 增加 `source_kind`（`api` / `reminder` / `internal`）与
+`source_ref`（调用方标识，第三方 API 落地后填 key id），只记元数据不记内容。
+
 ### 15.7 `GET /v1/dsh/pull?device_id=&since=&limit=`
 
 - `since`：上次的 `next_seq`；`limit`：1–500，默认 100。

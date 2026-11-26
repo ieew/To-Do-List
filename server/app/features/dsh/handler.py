@@ -201,3 +201,8 @@ def _resolve_device(identity: _Identity, requested: str | None) -> str:
 @router.get("/state")
 async def state(services: Container, user_id: CurrentUser) -> dict:
     return await usecase.state(services, user_id)
+
+
+@router.get("/metrics")
+async def metrics(services: Container, user_id: CurrentUser) -> dict:
+    return await usecase.metrics(services, user_id)

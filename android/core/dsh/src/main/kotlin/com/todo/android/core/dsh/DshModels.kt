@@ -34,6 +34,8 @@ data class DshStatus(
     /** 插件上报的 dex 版本与协议版本（§3.0.1）；空/0 表示插件太旧、根本没上报。 */
     val imeVersion: String = "",
     val imeProtocol: Int = 0,
+    /** §8.2：最近一批消息里最慢的那条，从服务端 created_at 到本地收到的毫秒数。 */
+    val lastDeliverLagMs: Long = 0,
 ) {
     /** 撤销的两种状态都算「输入法通道已停」，但只有 pending 为假时才算真正撤干净。 */
     val imeRevoked: Boolean get() = imeRevokedAt > 0 || imeRevokePending
