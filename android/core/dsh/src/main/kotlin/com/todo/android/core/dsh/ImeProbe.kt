@@ -45,7 +45,14 @@ object ImeProbe {
 
     suspend fun probe(context: Context, timeoutMs: Long = TIMEOUT_MS): Result {
         val res = withTimeoutOrNull(timeoutMs) { await(context) }
-        return res ?: Result(alive = false)
+        val out = res ?: Result(alive = false)
+        // 判活是「静默失败」最容易发生的地方：没应答和「不该应答」看起来一样。
+        // 这一行留给 logcat，出问题时能直接看到是没发出去还是发了没人回。
+        android.util.Log.i(
+            "dsh-probe",
+            "alive=" + out.alive + " connected=" + out.connected + " version=" + out.version,
+        )
+        return out
     }
 
     private suspend fun await(context: Context): Result = suspendCancellableCoroutine { cont ->
@@ -56,6 +63,7 @@ object ImeProbe {
                 // Kotlin 里 resultExtras 映射为方法，且要显式声明不需要修改
                 val extras: Bundle? = getResultExtras(false)
                 val json = extras?.getString("json").orEmpty()
+                android.util.Log.i("dsh-probe", "raw=" + json.take(400))
                 cont.resume(
                     if (code == Activity.RESULT_OK || code == 200) parse(json, alive = true)
                     else Result(alive = true, connected = false),
@@ -90,9 +98,12 @@ object ImeProbe {
         if (json.isBlank()) return Result(alive = alive, connected = false)
         return try {
             val obj = org.json.JSONObject(json)
+            // 老版本插件只有 `state`（"online"/"offline"/"stopped"/"revoked"），没有 `connected`。
+            // 只读 connected 会把「在线」误判成「没连上」，于是 App 永远不让出主通道。
+            val state = obj.optString("state", "")
             Result(
                 alive = alive,
-                connected = obj.optBoolean("connected", false),
+                connected = obj.optBoolean("connected", state == "online"),
                 version = obj.optString("version", ""),
                 protocol = obj.optInt("protocol", 0),
                 cursor = obj.optLong("cursor", 0L),

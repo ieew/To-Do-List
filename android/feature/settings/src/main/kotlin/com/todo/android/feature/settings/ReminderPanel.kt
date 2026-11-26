@@ -157,6 +157,10 @@ internal fun ReminderPanel(state: SettingsUiState, viewModel: SettingsViewModel)
                 !state.settings.dshChannelEnabled -> "已关闭"
                 dsh.mode == DshMode.IME && dsh.connected -> "主通道（输入法插件）· 实时 nudge"
                 dsh.mode == DshMode.IME -> "主通道（输入法插件）· 当前未连接"
+                dsh.mode == DshMode.SELF && dsh.imeAlive && dsh.connected ->
+                    "降级通道（App 自建 MQTT）· 输入法在但没连上服务端"
+                dsh.mode == DshMode.SELF && dsh.imeAlive ->
+                    "降级通道（App 自建 MQTT）· 输入法在但没连上，App 也没连上"
                 dsh.mode == DshMode.SELF && dsh.connected -> "降级通道（App 自建 MQTT）· 插件无应答"
                 dsh.mode == DshMode.SELF -> "降级通道（App 自建 MQTT）· 当前未连接"
                 else -> "仅轮询"
