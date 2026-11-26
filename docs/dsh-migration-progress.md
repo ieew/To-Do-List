@@ -188,6 +188,47 @@ App 只落库不弹（反之亦然）。
 
 
 
+### P0（已修复，`387af3d`）：推送时 App 在接、插件没反应
+
+**结论：不是两端协同的问题，是插件单端的确定性 bug。**
+
+现象：服务端 `by_device` 显示两个设备都在 pull、都有 ack，但用户只看到 App 弹通知，
+插件毫无反应。
+
+根因（`Session.pull` + `Queue.contains`）：
+
+```
+pull 拿到消息
+  → queue.append(...)        先落盘（§7.3 要求）
+  → applier.apply(...)       紧跟着处理
+      → NotifyModule.alreadySeen(msgId)
+          → Queue.contains(msgId)   ← 把「已落盘」也算作「已见过」
+      → 判定「重复消息，跳过」→ return true
+  → Session 认为处理成功 → markDone(msgId, true) 且 ack
+```
+
+所以每条新消息都被**自己刚落盘的那一行**判成重复：通知从不展示，却被正常 ack，
+服务端不会再投。App 那条降级通道（不同 device_id，独立游标）工作正常，
+于是表现为「App 弹、插件不弹」。
+
+修复：
+
+- `Queue.contains` 只认 `doneIds`；新增 `Queue.has` 保留「在队列里」的语义给诊断用
+- `Session` 兜底的 `markDone` 不再写死 `shown=true`（会让队列谎称展示过、掩盖问题）
+- `replayPending` 加 10 分钟时间窗，避免故障恢复时一次补弹大量旧通知
+- 回归断言：append 后 `contains` 必须 false、markDone 后 true、重开队列后 done 的算见过
+
+App 侧第二层（同现象的另一半，需 PC 编译）：两条通道都收同一条消息，
+认领先到先得，App 抢到就是「App 弹、插件不弹」。新增
+`DshManager.isImeModeActive()`，`DshReminderBridge` 在主通道在线时认领前让 2 秒，
+把优先权交给插件；插件不在时 App 照常兜底。
+
+真机验证：推送 `seq=41` → 插件 43ms 内 msg→done(shown=true) →
+`dumpsys notification` 可见 `pkg=com.nirenr.trime tag=verify-…`。
+
+**遗留**：`Log` 在阶段 12 改成批量刷盘后，日志比实际事件滞后（实测收到消息后
+几十秒还没落盘）。排查时优先看 `queue/*.jsonl`（fsync 过）而不是日志。
+
 ### P1（已完成，`71949ac`）：`/v1/dsh/metrics` 的计数器按设备区分
 
 现在 `pull_total` / `pull_empty` / `push_total` 都是进程级全局计数，只能看到「总共发生多少次」，
