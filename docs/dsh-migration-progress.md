@@ -143,3 +143,35 @@ cd server && ../.toolchain/pyenv/bin/python -m pytest tests -q     # 102 项
 
 1. 先补阶段 6 的真机验收：编 release → 签名 → 装机 → 设置页「数据通道」看是否出现版本提示（`protocol=1` 时应无提示）；再临时把插件 `Session.PROTOCOL` 改成 `0` 编译推开，确认出现「输入法插件版本过高/过旧」的对应提示。
 2. 然后进入阶段 7（§6.7 通道判活）：App 主动 ping 插件、超时接管、连续 3 次失败让出。验收需要看两端的连接状态迁移，建议先解决上面的「插件日志可见性」问题。
+
+## 七、待办（用户 m04330 确认的优先级）
+
+### P1：`/v1/dsh/metrics` 的计数器按设备区分
+
+现在 `pull_total` / `pull_empty` / `push_total` 都是进程级全局计数，只能看到「总共发生多少次」，
+看不到「**是哪一端在空转**」。Windows 端断线时每 30 秒 pull 一次（24h 2880 次），
+App 与插件是自适应的（96/102 次），但两者混在同一个数字里，无法判断该优化谁。
+
+改法：`DshMetrics` 的计数改成 `dict[device_id, int]` 或加一个 `by_device` 维度；
+`note_pull` / `note_push` 的调用点已经拿得到 `device_id`，不需要改协议。
+`deliver_latency` 已经是按消息算的，可以同时按设备切片。
+
+验收：`GET /v1/dsh/metrics` 返回 `by_device: {"dsh-app-…": {...}, "dsh-ime-…": {...}}`，
+能直接看出各端的 pull 次数与空拉比例。
+
+### P2：Windows 端轮询节奏与 §6.4 对齐
+
+`windows/src-tauri/src/dsh/worker.rs:26-27` 现在是「在线 120 秒、断线 30 秒」，
+方向与设计相反：在线时本该只等推送（信号新鲜就不轮询），断线时本该降频而不是提速。
+
+改法：把 App 的 `DshPollPolicy`（`android/core/dsh/.../DshPollPolicy.kt`）逻辑照搬：
+有新鲜 nudge → 不轮询；在线无信号 → 15 分钟；刚启动 15 分钟内 → 2 分钟；之后 → 15 分钟。
+
+前置条件：本机没有 Rust 工具链（`cargo`/`rustc` 都不存在），**改完无法编译验证**，
+需要在有 Rust 的机器上 `cargo test`。这也是它排在 P1 之后的原因之一。
+
+### 其他已知遗留（不计入待办，需要环境配合）
+
+- 服务端每次改代码都要 `systemctl --user restart todo-server`；沙箱连不上 dbus，只能由用户执行。
+- 插件 ping 会把 idle 的 Trime 进程从零拉起，800ms 内跑不完初始化就会探活超时（App 误判接管）。
+- 插件私有日志 `files/dsh-kit/logs/kit-*.log` 在 release 包下读不到，长期验证盲区。
