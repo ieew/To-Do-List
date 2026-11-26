@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ from typing import Any
 
 import aiosqlite
 
+from app.features.dsh import metrics as dsh_metrics
 from app.features.dsh import usecase
 from app.features.dsh.port import ServicesPort as Services
 from app.features.dsh.schemas import PushRequest
@@ -372,8 +374,10 @@ async def sweep(services: Services, *, now: int | None = None) -> int:
     if not settings.dsh_reminders_enabled:
         return 0
     at = now if now is not None else clock_now_ms()
+    started = time.perf_counter()
     due = await due_reminders(services, now=at)
     if not due:
+        dsh_metrics.METRICS.note_sweep(fired=0, elapsed_ms=(time.perf_counter() - started) * 1000)
         return 0
 
     async with services.read.acquire() as conn:
@@ -396,7 +400,13 @@ async def sweep(services: Services, *, now: int | None = None) -> int:
                 },
             )
             try:
-                await usecase.push(services, user_id=user_id, payload=payload, skip_rate_limit=True)
+                await usecase.push(
+                    services,
+                    user_id=user_id,
+                    payload=payload,
+                    skip_rate_limit=True,
+                    source_kind="reminder",
+                )
             except Exception:  # noqa: BLE001 - 单条失败不影响其它提醒
                 logger.warning(
                     "提醒推送失败 task=%s user=%s", reminder.task_id, user_id, exc_info=True
@@ -404,6 +414,7 @@ async def sweep(services: Services, *, now: int | None = None) -> int:
                 continue
             if await _mark_fired(services, reminder, user_id, at):
                 fired += 1
+    dsh_metrics.METRICS.note_sweep(fired=fired, elapsed_ms=(time.perf_counter() - started) * 1000)
     return fired
 
 

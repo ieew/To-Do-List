@@ -643,6 +643,11 @@ class DshManager @Inject constructor(
                         expiresAt = if (m.expiresAt > 0) m.expiresAt else now + INBOX_TTL_MS,
                     )
                 }
+                // §8.2：只看这一批里最慢的一条——平均值会掩盖长尾，而用户感受到的是长尾。
+                val nowMs = System.currentTimeMillis()
+                page.messages.maxOfOrNull { (nowMs - it.createdAt).coerceAtLeast(0) }?.let { lag ->
+                    _status.value = _status.value.copy(lastDeliverLagMs = lag)
+                }
                 val inserted = runCatching { inboxDao.insertIgnore(rows) }
                 if (inserted.isFailure) {
                     _status.value = _status.value.copy(lastError = "本地队列写入失败，暂停拉取")

@@ -169,13 +169,16 @@ async def insert_message(
     payload: str,
     created_at: int,
     expires_at: int,
+    source_kind: str = "api",
+    source_ref: str | None = None,
 ) -> int:
     cursor = await conn.execute(
         """
-        INSERT INTO dsh_messages (msg_id, user_id, device_id, kind, payload, created_at, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO dsh_messages
+          (msg_id, user_id, device_id, kind, payload, created_at, expires_at, source_kind, source_ref)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (msg_id, user_id, device_id, kind, payload, created_at, expires_at),
+        (msg_id, user_id, device_id, kind, payload, created_at, expires_at, source_kind, source_ref),
     )
     seq = int(cursor.lastrowid or 0)
     await cursor.close()
@@ -268,6 +271,22 @@ async def trim_pending(
     stale = [int(row[0]) for row in rows[:excess]]
     await delete_messages(conn, stale)
     return len(stale)
+
+
+async def message_created_at(
+    conn: aiosqlite.Connection, *, user_id: str, seqs: list[int]
+) -> list[int]:
+    """取这批消息的 created_at，用来算端到端时延（§4.6）。"""
+    if not seqs:
+        return []
+    placeholders = ",".join("?" for _ in seqs)
+    cursor = await conn.execute(
+        f"SELECT created_at FROM dsh_messages WHERE seq IN ({placeholders}) AND user_id = ?",  # noqa: S608
+        (*seqs, user_id),
+    )
+    rows = await cursor.fetchall()
+    await cursor.close()
+    return [int(r["created_at"]) for r in rows]
 
 
 async def ack_messages(
