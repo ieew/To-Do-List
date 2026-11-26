@@ -888,6 +888,44 @@ HTTP pull，所以 N 条通知 = N 次往返——这是整条链路里最大的
 超时就丢弃并计入 `nudges_dropped`；丢弃告警**一分钟最多一条**，否则队列打满会刷屏，
 反而把真正有用的日志淹掉。丢了不影响正确性——服务端库里还有，设备轮询会补上。
 
+### 15.5.2 应用推送凭证（长期 token）
+
+给外部脚本/系统用的长期凭证。设计取舍：**应用持 token 即可代表所属用户推送**，
+不做「应用 → 用户」的逐项授权，也不设配额——这个服务本身就是单用户自建的通知渠道，
+授权界面不会有人维护，需要隔离时「一个应用一个 token」直接撤销更干脆。
+
+| 方法 | 说明 |
+| --- | --- |
+| `POST /v1/dsh/apps` | 创建，body `{"name":"nas-脚本"}`；**响应里的 `token` 只出现这一次** |
+| `GET /v1/dsh/apps` | 列表（`app_id`/`name`/`created_at`/`last_used_at`/`revoked`），永远不含明文 token |
+| `DELETE /v1/dsh/apps/{app_id}` | 撤销；已撤销的应用推送返回 `401` |
+
+推送时把它当 Bearer 用：
+
+```bash
+curl -X POST https://todo.ieew.cc:8001/v1/dsh/push \
+  -H "Authorization: Bearer dshapp_…" \
+  -H 'Content-Type: application/json' \
+  -d '{"kind":"notify","level":4,
+       "payload":{"title":"备份完成","body":"昨晚 03:00 的增量备份成功"}}'
+```
+
+**广播还是定向**，由 `device_id` 决定：
+
+| body | 送达范围 |
+| --- | --- |
+| 不给 `device_id` | 该用户**所有在线设备**（离线设备下次 pull 时补投） |
+| 给 `device_id` | 只有那台；服务端会校验归属，不存在返回 `404 device_not_found` |
+
+返回体直接给出结果，不需要另查：
+`{"msg_id":"…","seq":37,"stored":true,"duplicate":false,"nudged":true,"pending":0}`。
+`nudged=false` 表示当时没有在线设备收 nudge，但消息已入库（`stored=true`），设备下次拉取会拿到。
+
+存储与安全：
+- 库里只存 `sha256(token)`，明文只在创建响应里出现一次；
+- `last_used_at` 每次推送更新（写失败不影响推送）；
+- 应用凭证**不参与限流**（`skip_rate_limit=True`）——即推即达，不做配额。
+
 ### 15.6 `POST /v1/dsh/clip`
 
 设备把本机剪贴板文本送上来，服务端**默认不落库**，只实时转发给同用户的其他在线设备。

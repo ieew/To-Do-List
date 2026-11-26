@@ -29,6 +29,12 @@ class RegisterDeviceRequest(_StrictModel):
         return value
 
 
+class AppCreateRequest(_StrictModel):
+    """创建推送凭证：应用名只用于界面区分，可以随便改（撤销后重建）。"""
+
+    name: str
+
+
 class PushRequest(_StrictModel):
     kind: str
     payload: Any = None
