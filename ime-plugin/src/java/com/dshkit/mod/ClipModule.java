@@ -39,8 +39,10 @@ public final class ClipModule {
 
     /** 本机复制 → 上行。 */
     public void sendLocal(String text, String fp) {
-        if (session == null) {
-            log.w("clip", "剪贴板上行跳过：session 不可用");
+        if (session == null || !session.hasCredential()) {
+            // 没有凭证就不要把指纹记成「已发过」，否则拿回凭证后这段内容永远补不上去。
+            log.w("clip", "剪贴板上行跳过：凭证未就绪");
+            source.forgetLastSent();
             return;
         }
         last = Json.obj("dir", "up", "len", text.length(), "fp", fp, "at",

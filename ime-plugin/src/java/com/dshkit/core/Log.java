@@ -17,7 +17,12 @@ public class Log {
 
     private static final long MAX_BYTES = 512L * 1024L;
     /** §7.4：非错误日志攒 200ms 刷一次，避免每条 open/write/close。 */
-    private static final long FLUSH_MS = 200L;
+    /**
+     * 每行都 flush。§7.4 曾改成攒 200ms 再刷，实测代价是**排查时的灾难**：
+     * 事件发生后没有后续日志，缓冲区就一直不落盘，看起来像「代码根本没执行」。
+     * FileWriter.flush 只是把用户态缓冲交给内核，不是 fsync，成本可忽略。
+     */
+    private static final long FLUSH_MS = 0L;
 
     public static final int LEVEL_DEBUG = 0;
     public static final int LEVEL_INFO = 1;
