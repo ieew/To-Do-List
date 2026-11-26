@@ -59,6 +59,9 @@ public final class Session {
     private static final long SAFETY_PULL_MS = 15L * 60_000L;
     private static final long SAFETY_TICK_MS = 30_000L;
     private volatile boolean uiVisible;
+    /** §7.7：上一次写入日志的通道结论与时间，状态不变时最多 5 分钟一行。 */
+    private volatile String lastStateLine = "";
+    private volatile long lastStateLogAt;
 
     private static final String K_DEVICE_ID = "device_id";
     /** §5.1：device_id + 票据 + 过期时刻 + broker 端点，加密后落盘，冷启动免一次 HTTP。 */
@@ -866,7 +869,7 @@ public final class Session {
 
     private void onMessage(String topic, byte[] payload) {
         if (payload == null) return;
-        log.i("session", "入站消息 " + payload.length + "B topic=" + topic);
+        log.d("session", "入站消息 " + payload.length + "B topic=" + topic);
         String raw;
         try {
             raw = new String(payload, "UTF-8");
@@ -1087,6 +1090,42 @@ public final class Session {
 
     // ------------------------------------------------------------ 状态
 
+    /**
+     * §7.7 降级点自我诊断：主通道要能说清「我现在为什么不可靠」。
+     * 只区分用户能采取不同动作的几种原因——「未连接」三个字什么也说明不了。
+     */
+    private String diagnose() {
+        if (revoked) return "revoked";
+        if (!hasCredential()) return "auth_failed";
+        long now = System.currentTimeMillis();
+        if (credentialExp > 0 && credentialExp <= now) return "credential_expired";
+        if (!running) return "stopped";
+        if (online) return "ok";
+        String e = lastError == null ? "" : lastError.toLowerCase();
+        if (e.contains("refused") || e.contains("连接被拒绝") || e.contains("econnrefused")) {
+            return "broker_refused";
+        }
+        if (e.contains("timeout") || e.contains("timed out") || e.contains("unreachable")
+                || e.contains("network") || e.contains("网络")) {
+            return "network_unreachable";
+        }
+        return "connecting";
+    }
+
+    /** 面板顶部那行结论：用户看一眼就知道该做什么。 */
+    private String diagnoseText() {
+        switch (diagnose()) {
+            case "revoked": return "已撤销：打开待办 App 重新授权";
+            case "auth_failed": return "未授权：打开待办 App 开启输入法通道";
+            case "credential_expired": return "凭证过期：打开待办 App 重新授权";
+            case "stopped": return "已停止";
+            case "ok": return "主通道正常（插件）";
+            case "broker_refused": return "服务端拒绝了连接：检查地址与端口";
+            case "network_unreachable": return "网络不可达：检查手机网络";
+            default: return "正在连接…";
+        }
+    }
+
     /** 当前插件实现的协议版本；只增不改，新能力走新字段（§3.0.1）。 */
     public static final int PROTOCOL = 1;
 
@@ -1117,6 +1156,8 @@ public final class Session {
         out.put("version", PLUGIN_VERSION);
         out.put("protocol", Integer.valueOf(PROTOCOL));
         out.put("state", revoked ? "revoked" : (!running ? "stopped" : (online ? "online" : "offline")));
+        out.put("reason", diagnose());
+        out.put("reason_text", diagnoseText());
         return out;
     }
 
@@ -1171,6 +1212,20 @@ public final class Session {
     }
 
     private void fireStatus() {
+        // §7.7：状态抖（重连时 online 反复翻转）不该刷日志——结论变了就记，
+        // 没变就 5 分钟最多一行摘要。
+        try {
+            String line = diagnose() + "|" + online + "|" + revoked;
+            long now = System.currentTimeMillis();
+            if (!line.equals(lastStateLine) || now - lastStateLogAt >= 5L * 60_000L) {
+                boolean changed = !line.equals(lastStateLine);
+                lastStateLine = line;
+                lastStateLogAt = now;
+                log.i("diag", (changed ? "通道状态变化 → " : "通道状态摘要 → ")
+                        + diagnoseText() + "（" + diagnose() + ", online=" + online + "）");
+            }
+        } catch (Throwable ignored) {
+        }
         Listener l = listener;
         if (l == null) return;
         try {

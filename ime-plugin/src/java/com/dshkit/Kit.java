@@ -93,6 +93,7 @@ public final class Kit {
         this.store = new Store(new File(base, "prefs.json"));
         this.queue = new Queue(base, log);
         this.config = Config.load(new File(Config.DEFAULT_PATH), log);
+        this.log.setLevel(this.config.logLevel);
 
         this.appInstalled = isPackageInstalled(host.context(), "com.todo.android");
         this.sched = new Scheduler("dsh-kit", log, primary);

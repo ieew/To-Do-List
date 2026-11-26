@@ -383,6 +383,13 @@ public final class TodoPanelView {
             status.setText("已在 App 中撤销推送权限 · 点「重新授权」恢复");
             status.setTextColor(DANGER);
             status.setVisibility(View.VISIBLE);
+        } else if (session != null) {
+            // §7.7：面板顶部固定一行通道自检结论，比「未连接」三个字有用得多
+            String reason = String.valueOf(session.status().get("reason"));
+            String text = String.valueOf(session.status().get("reason_text"));
+            status.setText(text);
+            status.setTextColor("ok".equals(reason) ? TEXT2 : DANGER);
+            status.setVisibility(View.VISIBLE);
         } else {
             status.setVisibility(View.GONE);
         }
