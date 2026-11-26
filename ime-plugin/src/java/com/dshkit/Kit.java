@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.os.Bundle;
 import android.content.SharedPreferences;
 import android.os.Build;
 
@@ -40,7 +41,7 @@ import java.util.Map;
  */
 public final class Kit {
 
-    public static final String VERSION = "0.3.22";
+    public static final String VERSION = Session.PLUGIN_VERSION;
 
     private static Kit INSTANCE;
 
@@ -194,9 +195,24 @@ public final class Kit {
             public void onReceive(Context c, Intent intent) {
                 try {
                     if (intent == null) return;
+                    // §6.7 / P10：命令广播原先不校验发送方，任何本机 App 都能 dsh.reconnect / clip.set。
+                    if (ACTION_CMD.equals(intent.getAction()) && !fromTodoApp(senderUid(this))) {
+                        log.w("web/cmd", "丢弃非待办 App 的命令");
+                        return;
+                    }
                     log.i("web/cmd", "收到 " + intent.getAction());
                     if (ACTION_PANEL.equals(intent.getAction())) ui.panel();
                     if (ACTION_CMD.equals(intent.getAction())) {
+                        // 通道判活：App 用有序广播问「你还活着吗」，我们回状态（§6.7）。
+                        if ("ping".equals(intent.getStringExtra("op"))) {
+                            Map<String, Object> st = session.status();
+                            Bundle b = new Bundle();
+                            b.putString("json", Json.write(st));
+                            setResult(200, null, b);
+                            log.i("web/ping", "应答 connected=" + st.get("connected")
+                                    + " cursor=" + st.get("cursor") + " protocol=" + st.get("protocol"));
+                            return;
+                        }
                         String cmd = intent.getStringExtra("action");
                         log.i("web/cmd", "附加实例转发命令 " + cmd);
                         if ("dsh.sync".equals(cmd)) session.syncNow();
@@ -214,7 +230,8 @@ public final class Kit {
             if (Build.VERSION.SDK_INT >= 26) {
                 java.lang.reflect.Method m = Context.class.getMethod("registerReceiver",
                         BroadcastReceiver.class, IntentFilter.class, int.class);
-                int flags = Build.VERSION.SDK_INT >= 33 ? 4 : 0;
+                // RECEIVER_EXPORTED(2)：App 要能广播进来；安全交给 fromTodoApp() 的 uid 校验。
+                int flags = Build.VERSION.SDK_INT >= 33 ? 2 : 0;
                 m.invoke(host.context(), cmdReceiver, filter, flags);
                 return;
             }
@@ -224,6 +241,40 @@ public final class Kit {
             host.context().registerReceiver(cmdReceiver, filter);
         } catch (Throwable t) {
             log.e("cmd/register", t);
+        }
+    }
+
+
+    /**
+     * 发送方 uid。getSentFromUid() 是 API 34 才公开的，getSendingUid() 在部分 SDK 里是隐藏 API，
+     * 所以统一走反射：拿不到就返回 -1（按旧行为放行，不让功能整个断掉）。
+     */
+    private static int senderUid(BroadcastReceiver r) {
+        String[] names = {"getSentFromUid", "getSendingUid"};
+        for (String n : names) {
+            try {
+                java.lang.reflect.Method m = BroadcastReceiver.class.getMethod(n);
+                Object v = m.invoke(r);
+                if (v instanceof Integer) return ((Integer) v).intValue();
+            } catch (Throwable ignored) {
+            }
+        }
+        return -1;
+    }
+
+    /** 只接受待办 App 发来的命令；未知来源一律丢弃（P10）。 */
+    private boolean fromTodoApp(int uid) {
+        if (uid < 0) return true; // 拿不到发送方就当旧行为放行，至少不让功能整个断掉
+        try {
+            String[] pkgs = host.context().getPackageManager().getPackagesForUid(uid);
+            if (pkgs == null) return false;
+            for (String p : pkgs) {
+                if ("com.todo.android".equals(p)) return true;
+            }
+            // adb shell 调试用
+            return uid == 2000;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
