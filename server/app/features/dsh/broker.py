@@ -501,6 +501,8 @@ class DshRuntime:
     def _enqueue(self, topic: str, payload: bytes) -> bool:
         try:
             self._nudge_queue.put_nowait((topic, payload))
+            # 即时消息（sync/clip）不参与合并，但同样要叫醒发布循环去排空队列
+            self._nudge_wake.set()
             return True
         except asyncio.QueueFull:
             self._nudges_dropped += 1
@@ -515,11 +517,12 @@ class DshRuntime:
         """
         loop = asyncio.get_running_loop()
         while True:
-            try:
-                await asyncio.wait_for(self._nudge_wake.wait(), timeout=_COALESCE_MS / 1000)
-            except asyncio.TimeoutError:
-                pass
+            # 先阻塞等到「有东西要发」，再睡满一个合并窗口。
+            # 不能写成 wait_for(event.wait(), timeout=窗口)：事件已置位时它会立即返回，
+            # 等于每条消息各发一次，合并窗口形同虚设（实测 5 条 → 5 次 nudge）。
+            await self._nudge_wake.wait()
             self._nudge_wake.clear()
+            await asyncio.sleep(_COALESCE_MS / 1000)
             # 合并槽展开成 payload：n 只是提示，设备一律以 pull 结果为准
             for topic, seq, n in self._coalescer.drain():
                 self._nudges_coalesced = self._coalescer.coalesced
