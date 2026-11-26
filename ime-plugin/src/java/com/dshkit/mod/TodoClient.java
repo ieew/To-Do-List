@@ -157,6 +157,19 @@ public final class TodoClient {
         dshCall("dsh_status", input);
     }
 
+    /**
+     * 通用消息认领（§8.1）：同一条 msg_id 只允许一端展示。
+     * 返回 false 表示 App 已经展示过这条，插件应跳过。
+     */
+    public boolean dshClaimMessage(String msgId) {
+        if (msgId == null || msgId.isEmpty()) return true;
+        Bundle input = new Bundle();
+        input.putString("msg_id", msgId);
+        Bundle out = dshCall("dsh_claim_message", input);
+        // 拿不到结果（provider 不可用/超时）就自己展示：宁可重复，也不要两边都不弹
+        return out == null || out.getBoolean("claimed", true);
+    }
+
     /** 收到 nudge 时唤醒 App 立即 pull。 */
     public void dshNudge() {
         dshCall("dsh_nudge", new Bundle());
