@@ -38,9 +38,15 @@ data class DshStatus(
     /** 撤销的两种状态都算「输入法通道已停」，但只有 pending 为假时才算真正撤干净。 */
     val imeRevoked: Boolean get() = imeRevokedAt > 0 || imeRevokePending
 
-    /** 插件讲的协议比 App 旧：降级使用，提示升级 dex。0 视为「没上报」，也按旧处理。 */
+    /**
+     * 插件讲的协议比 App 旧：降级使用，提示升级 dex。
+     *
+     * `0` 有歧义：可能是「插件根本没上报过」（App 刚重装、插件还没连上），
+     * 也可能是「插件太旧、压根没有这个字段」。两者都提示会让用户无端去换 dex，
+     * 所以只在**已经连上**时把 0 判成旧——连上了还报不出 protocol，才是真的旧。
+     */
     val imeProtocolOutdated: Boolean
-        get() = imeProtocol in 0 until DshProtocol.VERSION
+        get() = if (imeProtocol == 0) connected else imeProtocol < DshProtocol.VERSION
 
     /** 插件讲的协议比 App 新：App 侧忽略不认识的能力，提示升级 App。 */
     val appProtocolOutdated: Boolean get() = imeProtocol > DshProtocol.VERSION
