@@ -954,9 +954,24 @@ HLC 比较自动丢弃，不需要按时间窗口过滤——客户端离线几�
   "nudge_enqueued": 9800, "nudge_coalesced": 2100, "nudge_dropped": 0,
   "deliver_latency_ms": {"p50": 180, "p95": 1400, "p99": 3900, "samples": 1024},
   "devices_online": 2, "queue_depth": 0, "broker_online": true,
-  "reminders": {"sweeps": 2880, "fired": 140, "last_sweep_ms": 4.1}
+  "reminders": {"sweeps": 2880, "fired": 140, "last_sweep_ms": 4.1},
+  "by_device": {
+    "dsh-app-fb173c20": {"push": 0, "push_duplicate": 0, "push_rejected": 0,
+                         "pull": 96, "pull_empty": 80},
+    "dsh-ime-1910fe0a": {"push": 0, "push_duplicate": 0, "push_rejected": 0,
+                         "pull": 96, "pull_empty": 82},
+    "-":                {"push": 12031, "push_duplicate": 12, "push_rejected": 0,
+                         "pull": 0, "pull_empty": 0}
+  }
 }
 ```
+
+- `by_device` 是按设备拆开的同一组计数（`-` 表示广播，即没有指定 `device_id` 的推送）。
+  全局计数只能看出总量：Windows 端断线时每 30 秒 pull 一次（24h 2880 次），
+  App 与插件是自适应的（96/102 次），三者混在一个数字里就没法判断该优化谁。
+  有了这一层，「哪一端在空转」直接看 `pull_empty / pull` 的比例即可。
+- 设备条目上限 200 个，超过后不再新增（已有设备照常累加）——`/metrics` 会被运维轮询，
+  不能让长期不清理的实例把内存撑大。
 
 - `deliver_latency_ms` 的口径是 **push 被接受（`created_at`）→ 客户端 ack**，
   中间包括 nudge 投递、客户端 pull、落库、展示排队。这是唯一可信的端到端指标——

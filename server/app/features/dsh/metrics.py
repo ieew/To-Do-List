@@ -14,6 +14,12 @@ from typing import Any
 # 时延采样窗口：1024 条足够算 p50/p95/p99，也不至于占内存。
 _LATENCY_WINDOW = 1024
 
+# 按设备统计的维度上限：设备表本来就不大，但 /metrics 是公开给运维轮询的，
+# 不能让一个长期不清理的实例把内存撑大。
+_MAX_DEVICES = 200
+#: 广播（没指定 device_id）的计数落在这一档。
+BROADCAST = "-"
+
 
 class DshMetrics:
     def __init__(self) -> None:
@@ -26,21 +32,46 @@ class DshMetrics:
         self.reminder_fired = 0
         self.last_sweep_ms = 0.0
         self._latencies: deque[int] = deque(maxlen=_LATENCY_WINDOW)
+        self._by_device: dict[str, dict[str, int]] = {}
 
     # ------------------------------------------------------------ 计数
 
-    def note_push(self, *, duplicate: bool) -> None:
+    def _dev(self, device_id: str | None) -> dict[str, int] | None:
+        """取某个设备的计数桶；超过上限后不再新增（已有设备照常累加）。"""
+        key = device_id or BROADCAST
+        slot = self._by_device.get(key)
+        if slot is None:
+            if len(self._by_device) >= _MAX_DEVICES:
+                return None
+            slot = {"push": 0, "push_duplicate": 0, "push_rejected": 0, "pull": 0, "pull_empty": 0}
+            self._by_device[key] = slot
+        return slot
+
+    def note_push(self, *, duplicate: bool, device_id: str | None = None) -> None:
         self.push_total += 1
         if duplicate:
             self.push_duplicate += 1
+        slot = self._dev(device_id)
+        if slot is not None:
+            slot["push"] += 1
+            if duplicate:
+                slot["push_duplicate"] += 1
 
-    def note_push_rejected(self) -> None:
+    def note_push_rejected(self, *, device_id: str | None = None) -> None:
         self.push_rejected += 1
+        slot = self._dev(device_id)
+        if slot is not None:
+            slot["push_rejected"] += 1
 
-    def note_pull(self, *, empty: bool) -> None:
+    def note_pull(self, *, empty: bool, device_id: str | None = None) -> None:
         self.pull_total += 1
         if empty:
             self.pull_empty += 1
+        slot = self._dev(device_id)
+        if slot is not None:
+            slot["pull"] += 1
+            if empty:
+                slot["pull_empty"] += 1
 
     def note_ack(self, latencies_ms: list[int]) -> None:
         for ms in latencies_ms:
@@ -82,6 +113,10 @@ class DshMetrics:
                 "sweeps": self.reminder_sweeps,
                 "fired": self.reminder_fired,
                 "last_sweep_ms": self.last_sweep_ms,
+            },
+            # §4.6 追加：按设备拆开看，才能回答「是哪一端在空转」。
+            "by_device": {
+                key: dict(slot) for key, slot in sorted(self._by_device.items())
             },
         }
 
