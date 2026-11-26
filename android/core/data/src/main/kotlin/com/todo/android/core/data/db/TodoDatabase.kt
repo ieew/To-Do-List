@@ -14,6 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TaskLocalEntity::class,
         LocalHlcEntity::class,
         DshClaimEntity::class,
+        DshInboxEntity::class,
     ],
     version = TodoDatabase.VERSION,
     exportSchema = true,
@@ -33,8 +34,10 @@ abstract class TodoDatabase : RoomDatabase() {
 
     abstract fun dshClaimDao(): DshClaimDao
 
+    abstract fun dshInboxDao(): DshInboxDao
+
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
         const val NAME = "todo.db"
 
         /** v1 → v2：新增跨进程提醒认领表，并给 task_local 补「谁展示的 / 何时展示」。 */
@@ -49,6 +52,30 @@ abstract class TodoDatabase : RoomDatabase() {
                 )
                 db.execSQL("ALTER TABLE `task_local` ADD COLUMN `fired_source` TEXT")
                 db.execSQL("ALTER TABLE `task_local` ADD COLUMN `fired_at` INTEGER")
+            }
+        }
+
+        /**
+         * v2 → v3：dsh 降级通道的本地投递队列（§6.1）。
+         *
+         * 注意**不能回退**：装回 v2 的旧 APK 会因为版本号不匹配直接崩，
+         * 需要清数据或重装。这是本阶段唯一的破坏性变更。
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `dsh_inbox` (" +
+                        "`msg_id` TEXT NOT NULL, " +
+                        "`seq` INTEGER NOT NULL, " +
+                        "`kind` TEXT NOT NULL, " +
+                        "`payload` TEXT NOT NULL, " +
+                        "`received_at` INTEGER NOT NULL, " +
+                        "`displayed_at` INTEGER, " +
+                        "`display_result` TEXT, " +
+                        "`attempts` INTEGER NOT NULL DEFAULT 0, " +
+                        "`expires_at` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`msg_id`))",
+                )
             }
         }
     }

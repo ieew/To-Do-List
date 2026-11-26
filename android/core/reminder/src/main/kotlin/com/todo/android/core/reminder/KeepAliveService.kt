@@ -23,11 +23,16 @@ class KeepAliveService : Service() {
     @Inject
     lateinit var keepAlive: KeepAliveManager
 
+    @Inject
+    lateinit var dshBridge: DshReminderBridge
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return try {
             startForeground(NOTIFICATION_ID, buildNotification())
+            // §6.2：前台服务是降级通道的主入口。进程刚被拉起来时先补显上次没展示的消息。
+            runCatching { dshBridge.kick() }
             START_STICKY
         } catch (_: Throwable) {
             // 后台启动前台服务被系统拒绝时不要崩溃，交给心跳兜底。

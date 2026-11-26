@@ -33,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 
 /**
  * 新数据通道（dsh）在 Android 端的唯一入口。
@@ -53,6 +54,7 @@ class DshManager @Inject constructor(
     private val settingsStore: SettingsStore,
     private val metaDao: MetaDao,
     private val claimDao: DshClaimDao,
+    private val inboxDao: com.todo.android.core.data.db.DshInboxDao,
     private val mqtt: DshMqtt,
     private val json: Json,
 ) {
@@ -607,11 +609,31 @@ class DshManager @Inject constructor(
                     return
                 }
             }
-            val accepted = mutableListOf<Long>()
-            page.messages.forEach { message ->
-                _messages.tryEmit(message)
-                accepted.add(message.seq)
+            if (page.messages.isNotEmpty()) {
+                // §6.1 先落库，再 ack。落库失败就整页不 ack —— 服务端会重投，
+                // 而「ack 了却没存下来」是唯一不可恢复的错。
+                val now = System.currentTimeMillis()
+                val rows = page.messages.map { m ->
+                    com.todo.android.core.data.db.DshInboxEntity(
+                        msgId = m.msgId,
+                        seq = m.seq,
+                        kind = m.kind,
+                        payload = m.payload?.let { json.encodeToString(JsonElement.serializer(), it) }
+                            .orEmpty(),
+                        receivedAt = now,
+                        expiresAt = if (m.expiresAt > 0) m.expiresAt else now + INBOX_TTL_MS,
+                    )
+                }
+                val inserted = runCatching { inboxDao.insertIgnore(rows) }
+                if (inserted.isFailure) {
+                    _status.value = _status.value.copy(lastError = "本地队列写入失败，暂停拉取")
+                    return
+                }
+                // 落库成功才把消息交给「新消息提示」：这条流现在只是提示，丢了不影响正确性，
+                // 真正的展示由 presenter 从 dsh_inbox 里读。
+                page.messages.forEach { _messages.tryEmit(it) }
             }
+            val accepted = page.messages.map { it.seq }
             if (accepted.isNotEmpty()) {
                 when (val ack = apiCall(json) { api.ack(DshAckRequest(deviceId, accepted)) }) {
                     is ApiResult.Success -> Unit
@@ -690,6 +712,9 @@ class DshManager @Inject constructor(
 
         /** §5.3：票据剩余不足这么久就先续期，留出一次握手的时间。 */
         const val TICKET_MARGIN_MS = 60_000L
+
+        /** 未展示记录的保留时长：超过就不再弹（开机补显时只记为 skipped）。 */
+        const val INBOX_TTL_MS = 24L * 3600_000L
 
         private const val POLL_INTERVAL_MS = 60_000L
         private const val PROBE_INTERVAL_MS = 15L * 60_000L

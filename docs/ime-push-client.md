@@ -987,3 +987,73 @@ ping 时机：通道 boot、网络恢复、用户点开设置页、以及主通�
 | **两条通道都不通**（红色） | 上面最后一种，且通道是开着的——必须显式说出来 |
 
 静默失败是这套设计最想避免的状态，所以「两条都不通」不做成灰色小字，而是红色整行。
+
+## 二十三、降级通道的本地投递（§6.1–6.3）
+
+### 23.1 为什么加一张表
+
+改动前 App 侧的顺序是「pull → 丢进 `SharedFlow(128)` → ack → 推进游标」。
+中间那步是内存缓冲：`extraBufferCapacity=128`、无 replay，满了 `tryEmit` 返回 false
+且**没有任何补偿**。于是「已 ack 但没展示」在结构上是可能的——进程被杀、缓冲区溢出，
+消息都回不来了。
+
+`dsh_inbox`（Room v3）把这段变成：
+
+```
+pull 一页 ──► insertIgnore(整页, 一个事务) ──► ack ──► 推进游标
+                     │
+                     └─► 通知展示器「有新消息」，展示器从表里读未展示的
+```
+
+顺序不可交换：**落库失败就整页不 ack**。服务端会重投，`insertIgnore` 让重投天然幂等。
+`_messages` 这个流因此降级成「提示」——它丢了也不影响正确性，展示的真相在表里。
+
+### 23.2 表与状态
+
+```sql
+CREATE TABLE dsh_inbox (
+  msg_id TEXT PRIMARY KEY, seq INTEGER, kind TEXT, payload TEXT,
+  received_at INTEGER, displayed_at INTEGER, display_result TEXT,
+  attempts INTEGER, expires_at INTEGER
+)
+```
+
+| 列 | 含义 |
+| --- | --- |
+| `displayed_at` | null = 还没展示过；展示成功后写时间戳 |
+| `display_result` | `shown` / `skipped` / `failed` |
+| `attempts` | 展示尝试次数（失败不写 `displayed_at`，下次启动重试） |
+| `expires_at` | 服务端给的过期时刻；没给就按收到时间 + 24h |
+
+### 23.3 展示器（`DshReminderBridge`）
+
+三个入口都会触发一次 `flushPending()`，保证「进程被谁拉起来都能补上」：
+
+1. `KeepAliveService.onStartCommand`（降级通道的主入口，前台服务）
+2. `AppViewModel.bootstrap()`（用户打开 App）
+3. `dsh.messages` 的新消息提示（在线时即时展示）
+
+展示规则（§6.3 统一通知）：
+
+| 消息 | 行为 |
+| --- | --- |
+| `kind=notify` 且 `payload.type=reminder` | 认领 `dsh_claim`（`workspace\|task\|remind_at`）→ `notifier.notifyReminder` → 回写 `task_local.lastFiredAt/firedSource=server` |
+| `kind=notify` 其它 | **通用通知**：`title`/`body`/`url` 直接弹，不认领（没有任务语义） |
+| `kind` 不认识 | `display_result=skipped`，仍然标为已处理（否则它会永远堵在表里） |
+
+通用通知是 A5 的修复点：这类消息以前到了 App 只进内存流、没人展示，
+表现是「服务端说推送成功、用户永远看不到」。
+
+### 23.4 补显窗口
+
+`flushPending()` 只展示「收到不超过 10 分钟」的记录。更早的直接写
+`display_result=skipped`——进程死了一晚上，早上开机不该弹二十条昨天的通知。
+这条也保证 `attempts` 不会无限增长。
+
+### 23.5 注意：Room v2 → v3 不可回退
+
+迁移 `MIGRATION_2_3` 只建表，没有删改任何既有列。但**装回 v2 的旧 APK 会因为
+数据库版本号不匹配直接崩**（Room 不会自动降级）。回退需要清数据或重装。
+
+验收（JVM，Robolectric）：`DshInboxTest` 3 项——
+重复 `msgId` 落库只留一行；已展示/已过期的记录不再返回；展示失败不写 `displayed_at` 可重放。

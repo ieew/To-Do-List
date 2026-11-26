@@ -143,3 +143,28 @@ interface DshClaimDao {
     @Query("DELETE FROM dsh_claim WHERE claimed_at < :before")
     suspend fun prune(before: Long)
 }
+
+/** dsh 本地投递队列（§6.1）。写必须幂等：服务端重投是正常现象，不是异常。 */
+@Dao
+interface DshInboxDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(rows: List<DshInboxEntity>): List<Long>
+
+    @Query(
+        "SELECT * FROM dsh_inbox WHERE displayed_at IS NULL AND expires_at > :now " +
+            "ORDER BY seq ASC LIMIT :limit",
+    )
+    suspend fun pending(now: Long, limit: Int = 50): List<DshInboxEntity>
+
+    @Query("SELECT COUNT(*) FROM dsh_inbox WHERE displayed_at IS NULL")
+    suspend fun pendingCount(): Int
+
+    @Query(
+        "UPDATE dsh_inbox SET displayed_at = :at, display_result = :result, " +
+            "attempts = attempts + 1 WHERE msg_id = :msgId",
+    )
+    suspend fun markDisplayed(msgId: String, at: Long, result: String)
+
+    @Query("DELETE FROM dsh_inbox WHERE received_at < :before")
+    suspend fun purgeBefore(before: Long): Int
+}
