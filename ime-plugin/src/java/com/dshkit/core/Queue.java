@@ -144,8 +144,21 @@ public final class Queue {
         return out;
     }
 
-    /** 是否见过这个 msg_id（幂等判据：重复投递只处理一次）。 */
+    /**
+     * 是否**已经处理完成**过这个 msg_id（幂等判据：重复投递只处理一次）。
+     *
+     * 只认 done —— `bySeq` 里有记录只代表「已落盘」，不代表「已展示」。
+     * 早期版本把两者混为一谈：`Session.pull` 按 §7.3 先 append 再 apply，
+     * 而 apply 里的 `alreadySeen` 正是查这个方法，于是每条新消息都被自己
+     * 刚落盘的那一行判成「重复」，通知被静默跳过、还被 ack 掉（P0）。
+     */
     public synchronized boolean contains(String msgId) {
+        if (msgId == null || msgId.isEmpty()) return false;
+        return doneIds.contains(msgId);
+    }
+
+    /** 是否在队列里（含未完成）。给诊断和重放判断用，不能当幂等判据。 */
+    public synchronized boolean has(String msgId) {
         if (msgId == null || msgId.isEmpty()) return false;
         if (doneIds.contains(msgId)) return true;
         for (Entry e : bySeq.values()) {

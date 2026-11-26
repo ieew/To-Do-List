@@ -311,6 +311,18 @@ class DshManager @Inject constructor(
         return pending || revoked
     }
 
+    /**
+     * 当前是否由主通道（输入法插件）承担实时投递。
+     *
+     * 展示侧用它决定「要不要让插件先认领」：两条通道都会收到同一条消息，
+     * 认领是先到先得，App 抢到就会变成「App 弹、插件不弹」——而用户的预期
+     * 恰恰相反（插件常驻、通知更及时）。所以 App 认领前先等一小会儿。
+     */
+    fun isImeModeActive(): Boolean {
+        val s = _status.value
+        return s.enabled && s.mode == DshMode.IME && s.imeAlive
+    }
+
     /** 插件授权信息（provider 的 `dsh_authorize` 直接拿这个）。 */
     suspend fun authorizePayload(): Map<String, Any?> {
         runGuarded { ensureImeDevice() }
