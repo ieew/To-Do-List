@@ -87,6 +87,14 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         app.state.services = services
 
         runtime = await _start_dsh_runtime(server_settings, services)
+        # §4.1：首次升级后从 op_log 回填一次提醒索引（索引非空则跳过，重启幂等）。
+        # 放在 runtime 之后：回填失败不应该阻止推送服务起来。
+        try:
+            from app.features.dsh import reminder as reminder_usecase
+
+            await reminder_usecase.backfill_index(services)
+        except Exception:  # noqa: BLE001 - 回填是优化，不能拖垮启动
+            logger.exception("提醒索引回填失败（提醒会退回全表扫描）")
         logger.info("服务端已启动：db=%s", server_settings.db_path)
         try:
             yield

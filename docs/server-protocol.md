@@ -879,6 +879,45 @@ dsh 通道的「不重复展示」由四层共同保证，每层各管一件事�
   返回 `{"stored":true,"seq":…,"nudged":…}`。
 - 剪贴板是「不留痕」优先的通道，失败不重试；通知走 push，别混淆。
 
+### 15.6.1 提醒索引（服务端实现细节，§4.1）
+
+提醒扫描不再对 `op_log` 做 `ROW_NUMBER()` 全表扫描——`op_log` 只增不减，越跑越慢，
+10 万行时单次 sweep 已是几十毫秒级。改为增量维护一张小表：
+
+```sql
+CREATE TABLE dsh_remind_index (
+  workspace_id TEXT NOT NULL,
+  task_id      TEXT NOT NULL,
+  remind_at    TEXT,     remind_hlc TEXT,  remind_ms INTEGER,
+  title        TEXT,     title_hlc  TEXT,
+  status       TEXT,     status_hlc TEXT,
+  deleted      INTEGER NOT NULL DEFAULT 0, deleted_hlc TEXT,
+  PRIMARY KEY (workspace_id, task_id)
+);
+```
+
+三条必须遵守的规则：
+
+1. **每个字段独立带 HLC**。一个 op 只改 `title`、另一个只改 `remind_at`，共用一列 HLC
+   会让后到的无关 op 覆盖前一个字段的新值。
+2. **UPSERT 的比较必须带 `COALESCE`**：
+   `WHERE excluded.remind_hlc > COALESCE(dsh_remind_index.remind_hlc, '')`。
+   字段从未被写过时 HLC 是 NULL，而 SQL 里 `x > NULL` 求值为 NULL（既不真也不假），
+   `WHERE` 不成立 → **首次写入被静默吞掉**：索引永远为空、提醒永不触发，而且不报错。
+3. **软删除**：`__deleted=true` 只置 `deleted=1` + `deleted_hlc`，不删行——
+   否则同一 task 后来被恢复时没有行可更新。
+
+`remind_at` 存 RFC3339 原文（不改写、不减 lead）；另存一列 `remind_ms`（解析后的毫秒值，
+**同样不减 lead**），查询走 `idx_dsh_remind_due(remind_ms)`。lead 是全局可配的，
+预减会让改配置后整张索引错位。
+
+维护点在 `sync_push` 接受 op 之后（同一事务内），只处理 `entity_type='task'` 且
+`field IN ('remind_at','title','status','__deleted')` 的 op。乱序到达的旧 op 由
+HLC 比较自动丢弃，不需要按时间窗口过滤——客户端离线几天后补推一批旧 op 也不会写脏。
+
+升级迁移：新增 `0005_dsh_remind_index.sql` 只建表；启动时 `backfill_index()` 若发现索引为空
+就从 `op_log` 回填一次（按 workspace 分批），之后不再碰 `op_log`。
+
 ### 15.7 `GET /v1/dsh/pull?device_id=&since=&limit=`
 
 - `since`：上次的 `next_seq`；`limit`：1–500，默认 100。
