@@ -151,10 +151,14 @@ internal fun ReminderPanel(state: SettingsUiState, viewModel: SettingsViewModel)
         SettingDivider()
         SettingRow(
             title = "通道形态",
+            // §6.7 三态：主通道 / 降级通道 / 两条都不通。判活由 App 主动 ping 决定，
+            // 不再看「trime 是不是默认输入法」——设成默认不代表插件活着。
             description = when {
                 !state.settings.dshChannelEnabled -> "已关闭"
-                dsh.mode == DshMode.IME -> "经输入法插件（实时 nudge，剪贴板由插件负责）"
-                dsh.mode == DshMode.SELF -> "App 自建 MQTT（未检测到输入法插件）"
+                dsh.mode == DshMode.IME && dsh.connected -> "主通道（输入法插件）· 实时 nudge"
+                dsh.mode == DshMode.IME -> "主通道（输入法插件）· 当前未连接"
+                dsh.mode == DshMode.SELF && dsh.connected -> "降级通道（App 自建 MQTT）· 插件无应答"
+                dsh.mode == DshMode.SELF -> "降级通道（App 自建 MQTT）· 当前未连接"
                 else -> "仅轮询"
             },
         )
@@ -168,6 +172,15 @@ internal fun ReminderPanel(state: SettingsUiState, viewModel: SettingsViewModel)
             },
             trailing = { TodoSwitch(state.settings.dshPreferIme, viewModel::setDshPreferIme) },
         )
+        // 两条都不通时要明确说出来：静默失败是这一整套设计最想避免的状态。
+        if (state.settings.dshChannelEnabled && !dsh.connected) {
+            SettingDivider()
+            SettingRow(
+                title = "两条通道都不通",
+                description = "输入法插件没有应答，App 自己的连接也没建立。提醒仍会由本地闹钟触发，但即时推送会延迟",
+                danger = true,
+            )
+        }
         SettingDivider()
         SettingRow(
             title = "连接状态",
