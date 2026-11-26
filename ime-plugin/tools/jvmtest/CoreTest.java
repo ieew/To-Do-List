@@ -230,9 +230,13 @@ public final class CoreTest {
         check("q.append", q.append(11, "m-11", "notify", "{\"title\":\"a\"}"));
         check("q.append2", q.append(12, "m-12", "notify", "{\"title\":\"b\"}"));
         check("q.pending-two", q.pending().size() == 2);
-        check("q.contains", q.contains("m-11"));
+        // 落盘不等于处理完成：append 之后 contains 必须是 false，否则
+        // Session 先 append 再 apply 的顺序会让每条消息自我判重（P0 回归）。
+        check("q.not-seen-after-append", !q.contains("m-11"));
+        check("q.has-after-append", q.has("m-11"));
 
         q.markDone("m-11", true);
+        check("q.seen-after-done", q.contains("m-11"));
         check("q.pending-one", q.pending().size() == 1);
         check("q.pending-seq", q.pending().get(0).seq == 12L);
 
@@ -242,6 +246,8 @@ public final class CoreTest {
         check("q.replay-seq", again.pending().get(0).seq == 12L);
         check("q.replay-payload", again.pending().get(0).payload.indexOf("b") > 0);
         check("q.recent-one", again.recent(10).size() == 1);
+        check("q.reopen-seen", again.contains("m-11"));
+        check("q.reopen-not-seen", !again.contains("m-12"));
         check("q.recent-shown", again.recent(10).get(0).shown);
     }
 

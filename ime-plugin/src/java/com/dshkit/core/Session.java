@@ -57,6 +57,8 @@ public final class Session {
      * 面板可见时用户在看着，降到 30 秒；离线不轮询——onOnline 会立即补一次。
      */
     private static final long SAFETY_PULL_MS = 15L * 60_000L;
+    /** 重放队列时只看这个时间窗内的消息，更早的只留档（避免一次弹出大量旧通知）。 */
+    private static final long REPLAY_MAX_AGE_MS = 10L * 60L * 1000L;
     private static final long SAFETY_TICK_MS = 30_000L;
     private volatile boolean uiVisible;
     private volatile StateNotifier stateNotifier;
@@ -947,7 +949,15 @@ public final class Session {
         java.util.List<Queue.Entry> pending = queue.pending();
         if (pending.isEmpty()) return;
         log.i("session", "队列重放 " + pending.size() + " 条未完成消息");
+        long cutoff = System.currentTimeMillis() - REPLAY_MAX_AGE_MS;
         for (Queue.Entry e : pending) {
+            // 落盘很久还没处理掉的，多半是憋过一次故障；补弹会一次性炸出十几条旧通知，
+            // 直接标完成、只留档。用户要的是「现在的提醒」，不是「过去的全部」。
+            if (e.at > 0 && e.at < cutoff) {
+                log.w("session", "重放过期 seq=" + e.seq + "（" + e.msgId + "），只留档不弹");
+                if (queue != null) queue.markDone(e.msgId, false);
+                continue;
+            }
             boolean applied = false;
             try {
                 applied = applier == null || applier.apply(e.kind, e.msgId, e.payload, false);
@@ -958,7 +968,7 @@ public final class Session {
                 log.w("session", "重放未处理 seq=" + e.seq + "，留在队列里下次再试");
                 break;
             }
-            if (queue != null) queue.markDone(e.msgId, true);
+            if (queue != null) queue.markDone(e.msgId, false);
             synchronized (replayAcks) {
                 if (e.seq > 0) replayAcks.add(Long.valueOf(e.seq));
             }
@@ -1026,8 +1036,10 @@ public final class Session {
                         log.e("session/apply", t);
                     }
                     if (applied) {
-                        // 通知会自己写 done（带 shown），剪贴板不写，这里统一兜一次。
-                        if (queue != null) queue.markDone(m.msgId, true);
+                        // 通知会自己写 done（带真实 shown）；剪贴板等类型不写，这里兜一次。
+                        // 兜底必须写 shown=false —— 早先写死 true，会让队列记录谎称
+                        // 「展示过」，掩盖真正没弹出来的问题。
+                        if (queue != null) queue.markDone(m.msgId, false);
                         ackSeqs.add(Long.valueOf(m.seq));
                     }
                 }
