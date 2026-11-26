@@ -48,6 +48,7 @@ public final class Ui {
                 try {
                     build();
                     visible = true;
+                    kit.session().setUiVisible(true);
                     kit.host().showCustomView(root);
                     main.postDelayed(tick, REFRESH_MS);
                 } catch (Throwable t) {
@@ -59,6 +60,10 @@ public final class Ui {
 
     public void hide() {
         visible = false;
+        try {
+            kit.session().setUiVisible(false);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

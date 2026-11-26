@@ -76,6 +76,9 @@ class DshManager @Inject constructor(
     private var pollJob: Job? = null
     /** 上次判活时间与「连续几次 ping 成功」——让出主通道要求连续 N 次（§6.7）。 */
     private var lastProbeAt = 0L
+    /** 本轮连接生命周期开始时刻：决定「冷启动补投」窗口（§6.4）。 */
+    private var startedAt = 0L
+    private var lastPullPersistAt = 0L
     private var imeProbeOkStreak = 0
     /** boot() 可能被多处并发触发；注册/签凭证串行化，避免一次启动注册出两个设备。 */
     private val deviceLock = Mutex()
@@ -90,6 +93,7 @@ class DshManager @Inject constructor(
     @Synchronized
     fun start() {
         started = true
+        startedAt = System.currentTimeMillis()
         scope.launch { runGuarded { boot() } }
     }
 
@@ -409,7 +413,22 @@ class DshManager @Inject constructor(
         pollJob?.cancel()
         pollJob = scope.launch {
             while (isActive) {
-                delay(POLL_INTERVAL_MS)
+                val wait = DshPollPolicy.intervalMs(
+                    now = System.currentTimeMillis(),
+                    startedAt = startedAt,
+                    online = _status.value.connected || mqtt.connected,
+                    lastNudgeAt = _status.value.lastNudgeAt,
+                )
+                delay(wait)
+                // §6.4：新鲜信号期内不主动拉，只把计时器往后推——活跃期完全靠推送
+                if (!DshPollPolicy.shouldPoll(
+                        System.currentTimeMillis(),
+                        _status.value.connected || mqtt.connected,
+                        _status.value.lastNudgeAt,
+                    )
+                ) {
+                    continue
+                }
                 runGuarded { pullUntilIdle() }
                 // 主通道「看起来在线」时每 15 分钟确认一次（§6.7 的 ping 时机之一）
                 if (System.currentTimeMillis() - lastProbeAt >= PROBE_INTERVAL_MS) {
@@ -643,14 +662,22 @@ class DshManager @Inject constructor(
                     }
                 }
             }
-            cursor = maxOf(cursor, page.nextSeq)
-            metaDao.put(MetaEntity(CURSOR, cursor.toString()))
+            // A4：没有新消息就不写游标——否则每次空轮询都要落一次盘（30 秒一次的写放大）。
+            if (accepted.isNotEmpty()) {
+                cursor = maxOf(cursor, page.nextSeq)
+                metaDao.put(MetaEntity(CURSOR, cursor.toString()))
+            }
+            val pulledAt = System.currentTimeMillis()
             _status.value = _status.value.copy(
                 cursor = cursor,
-                lastPullAt = System.currentTimeMillis(),
+                lastPullAt = pulledAt,
                 lastError = "",
             )
-            metaDao.put(MetaEntity(LAST_PULL_AT, System.currentTimeMillis().toString()))
+            // lastPullAt 只用于展示与判活，没必要每次落库：内存态为主，每 5 分钟最多写一次。
+            if (pulledAt - lastPullPersistAt >= LAST_PULL_PERSIST_MS) {
+                lastPullPersistAt = pulledAt
+                metaDao.put(MetaEntity(LAST_PULL_AT, pulledAt.toString()))
+            }
             pages += 1
             if (!page.hasMore) break
         }
@@ -716,8 +743,9 @@ class DshManager @Inject constructor(
         /** 未展示记录的保留时长：超过就不再弹（开机补显时只记为 skipped）。 */
         const val INBOX_TTL_MS = 24L * 3600_000L
 
-        private const val POLL_INTERVAL_MS = 60_000L
         private const val PROBE_INTERVAL_MS = 15L * 60_000L
+
+        private const val LAST_PULL_PERSIST_MS = 5L * 60_000L
         private const val PROBE_OK_STREAK = 3
         private const val PAGE_SIZE = 100
         private const val MAX_PAGES = 20
