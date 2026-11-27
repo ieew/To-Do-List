@@ -1157,7 +1157,7 @@ public final class Session {
     public static final int PROTOCOL = 1;
 
     /** dex 版本号。放在 core 层，JVM 测试才能编译（Kit 依赖 Android，core 不能反向依赖它）。 */
-    public static final String PLUGIN_VERSION = "0.3.27";
+    public static final String PLUGIN_VERSION = "0.3.28";
 
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
