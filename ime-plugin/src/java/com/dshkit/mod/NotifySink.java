@@ -45,10 +45,14 @@ public final class NotifySink {
     public static final String CH_ALERT = "dsh_kit_l_alert";
     /** 兼容旧配置：状态常驻渠道（默认不用）。 */
     public static final String CH_STATE = "dsh_kit_state";
-    /** 待办面板的常驻开关通知。 */
-    public static final String CH_TODO = "dsh_kit_todo";
+    /** 待办面板的常驻开关通知。
+     *  v2：渠道 importance 在创建后就不再随代码变化，所以提级必须换 id。
+     *  旧 id 留着不删，避免老版本插件读不到（用户已关闭的设置会重置成默认）。 */
+    public static final String CH_TODO = "dsh_kit_todo_v2";
 
     private static final String GROUP = "dsh_kit";
+    /** 常驻通知的排序键：同组内按降序比，取足够大的值保证排在最前。 */
+    private static final String SORT_KEY_TOP = "zzzz";
 
     private static final int IMPORTANCE_MIN = 1;
     private static final int IMPORTANCE_LOW = 2;
@@ -91,7 +95,7 @@ public final class NotifySink {
                     "悬浮显示 + 震动 + 响声", true, true);
             create(nm, channelClass, ctor, CH_STATE, "dsh 服务状态", IMPORTANCE_MIN,
                     "常驻状态（默认关闭）", false, false);
-            create(nm, channelClass, ctor, CH_TODO, "待办面板", IMPORTANCE_LOW,
+            create(nm, channelClass, ctor, CH_TODO, "待办面板", IMPORTANCE_DEFAULT,
                     "常驻开关：点一下唤出待办面板", false, false);
             channelsReady = true;
         } catch (Throwable t) {
@@ -275,6 +279,10 @@ public final class NotifySink {
             builder.setAutoCancel(false);
             builder.setShowWhen(false);
             builder.setGroup(GROUP);
+            // 同一 importance 组内，sortKey 降序优先于时间：设成一个很靠后的值即可长期置顶。
+            builder.setSortKey(SORT_KEY_TOP);
+            // 只有首次出现才提示；后续重绘（内容变化 / 兜底刷新）不响不亮屏。
+            builder.setOnlyAlertOnce(true);
             if (pending != null) builder.setContentIntent(pending);
             nm.notify(tag, tag.hashCode(), builder.build());
             log.i("notify", "常驻通知已显示 tag=" + tag);
