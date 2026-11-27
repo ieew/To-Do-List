@@ -77,6 +77,19 @@ class TasksViewModel @Inject constructor(
     private val local = MutableStateFlow(Local())
     private val nowMs = MutableStateFlow(TimeText.now())
 
+    /**
+     * 「界面需要重读一次」的信号（§4.3/4.5）。
+     *
+     * 不承载业务数据，只参与 combine：值变一次，state 就重新组合一次。
+     * 它存在的原因是 Compose 侧从后台恢复时，若状态值与缓存画面碰巧一致，
+     * 就不会重组——而「锁屏一晚上、期间数据全变了」正是这种情形。
+     */
+    private val uiTick = MutableStateFlow(0L)
+
+    /** 上次由 resume 对账确认过的 revision；与投影对不上就说明收集没跟上。 */
+    private var uiRenderedRevision = 0L
+    private var uiMismatchCount = 0
+
     val state: StateFlow<TasksUiState> = combine(
         // 直接订阅仓库投影（Room Flow），不经 ProjectionHolder 的中间 StateFlow，
         // 避免写操作后列表停在旧快照上。
@@ -84,7 +97,8 @@ class TasksViewModel @Inject constructor(
         local,
         settingsStore.observe(),
         syncEngine.state,
-    ) { projection, localState, settings, sync ->
+        uiTick,
+    ) { projection, localState, settings, sync, _ ->
         val now = nowMs.value
         val scope = if (localState.search.isNotBlank()) {
             TaskScope(TaskScopeType.SEARCH, query = localState.search)
@@ -111,7 +125,38 @@ class TasksViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, TasksUiState())
 
+    /**
+     * 从后台回到前台时对一次账（§4.3）。
+     *
+     * 正常情况下 [uiTick] 早就把界面推到了最新，这里什么都不做；
+     * 若发现投影 revision 比「上次确认过的」还新，说明信号漏了，记一次计数——
+     * 这个数应当恒为 0，非 0 就是需要回头查的线索。
+     */
+    fun reconcileUi() {
+        val current = state.value.projection.revision
+        if (current != uiRenderedRevision) {
+            if (uiRenderedRevision != 0L) {
+                uiMismatchCount += 1
+                android.util.Log.w(
+                    "ui-consistency",
+                    "resume 时发现投影已更新但界面没跟上：rev=$current（累计 $uiMismatchCount 次）",
+                )
+            }
+            uiRenderedRevision = current
+        }
+        // 无论有没有差异都推进一次：确保恢复时 Compose 一定读到最新状态
+        uiTick.value += 1
+    }
+
+    /** 诊断用：非 0 说明常驻收集没起效（§4.3 的兜底信号）。 */
+    fun uiMismatchCount(): Int = uiMismatchCount
+
     init {
+        // 数据变化信号只负责「快」：收到就重读一次投影。
+        // 正确性由常驻收集 + resume 对账保证，这里丢了也不影响最终一致性。
+        viewModelScope.launch {
+            repository.dataChanges.collect { uiTick.value += 1 }
+        }
         // 定时推进当前时间，让「即将到来」的任务到点自动出现在「今天」。
         viewModelScope.launch {
             while (true) {

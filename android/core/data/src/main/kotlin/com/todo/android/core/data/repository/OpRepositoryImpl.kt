@@ -27,6 +27,8 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.sync.Mutex
@@ -47,13 +49,36 @@ class OpRepositoryImpl @Inject constructor(
 ) : OpRepository {
     private val deviceMutex = Mutex()
 
+    /**
+     * 数据变化信号（§4.5）。只做「快」：UI 收到就重读一次投影。
+     *
+     * 正确性不依赖它——投影是常驻收集的，信号丢了界面照样对。
+     * `extraBufferCapacity` 给一点余量，满了丢最旧的：连续写 10 条 op 时
+     * UI 只需知道「变了」，不需要逐条处理。
+     */
+    private val _dataChanges = MutableSharedFlow<Long>(
+        replay = 0,
+        extraBufferCapacity = 8,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+
+    override val dataChanges: SharedFlow<Long> = _dataChanges
+
+    /** 最近一次投影的 revision，给事件带上（滞后也无所谓，UI 只用它触发重读）。 */
+    @Volatile
+    private var lastRevision = 0L
+
     override fun observeProjection(): Flow<WorkspaceProjection> = combine(
         opLogDao.observeLive(),
         preferenceDao.observe(KEY_ACTIVE_WORKSPACE),
         localPrefDao.observe(KEY_CURRENT_USER),
     ) { rows, activeWorkspace, currentUser ->
         val ops = rows.mapNotNull(OpMapper::toDomain)
-        ProjectionTimestamps.enrich(Projection.build(ops, activeWorkspace, currentUser.orEmpty()))
+        val revision = rows.maxOfOrNull { it.rowId } ?: 0L
+        lastRevision = revision
+        ProjectionTimestamps.enrich(
+            Projection.build(ops, activeWorkspace, currentUser.orEmpty()),
+        ).copy(revision = revision)
     }.distinctUntilChanged()
 
     override suspend fun appendOp(workspaceId: String, build: (HlcClock) -> Op): Op =
@@ -84,6 +109,7 @@ class OpRepositoryImpl @Inject constructor(
         // 事务外触发同步：禁止在事务内做网络或 emit。
         syncTrigger.requestSync()
         dataChangeListener.onChanged()
+        _dataChanges.tryEmit(lastRevision)
         return ops
     }
 
@@ -176,6 +202,7 @@ class OpRepositoryImpl @Inject constructor(
         }
         syncTrigger.requestSync()
         dataChangeListener.onChanged()
+        _dataChanges.tryEmit(lastRevision)
         return result
     }
 

@@ -53,7 +53,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.todo.android.core.designsystem.EditDialog
 import com.todo.android.core.designsystem.EmptyState
@@ -83,7 +84,17 @@ fun TasksScreen(
     modifier: Modifier = Modifier,
     viewModel: TasksViewModel = viewModel(),
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    // §4.1：用 collectAsState() 而不是 collectAsStateWithLifecycle()。
+    // 后者在 STOPPED 时取消收集，于是「后台期间数据变了、界面状态却停在旧值」，
+    // 恢复时因为值没变而不重组——这就是「切回前台不显示、下拉才出现」的根因。
+    // 常驻收集的代价只是一次引用赋值（数据本来就在后台变化），换来的是一定不脱钩。
+    val state by viewModel.state.collectAsState()
+
+    // §4.3：resume 时对一次账。正常什么都不做，只在信号漏了时计数 + 补一次重组。
+    LifecycleResumeEffect(Unit) {
+        viewModel.reconcileUi()
+        onPauseOrDispose { }
+    }
     var draft by remember { mutableStateOf("") }
     var sheetOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
