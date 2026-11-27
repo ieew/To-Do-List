@@ -699,7 +699,17 @@ public final class TodoPanelView {
             @Override
             public void run() {
                 try {
-                    client.add(title);
+                    final String newId = client.add(title);
+                    if (newId == null) {
+                        main.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                addButton.setEnabled(true);
+                                showMessage("添加失败：待办 App 没有写入");
+                            }
+                        });
+                        return;
+                    }
                     main.post(new Runnable() {
                         @Override
                         public void run() {
@@ -745,11 +755,24 @@ public final class TodoPanelView {
         }, "dsh-todo-done").start();
     }
 
+    /** 在状态条上显示一行提示（复用 showError 的样式，不改列表内容）。 */
+    private void showMessage(String msg) {
+        if (root == null) return;
+        status.setText(msg);
+        status.setTextColor(DANGER);
+        status.setBackground(round(DANGER_SOFT, 8));
+        status.setPadding(dp(10), dp(6), dp(10), dp(6));
+        status.setVisibility(View.VISIBLE);
+    }
+
     private void showError(Throwable t) {
         if (root == null) return;
         String msg;
         if (t instanceof SecurityException) {
             msg = "待办 App 拒绝调用（先装新版待办 App）";
+        } else if (t instanceof IllegalStateException) {
+            // provider 里的 check() 失败：多半是没登录 / 没有活跃工作区，不是「没装 App」
+            msg = "待办 App 未就绪：" + (t.getMessage() == null ? "" : t.getMessage());
         } else if (t instanceof IllegalArgumentException || t instanceof NullPointerException) {
             msg = "未安装待办 App，或版本太旧没有面板接口";
         } else {
