@@ -7,6 +7,8 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 
+import com.dshkit.core.Log;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -36,9 +38,11 @@ public final class TodoClient {
     private static final String COL_OVERDUE = "overdue";
 
     private final Context ctx;
+    private final Log log;
 
     public TodoClient(Context ctx) {
         this.ctx = ctx;
+        this.log = new Log(new java.io.File(ctx.getFilesDir(), "dsh-kit"));
     }
 
     public static final class Task {
@@ -95,8 +99,19 @@ public final class TodoClient {
     public String add(String title) {
         ContentValues cv = new ContentValues();
         cv.put("title", title);
-        Uri uri = ctx.getContentResolver().insert(TASKS_URI, cv);
-        return uri == null ? null : uri.getLastPathSegment();
+        Uri uri;
+        try {
+            uri = ctx.getContentResolver().insert(TASKS_URI, cv);
+        } catch (Throwable t) {
+            // 以前这里什么都不记：写失败在插件侧完全静默，只能靠「列表没变」猜。
+            log.e("todo/add", t);
+            throw t instanceof RuntimeException ? (RuntimeException) t
+                    : new IllegalStateException(t);
+        }
+        String id = uri == null ? null : uri.getLastPathSegment();
+        if (id == null) log.w("todo/add", "provider 返回 null（未写入）title=" + title.length() + "字");
+        else log.i("todo/add", "已添加 " + id);
+        return id;
     }
 
     /** 勾选/取消完成。 */
@@ -104,8 +119,17 @@ public final class TodoClient {
         ContentResolver cr = ctx.getContentResolver();
         Bundle input = new Bundle();
         input.putBoolean("done", done);
-        Bundle out = cr.call(TASKS_URI, "set_done", taskId, input);
-        return out != null && out.getBoolean("ok", false);
+        boolean ok;
+        try {
+            Bundle out = cr.call(TASKS_URI, "set_done", taskId, input);
+            ok = out != null && out.getBoolean("ok", false);
+        } catch (Throwable t) {
+            log.e("todo/done", t);
+            throw t instanceof RuntimeException ? (RuntimeException) t
+                    : new IllegalStateException(t);
+        }
+        if (!ok) log.w("todo/done", "set_done 未成功 task=" + taskId + " done=" + done);
+        return ok;
     }
 
     /** 删除任务（App 端写 `__deleted` 墓碑）。插件侧调用前必须二次确认。 */
