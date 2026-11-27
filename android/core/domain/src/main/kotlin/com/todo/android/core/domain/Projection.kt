@@ -67,6 +67,14 @@ data class MemberItem(
 )
 
 data class WorkspaceProjection(
+    /**
+     * 参与本次投影的 op 的最大 row_id。
+     *
+     * 用途只有一个：让「UI 渲染的是哪一版数据」可比较、可计量。
+     * row_id 由 SQLite 自增，本地写入与服务端 pull 都会推进它，取一次是 O(1)。
+     * 清理旧 op 也不影响它单调。
+     */
+    val revision: Long = 0,
     val activeWorkspaceId: String,
     val currentUserId: String,
     val workspaces: List<WorkspaceItem>,

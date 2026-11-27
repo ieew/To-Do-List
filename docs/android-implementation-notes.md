@@ -287,3 +287,51 @@
 ### 验证
 - 新增 `TaskRetrieverTest`（7 项）：相关召回 + 按截止排序、无关任务排除、limit 生效、limit 夹取、无命中兜底、bigram 切分、摘要计数。
 - `core:ai` 单测 16 项全绿；`:app:assembleDebug` 通过；已 `adb install -r` 到真机，设置页「召回条数」显示 20 并可选 20/50/100/200。
+
+## App 后台写入后界面不刷新（2026-11-27 修复）
+
+### 现象
+
+App 在后台时插件写入任务，切回前台**看不到**，下拉刷新（跑一轮 sync）后才出现；
+前台写入则立即出现。
+
+### 根因（不是数据问题）
+
+数据层完全正常：op 全在库、全部 synced、投影算得出来、provider 也注册着。
+问题在 Compose 的状态收集方式：
+
+```kotlin
+val state by viewModel.state.collectAsStateWithLifecycle()   // TasksScreen.kt:86
+```
+
+`collectAsStateWithLifecycle()` 在 `STOPPED` 时**取消收集**。于是后台期间：
+
+1. `TasksViewModel.state`（`SharingStarted.Eagerly`）已经跟到最新值；
+2. 但 Compose 的 `mutableState` 停在取消收集前那一帧；
+3. 恢复时重新订阅，读到的「当前值」与缓存画面恰好一致 → **没有值变化 → 不重组**。
+
+关键判断：根因不是「缺少事件」，而是**后台期间 UI 状态与 StateFlow 脱钩了**。
+所以解法不该是加定时器反复核对，而是让它们不脱钩。
+
+### 改法
+
+| 改动 | 作用 |
+| --- | --- |
+| `TasksScreen.kt` 改 `collectAsState()` | 后台也保持收集，状态永不脱钩；代价只是一次引用赋值（数据本来就在后台变化） |
+| `WorkspaceProjection` 加 `revision`（= 参与投影的 op 的最大 `row_id`） | 让「界面渲染的是哪一版」可比较、可计量 |
+| `OpRepository` 加 `dataChanges: SharedFlow<Long>` | 低延迟信号：本地写入 / pull 应用 / reset 后 emit，UI 收到就重读 |
+| `TasksViewModel` 加 `uiTick`（参与 `combine`）与 `reconcileUi()` | resume 时对账：revision 对不上就 `Log.w("ui-consistency", …)` 记一次，非 0 即为漏信号 |
+
+**明确没有做的事**：不加定时器/心跳、不做全局 DB 轮询、不起后台重算投影。
+所有改动要么是「本来就在发生的赋值」，要么是某个事件点上的 O(1) 比较。
+
+### 为什么只改清单页
+
+`collectAsState()` 对 `SharingStarted.WhileSubscribed` 的页面会让 upstream 常驻（真正的资源浪费）。
+清单页是 `Eagerly`，改动安全；日历/统计/详情沿用旧机制，等这套验证通过再逐个评估。
+
+### 验证
+
+- `:app:assembleDebug` 通过，已装机。
+- 待真机验收：后台 → 插件添加若干任务 → 切回不下拉，应全部出现；
+  并且 `logcat -s ui-consistency` **不应有输出**（有输出说明常驻收集没生效）。

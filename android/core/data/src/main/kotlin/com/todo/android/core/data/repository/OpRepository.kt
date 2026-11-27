@@ -67,6 +67,14 @@ fun interface DataChangeListener {
 interface OpRepository {
     fun observeProjection(): Flow<WorkspaceProjection>
 
+    /**
+     * 数据变化的低延迟信号（值为当时已知的 revision）。
+     *
+     * 只负责「快」：UI 收到就重读一次。正确性由「常驻收集投影」保证——
+     * 这个信号丢了、或者后台期间根本没订阅，界面照样会对。
+     */
+    val dataChanges: kotlinx.coroutines.flow.SharedFlow<Long>
+
     suspend fun appendOp(workspaceId: String, build: (HlcClock) -> Op): Op
 
     suspend fun appendOps(workspaceId: String, build: (HlcClock) -> List<Op>): List<Op>
