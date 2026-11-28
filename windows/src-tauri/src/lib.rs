@@ -221,7 +221,18 @@ pub fn run() {
     let specta = specta_builder();
     tauri::Builder::default()
         // 单实例必须最先注册：第二次启动时聚焦已有主窗口，而不是再开一个进程。
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        // 第二个实例可能是「点击通知」触发的协议激活，先把激活信息转发给本进程。
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(activation) = reminder::activation::activation_from_args(&argv) {
+                windows::focus_main(app);
+                let _ = app.emit(
+                    "open-task",
+                    serde_json::json!({
+                        "taskId": activation.task_id,
+                        "workspaceId": activation.workspace_id,
+                    }),
+                );
+            }
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.show();
                 let _ = main.unminimize();
@@ -245,6 +256,58 @@ pub fn run() {
             logging::init(&data_dir);
             if let Err(error) = reminder::notifier::ensure_toast_aumid() {
                 logging::warn("notifier", format!("注册 Toast AUMID 失败: {error}"));
+            }
+            // 通知点击的协议激活入口：进程退出后点击通知，由 Windows 启动 `todo-ieew://`。
+            if let Err(error) = reminder::activation::ensure_protocol_handler() {
+                logging::warn("notifier", format!("注册通知协议失败: {error}"));
+            }
+            // 本次进程就是「点击通知」启动的（协议激活）：等前端注册好 open-task 监听再派发。
+            if let Some(activation) =
+                reminder::activation::activation_from_args(std::env::args())
+            {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    for _ in 0..40 {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        let visible = handle
+                            .get_webview_window("main")
+                            .and_then(|window| window.is_visible().ok())
+                            .unwrap_or(false);
+                        if visible {
+                            windows::focus_main(&handle);
+                            let _ = handle.emit(
+                                "open-task",
+                                serde_json::json!({
+                                    "taskId": activation.task_id,
+                                    "workspaceId": activation.workspace_id,
+                                }),
+                            );
+                            return;
+                        }
+                    }
+                    logging::warn(
+                        "notifier",
+                        "协议激活后 10 秒内主窗口未显示，已放弃派发 open-task".to_string(),
+                    );
+                });
+            }
+            // 诊断钩子：`--test-toast` 启动 3 秒后弹一条带任务定位的测试通知，
+            // 用于人工验证「点击跳转 / 退出后协议唤起」。普通启动不受影响。
+            if std::env::args().any(|argument| argument == "--test-toast") {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(3000));
+                    if let Err(error) = reminder::notifier::notify_remote(
+                        &handle,
+                        Some("demo-task"),
+                        Some("ws-t"),
+                        "测试通知 · 点击应唤起应用",
+                        "退出进程后再点一次，验证协议激活",
+                        6,
+                    ) {
+                        logging::warn("notifier", format!("发送测试通知失败: {error}"));
+                    }
+                });
             }
             let conn = storage::open(&data_dir.join(storage::DB_FILE))?;
             storage::seed_if_empty(&conn)?;

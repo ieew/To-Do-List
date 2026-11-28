@@ -98,25 +98,94 @@ fn show(
     task_id: Option<&str>,
     workspace_id: Option<&str>,
 ) -> Result<(), String> {
-    match show_windows(AUMID, app, title, body, silent, long, task_id, workspace_id) {
+    // 首选协议激活：进程退出后点击通知也能由 `todo-ieew://` 唤起应用。
+    match show_windows_protocol(AUMID, title, body, silent, long, task_id, workspace_id) {
         Ok(()) => Ok(()),
         Err(error) => {
             crate::logging::warn(
                 "notifier",
-                format!("自定义 AUMID 发送失败（{error}），回落 PowerShell AUMID"),
+                format!("协议激活 Toast 发送失败（{error}），回落 on_activated 版本"),
             );
-            show_windows(
-                tauri_winrt_notification::Toast::POWERSHELL_APP_ID,
-                app,
-                title,
-                body,
-                silent,
-                long,
-                task_id,
-                workspace_id,
-            )
+            match show_windows(AUMID, app, title, body, silent, long, task_id, workspace_id) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    crate::logging::warn(
+                        "notifier",
+                        format!("自定义 AUMID 发送失败（{error}），回落 PowerShell AUMID"),
+                    );
+                    show_windows(
+                        tauri_winrt_notification::Toast::POWERSHELL_APP_ID,
+                        app,
+                        title,
+                        body,
+                        silent,
+                        long,
+                        task_id,
+                        workspace_id,
+                    )
+                }
+            }
         }
     }
+}
+
+/// 自建 Toast XML 走 `activationType="protocol"`：点击时由 Windows 启动 `todo-ieew://`
+/// 协议（进程已退出也能唤起），而不是只回调本进程的 `on_activated`。
+#[cfg(windows)]
+fn show_windows_protocol(
+    aumid: &str,
+    title: &str,
+    body: &str,
+    silent: bool,
+    long: bool,
+    task_id: Option<&str>,
+    workspace_id: Option<&str>,
+) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    // 通知可能来自后台线程：先初始化 COM（同线程重复初始化只会返回 S_FALSE，可忽略）。
+    let _ = unsafe {
+        windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+        )
+    };
+
+    let launch = crate::reminder::activation::launch_url(task_id, workspace_id);
+    let duration = if long { "long" } else { "short" };
+    let audio = if silent { r#"<audio silent="true"/>"# } else { "" };
+    let xml = format!(
+        r#"<toast activationType="protocol" launch="{launch}" duration="{duration}"><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual>{audio}</toast>"#,
+        launch = xml_escape(&launch),
+        duration = duration,
+        title = xml_escape(title),
+        body = xml_escape(body),
+        audio = audio,
+    );
+
+    let document = XmlDocument::new().map_err(|error| format!("创建 Toast XML 失败: {error}"))?;
+    document
+        .LoadXml(&HSTRING::from(xml))
+        .map_err(|error| format!("解析 Toast XML 失败: {error}"))?;
+    let notification = ToastNotification::CreateToastNotification(&document)
+        .map_err(|error| format!("创建 Toast 对象失败: {error}"))?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid))
+        .map_err(|error| format!("创建 Toast 通知器失败: {error}"))?;
+    notifier
+        .Show(&notification)
+        .map_err(|error| format!("显示 Toast 失败: {error}"))
+}
+
+#[cfg(windows)]
+fn xml_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 #[cfg(windows)]
