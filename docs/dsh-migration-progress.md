@@ -449,19 +449,16 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
 
 ### Windows 提醒时间 UI 重做（2026-11-28）
 
-用户反馈 Windows 端原生 `datetime-local` 的提醒不好看，要求照 Android 的字段行 + 迷你复选框样式重做。
+用户反馈 Windows 端提醒要用与「开始 / 截止」一致的设置方式，不要弹出式选择器（m01470：「和开始时间截止时间一样的设置方式……只要在后面的小日历图标的前面加一个复选框」）。
 
-- 新增 `windows/src/components/RemindField.svelte`：一行字段「提醒 + 时间摘要 + 右侧迷你复选框 + 箭头」，
-  未启用显示灰色「不提醒」；复选框 `role=checkbox` 点击只切换、点整行打开选择器；`compact` 用于详情抽屉。
-- 新增 `windows/src/components/RemindPicker.svelte`：弹层复刻 Android 三段式——快捷日期（今天 / 明天 / 3 天后 / 下周）、
-  日期行（打开月历网格）、时间行（打开 24 小时网格 + 分钟步进 / 预设）、「已选」提示、确定 / 清除 / 取消；
-  `position: absolute` 覆盖所在面板，父容器需 `position: relative`。
-- `QuickAddModal`：提醒改为与「截止」并排的同一行（底对齐，不再独占整行），勾选默认取开始时间，
-  确认后写回；改开始时间时未手动改过则跟随，手动改过不跟随，清除即关闭勾选。
-- `DetailDrawer`：原生 `datetime-local` 换成 `RemindField`（compact），点开同一个选择器改 `draft.remindAt`，
+- `QuickAddModal`：新增「提醒」字段行 = 复选框 + 原生 `datetime-local`（与开始 / 截止同一套输入框和日历图标），
+  未勾选时输入框禁用、提交 `remindAt: null`；勾选默认取开始时间；改开始时间时未手动改过提醒则跟随平移，
+  手动改过不跟随；取消勾选清空。布局上与「截止」同一行（右列，底对齐）。
+- `DetailDrawer`：提醒行改为复选框 + `datetime-local`（`field-input-sm`），勾选取开始时间、取消即清空，
   保存仍走 `saveDraft` 的字段 diff（`null` 即清空）。
-- 验证：`npm run check` → 0 errors 0 warnings；用 vite dev + puppeteer 跑通「新建 → 勾选（默认开始时间）→
-  选明天 → 确定 → 创建 → 开详情 → 取消勾选 → 保存（已保存 1 项修改）」，截图见 `windows/shots/remind-*.png`。
+- 曾实现过「字段行 + 弹出式选择器」版本（`RemindField.svelte` / `RemindPicker.svelte`），按用户反馈整个移除。
+- 验证：`npm run check` → 0 errors 0 warnings；puppeteer 验证未勾选时输入框禁用、勾选后默认等于开始时间、
+  详情抽屉显示启用状态；截图 `windows/shots/remind-row-off.png`、`remind-row-on.png`、`remind-detail-enabled.png`。
 
 ### 其他已知遗留（不计入待办，需要环境配合）
 
