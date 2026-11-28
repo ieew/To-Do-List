@@ -455,8 +455,8 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
 - `DetailDrawer`：同样的结构（`small` 紧凑尺寸 198×25，14px 复选框），保存仍走 `saveDraft` 的字段 diff（`null` 即清空）。
 - 曾实现过「字段行 + 弹出式选择器」版本（`RemindField.svelte` / `RemindPicker.svelte`），按用户反馈整个移除。
 - 合并冲突：`windows/src/components/DetailDrawer.svelte`、`QuickAddModal.svelte` 与 `1c12e7c` 冲突，解决方式是取远端版为基底、再叠加复选框语义；顺带修复 `DateTimePicker.svelte:595` 的 scoped class 选择器（`.time-chevron` 是传给 lucide 组件的 class，需 `:global()`）导致的 svelte-check 警告。
-- 面板定位：`positionPanel` 改为渲染后（`tick()`）按真实尺寸测量，优先向下展开、放不下再向上翻转；窗口偏矮时取空间更大的一侧贴边，并用 `max-height: calc(100vh - 16px)` + 面板内部滚动兜底，避免被窗口或弹窗边界裁切（442×414 小窗口下实测完整可见、可滚动到「确定」）。
-- 验证：`npm run check` → 0 errors 0 warnings；puppeteer 测得新建面板提醒时间框 193×30（与截止同高）、复选框在时间框内部右侧（895→910）、日期时间文本不截断；详情抽屉提醒行 198×25、复选框 1225→1239、勾选后默认等于开始时间、点时间框打开月历面板「2026年11月」。截图 `windows/shots/merge-quick-on.png`、`merge-quick-off.png`、`merge-detail.png`、`merge-remind-panel.png`。
+- 选择面板形态：先把下拉面板改成 `position: fixed` 按真实尺寸上下翻转定位，仍会被小窗口裁切；按用户要求（m01979）最终改为**居中弹窗**——`overlay`（`position: fixed; inset: 0`、遮罩 + 模糊、`z-index: calc(var(--z-modal) + 1)`）+ 320px 白卡 `dialog`，点遮罩 / Esc 关闭，`max-height: calc(100vh - 32px)` 兜底滚动；`@media (max-height: 560px)` 压缩月历行高（44px → 33px、字号下调），保证小窗口下「确定 / 取消」也完整露出。
+- 验证：`npm run check` → 0 errors 0 warnings；puppeteer 测得新建面板提醒时间框 193×30（与截止同高）、复选框在时间框内部右侧（895→910）、日期时间文本不截断；详情抽屉提醒行 198×25、复选框 1225→1239、勾选后默认等于开始时间、点时间框打开月历弹窗「2026年11月」。三档视口（442×414 / 800×600 / 1440×900）弹窗均在视口内，小窗口 346px 高、不滚动、按钮可见。截图 `windows/shots/dialog-442x414.png`、`dialog-800x600.png`、`dialog-1440x900.png`。
 
 ### 其他已知遗留（不计入待办，需要环境配合）
 
