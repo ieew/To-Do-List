@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { CalendarDays, Plus, X } from 'lucide-svelte';
+  import { Plus, X } from 'lucide-svelte';
   import { errorMessage } from '../lib/ipc';
   import { stickyWindowDrag } from '../lib/sticky-drag';
   import { store } from '../lib/store.svelte';
   import type { Priority } from '../lib/types';
-  import { defaultDueAt, defaultStartAt, fromLocalInput, toLocalInput } from '../lib/utils';
+  import { defaultDueAt, defaultStartAt } from '../lib/utils';
+  import DateTimePicker from './DateTimePicker.svelte';
 
   interface Props {
     onClose?: () => void | Promise<void>;
@@ -16,13 +17,11 @@
   let listId = $state('');
   let tagIds = $state<string[]>([]);
   let priority = $state<Priority>('mid');
-  let start = $state('');
-  let due = $state('');
-  let remind = $state('');
-  let remindEnabled = $state(false);
+  let start = $state<string | null>(null);
+  let due = $state<string | null>(null);
+  let remind = $state<string | null>(null);
   let remindTouched = $state(false);
   let titleInput = $state<HTMLInputElement | null>(null);
-  let remindInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
 
   $effect(() => {
@@ -36,10 +35,9 @@
           : store.activeListId;
       tagIds = [];
       priority = store.settings.defaultPriority;
-      start = toLocalInput(defaultStartAt());
-      due = toLocalInput(defaultDueAt());
-      remind = '';
-      remindEnabled = false;
+      start = defaultStartAt();
+      due = defaultDueAt();
+      remind = null;
       remindTouched = false;
       setTimeout(() => titleInput?.focus(), 30);
     }
@@ -58,20 +56,25 @@
     });
   }
 
-  /** 勾选后默认用开始时间做提醒；用户手动改过提醒就不再跟随开始时间。 */
-  function toggleRemind(enabled: boolean): void {
-    remindEnabled = enabled;
-    remindTouched = false;
-    remind = enabled ? start || toLocalInput(defaultStartAt()) : '';
+  function setStart(iso: string | null): void {
+    start = iso;
+    syncRemindWithStart();
   }
 
-  function setRemind(event: Event): void {
-    remind = (event.currentTarget as HTMLInputElement).value;
+  /** 勾选后默认用开始时间做提醒；取消勾选即清空。 */
+  function toggleRemind(enabled: boolean): void {
+    remind = enabled ? start ?? defaultStartAt() : null;
+    remindTouched = false;
+  }
+
+  function setRemind(iso: string | null): void {
+    remind = iso;
     remindTouched = true;
   }
 
+  /** 用户手动改过提醒后，就不再跟着开始时间平移。 */
   function syncRemindWithStart(): void {
-    if (remindEnabled && !remindTouched) remind = start;
+    if (remind != null && !remindTouched) remind = start ?? defaultStartAt();
   }
 
   async function submit(): Promise<void> {
@@ -84,9 +87,9 @@
       priority,
       listId,
       tagIds,
-      startAt: fromLocalInput(start),
-      dueAt: fromLocalInput(due),
-      remindAt: remindEnabled ? fromLocalInput(remind) : null,
+      startAt: start,
+      dueAt: due,
+      remindAt: remind,
       source: 'human'
     });
     if (!task) return;
@@ -162,51 +165,32 @@
             </label>
           {/if}
 
-          <label class="form-row">
+          <div class="form-row">
             <span class="form-label">开始</span>
-            <input
-              class="field-input"
-              type="datetime-local"
-              value={start}
-              oninput={(event) => {
-                start = (event.currentTarget as HTMLInputElement).value;
-                syncRemindWithStart();
-              }}
-            />
-          </label>
+            <DateTimePicker value={start} onchange={setStart} />
+          </div>
 
-          <label class="form-row">
+          <div class="form-row">
             <span class="form-label">截止</span>
-            <input class="field-input" type="datetime-local" bind:value={due} />
-          </label>
+            <DateTimePicker value={due} onchange={(iso) => (due = iso)} />
+          </div>
 
           <div class="form-row">
             <span class="form-label">提醒</span>
-            <div class="time-field" class:is-disabled={!remindEnabled}>
-              <input
-                class="time-native"
-                type="datetime-local"
+            <div class="remind-field">
+              <DateTimePicker
                 value={remind}
-                disabled={!remindEnabled}
-                oninput={setRemind}
-                bind:this={remindInput}
+                onchange={setRemind}
+                placeholder="不提醒"
+                allowClear={false}
               />
               <input
                 class="remind-checkbox"
                 type="checkbox"
-                checked={remindEnabled}
+                checked={remind != null}
                 aria-label="设置提醒"
                 onchange={(event) => toggleRemind(event.currentTarget.checked)}
               />
-              <button
-                type="button"
-                class="calendar-btn"
-                aria-label="选择提醒时间"
-                disabled={!remindEnabled}
-                onclick={() => remindInput?.showPicker?.()}
-              >
-                <CalendarDays size="14" />
-              </button>
             </div>
           </div>
         </div>
@@ -291,7 +275,6 @@
   }
 
   .modal {
-    position: relative;
     width: 440px;
     max-width: 100%;
     border: 1px solid var(--color-border);
@@ -385,87 +368,35 @@
     gap: var(--space-3);
   }
 
-  /* 提醒：外观与原生 datetime-local 一致，复选框和日历按钮嵌在输入框内部的空白处 */
-  .time-field {
-    display: flex;
-    align-items: center;
-    gap: 5px;
+  /* 提醒：时间框内右侧留出复选框的位置，勾选状态就是「是否提醒」 */
+  .remind-field {
+    position: relative;
     min-width: 0;
-    height: 33px;
-    padding: 0 7px 0 9px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-card);
-    transition:
-      border-color var(--duration-fast) var(--ease-out),
-      box-shadow var(--duration-fast) var(--ease-out);
   }
 
-  .time-field:focus-within {
-    border-color: var(--color-primary);
-    box-shadow: 0 0 0 3px var(--color-primary-50);
+  .remind-field :global(.trigger),
+  .remind-field :global(.trigger.is-small) {
+    width: 100%;
+    padding: 6px 8px;
+    padding-right: 30px;
   }
 
-  .time-native {
-    flex: 1;
-    min-width: 0;
-    height: 100%;
-    padding: 0;
-    border: none;
-    outline: none;
-    background: transparent;
-    color: var(--color-text);
-    font-family: inherit;
-    font-size: var(--text-base);
-  }
-
-  .time-native::-webkit-calendar-picker-indicator {
+  /* 提醒列只有半宽，不显示农历副标题，保证日期时间不折行 */
+  .remind-field :global(.trigger-sub) {
     display: none;
   }
 
-  .time-native:disabled {
-    opacity: 0.55;
-  }
-
   .remind-checkbox {
+    position: absolute;
+    top: 50%;
+    right: 9px;
+    transform: translateY(-50%);
     width: 15px;
     height: 15px;
-    flex-shrink: 0;
     margin: 0;
     accent-color: var(--color-primary);
     cursor: pointer;
-  }
-
-  .remind-checkbox:disabled {
-    cursor: not-allowed;
-  }
-
-  .calendar-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    padding: 2px;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-text-3);
-    cursor: pointer;
-    transition: color var(--duration-fast) var(--ease-out);
-  }
-
-  .calendar-btn:hover:not(:disabled),
-  .calendar-btn:focus-visible {
-    color: var(--color-primary);
-  }
-
-  .calendar-btn:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
-  }
-
-  .is-disabled {
-    background: var(--color-card);
+    z-index: 2;
   }
 
   .preference-grid {
