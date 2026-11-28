@@ -71,7 +71,7 @@ npm run tauri dev
 - 稍后提醒：右键任务 → 稍后提醒 10 分钟 / 1 小时（仅对已设置提醒的任务显示）。
 - 本地态存于 `data/todo.sqlite3` 的 `task_local` / `reminder_deferred` 表，不进 `op_log`、不同步。
 - **提醒扫描全部工作区**（不只当前工作区）；通知展示成功后才写 `last_fired_at`，失败会在下一轮重试。
-- **Windows Toast 必须注册 AUMID**：启动时写 `HKCU\Software\Classes\AppUserModelId\com.todo.windows`；失败自动回落 PowerShell AUMID。点击通知会恢复主窗口并定位到任务。
+- **Windows Toast 必须注册 AUMID**：启动时写 `HKCU\Software\Classes\AppUserModelId\com.todo.windows`；失败自动回落 PowerShell AUMID。点击通知会恢复主窗口并定位到任务（进程退出后也能通过 `todo-ieew://` 协议唤起）。
 - 排查用日志在 `data/logs/`，设置页「推送与剪贴板 → 打开日志目录」可直接打开。
 
 ## 推送与剪贴板（dsh 通道）
@@ -101,7 +101,7 @@ npm run tauri dev
 - **S1 主窗口**：Windows 11 风格自绘标题栏（左侧图标、标题、同步状态；右侧业务按钮与最小化/最大化/关闭，控制按钮贴窗口右边缘，最大化后切换为还原图标）、可拖拽侧栏（150–300px，双击重置）、清单/标签/成员/AI 入口。
 - **Rust 数据层**：SQLite `op_log` 只追加；HLC 全序、字段级 LWW、标签与子任务 OR-Set、确定性投影 reducer；写操作同事务写 `op_log` + 推进 `local_hlc` + 广播 `projection-updated`。
 - **云端同步**：`src-tauri/src/sync/` 提供注册/登录/刷新/登出、push/pull 后台循环、HLC 校正与指数退避；令牌存 Windows 凭据管理器；设置页「同步与数据」内嵌账户登录，标题栏显示真实同步状态，时钟偏差/权限变更用黄色/红色提示条。首次登录到不同账户会先 `VACUUM INTO` 备份本地库再全量拉取；同账户重复登录保留本地 op。详见 [`../docs/client-sync-integration.md`](../docs/client-sync-integration.md)。
-- **提醒与托盘**：`src-tauri/src/reminder/` 每 30 秒重算计划（扫描全部工作区），支持提前 N 分钟、稍后提醒（10 分钟 / 1 小时）、免打扰跨天时段结束后合并补弹、60 分钟补发窗口；Windows 直接调用 WinRT Toast 并注册 AUMID，点击通知可恢复主窗口并定位任务；关闭主窗口默认隐藏到托盘，托盘菜单可显示主窗口 / 打开便利贴 / 立即同步 / 退出。
+- **提醒与托盘**：`src-tauri/src/reminder/` 每 30 秒重算计划（扫描全部工作区），支持提前 N 分钟、稍后提醒（10 分钟 / 1 小时）、免打扰跨天时段结束后合并补弹、60 分钟补发窗口；Windows 直接调用 WinRT Toast 并注册 AUMID，点击通知可恢复主窗口并定位任务；通知优先用 `activationType="protocol"`（`todo-ieew://open?taskId=…&workspaceId=…`）发送，进程已退出时点击也能由协议唤起应用，单实例插件负责把 argv 转发给主进程；Windows 会把该 URL 规范成 `todo-ieew://open/?…`，解析时两端都容忍；关闭主窗口默认隐藏到托盘，托盘菜单可显示主窗口 / 打开便利贴 / 立即同步 / 退出。
 - **推送与剪贴板**：`src-tauri/src/dsh/` 实现设备注册、MQTT nudge、HTTP pull/ack、剪贴板双向同步与 `dsh_seen` 去重；设置页新增「推送与剪贴板」分区（状态、开关、立即拉取/重连/发送剪贴板/测试通知/打开日志）。详见 [`../docs/ime-push-client.md`](../docs/ime-push-client.md)。
 - **单实例与开机自启**：第二次启动聚焦已有窗口；设置页可切换开机自启（写注册表 Run 项）。
 - **IPC bindings**：命令注册统一由 `lib.rs` 的 `specta_builder()` 声明（55 个命令），`npm run gen:bindings` 生成 [`src/lib/ipc-bindings.generated.ts`](src/lib/ipc-bindings.generated.ts)，`npm run check:bindings` 校验生成结果与 Rust 端一致。时间戳都是 epoch 毫秒（远小于 2^53），所以开启 `dangerously_cast_bigints_to_number()` 让 `i64` 直出 TS `number`。
@@ -232,6 +232,9 @@ stickyDom=http://127.0.0.1:1420/sticky.html#STICKY_OK:4
 
 1. ✅ `ipc.ts` 已改为调用 `ipc-bindings.generated.ts` 的 `commands.*`（保留 `errorMessage`、`isTauri`
    与事件监听）；命令声明变化后先 `npm run gen:bindings`，`npm run check:bindings` 校验生成文件与 Rust 一致。
-2. Toast 已支持点击跳转；后续可补 COM 激活器，使进程退出后点击通知也能唤起应用
-3. 托盘通知的点击跳转与 Windows toast action 按钮实测；不支持时保持「通知 + 右键稍后提醒」的降级形态。
+2. ✅ Toast 点击跳转已覆盖两种情形：进程存活时由 WinRT `on_activated` 回调定位任务；进程已退出时由
+   `todo-ieew://` 协议激活（启动时写 `HKCU\Software\Classes\todo-ieew`，单实例插件把第二个实例的
+   argv 转发给主进程，前端 `store.init()` 里注册的 `open-task` 监听完成定位）。诊断：`TodoWindows.exe --test-toast`
+   启动 3 秒后弹一条带 `demo-task` 定位的测试通知，点它应唤起主窗口并定位。
+3. 托盘通知点击跳转仍需人工实测（通知区域点击行为依赖系统设置）；不支持时保持「通知 + 右键稍后提醒」的降级形态。
 4. Android 端按同一套 `op_log` reducer 与 `shared/testvectors/` 实现，并对齐提醒、日历、统计与 AI 意图契约（见 `docs/ai-intent-contract.md` 第九节）。

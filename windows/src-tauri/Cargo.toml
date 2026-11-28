@@ -65,6 +65,9 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-native-
 [target.'cfg(windows)'.dependencies]
 # Windows Toast 直接调用 WinRT：插件会吞掉 show() 的错误，且无法注册 AUMID。
 tauri-winrt-notification = "0.8"
+# 自建 Toast XML（activationType=protocol），让进程退出后点击通知仍能唤起应用。
+# 版本与 Tauri 依赖树中的 windows 0.62 对齐，避免重复编译。
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com"] }
 # 注册 HKCU\Software\Classes\AppUserModelId\<id>，让未打包应用也能弹 Toast。
 winreg = "0.56"
 # 固定 RC 版本：specta 2 生态仍在 beta，必须用 = 锁定，避免升级漂移。
