@@ -1,5 +1,6 @@
-import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { commands } from './ipc-bindings.generated';
+import type { CreateTaskInput_Deserialize, Value } from './ipc-bindings.generated';
 import type {
   AiApplyResult,
   AiIntentResponse,
@@ -18,19 +19,17 @@ import type {
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-export interface CreateTaskPayload {
-  title: string;
-  notes?: string;
-  startAt?: string | null;
-  dueAt?: string | null;
-  remindAt?: string | null;
-  priority?: string;
-  listId?: string;
-  tagIds?: string[];
-  source?: string;
-  subtasks?: string[];
-  model?: string;
+/**
+ * 命令调用统一走 `ipc-bindings.generated.ts`（tauri-specta 生成，`npm run gen:bindings`）。
+ *
+ * 生成类型把枚举值序列化成 `string`，前端组件仍使用 `types.ts` 的窄联合类型；
+ * 转换集中在这一层，避免把生成类型扩散到组件。
+ */
+function narrow<T>(value: unknown): T {
+  return value as T;
 }
+
+export type CreateTaskPayload = CreateTaskInput_Deserialize;
 
 export interface StickyContext {
   mode: 'main' | 'floating';
@@ -38,180 +37,221 @@ export interface StickyContext {
 }
 
 /**
- * Tauri 命令薄封装。组件只通过这里访问 Rust，便于集中处理错误与后续替换为
- * tauri-specta 生成文件。
+ * Tauri 命令薄封装：组件只通过这里访问 Rust，便于集中处理错误与浏览器降级。
+ * 命令列表以生成文件为准，新增 Rust 命令后先 `npm run gen:bindings`。
  */
 export const ipc = {
-  bootstrap: (workspaceId?: string) =>
-    invoke<BootstrapResponse>('bootstrap', { workspaceId: workspaceId ?? null }),
+  bootstrap: async (workspaceId?: string): Promise<BootstrapResponse> =>
+    narrow(await commands.bootstrap(workspaceId ?? null)),
 
-  setActiveWorkspace: (workspaceId: string) =>
-    invoke<void>('set_active_workspace', { workspaceId }),
+  setActiveWorkspace: async (workspaceId: string): Promise<void> => {
+    await commands.setActiveWorkspace(workspaceId);
+  },
 
-  createWorkspace: (name: string) =>
-    invoke<{ id: string; name: string }>('create_workspace', { name }),
+  createWorkspace: async (name: string): Promise<{ id: string; name: string }> =>
+    narrow(await commands.createWorkspace(name)),
 
-  renameWorkspace: (workspaceId: string, name: string) =>
-    invoke<void>('rename_workspace', { workspaceId, name }),
+  renameWorkspace: async (workspaceId: string, name: string): Promise<void> => {
+    await commands.renameWorkspace(workspaceId, name);
+  },
 
-  deleteWorkspace: (workspaceId: string) =>
-    invoke<string>('delete_workspace', { workspaceId }),
+  deleteWorkspace: async (workspaceId: string): Promise<string> =>
+    commands.deleteWorkspace(workspaceId),
 
-  createTask: (input: CreateTaskPayload) => invoke<string>('create_task', { input }),
+  createTask: async (input: CreateTaskPayload): Promise<string> =>
+    commands.createTask(input),
 
-  updateTaskField: (taskId: string, field: string, value: unknown) =>
-    invoke<void>('update_task_field', { taskId, field, value }),
+  updateTaskField: async (taskId: string, field: string, value: unknown): Promise<void> => {
+    await commands.updateTaskField(taskId, field, value as Value);
+  },
 
-  deleteTask: (taskId: string) => invoke<void>('delete_task', { taskId }),
+  deleteTask: async (taskId: string): Promise<void> => {
+    await commands.deleteTask(taskId);
+  },
 
-  reorderTask: (taskId: string, targetId: string) =>
-    invoke<void>('reorder_task', { taskId, targetId }),
+  reorderTask: async (taskId: string, targetId: string): Promise<void> => {
+    await commands.reorderTask(taskId, targetId);
+  },
 
-  addSubtask: (taskId: string, text: string) =>
-    invoke<string>('add_subtask', { taskId, text }),
+  addSubtask: async (taskId: string, text: string): Promise<string> =>
+    commands.addSubtask(taskId, text),
 
-  toggleSubtask: (taskId: string, subtaskId: string) =>
-    invoke<void>('toggle_subtask', { taskId, subtaskId }),
+  toggleSubtask: async (taskId: string, subtaskId: string): Promise<void> => {
+    await commands.toggleSubtask(taskId, subtaskId);
+  },
 
-  removeSubtask: (taskId: string, subtaskId: string) =>
-    invoke<void>('remove_subtask', { taskId, subtaskId }),
+  removeSubtask: async (taskId: string, subtaskId: string): Promise<void> => {
+    await commands.removeSubtask(taskId, subtaskId);
+  },
 
-  getHistory: (workspaceId?: string | null, taskId?: string | null) =>
-    invoke<BootstrapResponse['projection']['history']>('get_history', {
-      workspaceId: workspaceId ?? null,
-      taskId: taskId ?? null
-    }),
+  getHistory: async (
+    workspaceId?: string | null,
+    taskId?: string | null
+  ): Promise<BootstrapResponse['projection']['history']> =>
+    narrow(await commands.getHistory(workspaceId ?? null, taskId ?? null)),
 
-  undoOp: (opId: string) => invoke<void>('undo_op', { opId }),
+  undoOp: async (opId: string): Promise<void> => {
+    await commands.undoOp(opId);
+  },
 
-  updateMemberRole: (workspaceId: string, userId: string, role: string) =>
-    invoke<void>('update_member_role', { workspaceId, userId, role }),
+  undoOps: async (opIds: string[]): Promise<number> => commands.undoOps(opIds),
 
-  removeMember: (workspaceId: string, userId: string) =>
-    invoke<void>('remove_member', { workspaceId, userId }),
+  updateMemberRole: async (workspaceId: string, userId: string, role: string): Promise<void> => {
+    await commands.updateMemberRole(workspaceId, userId, role);
+  },
 
-  inviteMember: (workspaceId: string, name: string, email: string, role: string) =>
-    invoke<string>('invite_member', { workspaceId, name, email, role }),
+  removeMember: async (workspaceId: string, userId: string): Promise<void> => {
+    await commands.removeMember(workspaceId, userId);
+  },
 
-  saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
+  inviteMember: async (
+    workspaceId: string,
+    name: string,
+    email: string,
+    role: string
+  ): Promise<string> => commands.inviteMember(workspaceId, name, email, role),
 
-  setAutostart: (enabled: boolean) => invoke<void>('set_autostart', { enabled }),
+  saveSettings: async (settings: Settings): Promise<void> => {
+    await commands.saveSettings(settings);
+  },
 
-  snoozeReminder: (taskId: string, minutes: number) =>
-    invoke<void>('snooze_reminder', { taskId, minutes }),
+  setAutostart: async (enabled: boolean): Promise<void> => {
+    await commands.setAutostart(enabled);
+  },
 
-  dshStatus: () => invoke<DshStatus>('dsh_status'),
+  snoozeReminder: async (taskId: string, minutes: number): Promise<void> => {
+    await commands.snoozeReminder(taskId, minutes);
+  },
 
-  dshSyncNow: () => invoke<void>('dsh_sync_now'),
+  dshStatus: async (): Promise<DshStatus> => narrow(await commands.dshStatus()),
 
-  dshReconnect: () => invoke<void>('dsh_reconnect'),
+  dshSyncNow: async (): Promise<void> => {
+    await commands.dshSyncNow();
+  },
 
-  dshSendClipboard: () => invoke<string>('dsh_send_clipboard'),
+  dshReconnect: async (): Promise<void> => {
+    await commands.dshReconnect();
+  },
 
-  dshTestNotification: () => invoke<void>('dsh_test_notification'),
+  dshSendClipboard: async (): Promise<string> => commands.dshSendClipboard(),
 
-  openLogsFolder: () => invoke<void>('open_logs_folder'),
+  dshTestNotification: async (): Promise<void> => {
+    await commands.dshTestNotification();
+  },
 
-  authRegister: (input: AuthRegisterInput) =>
-    invoke<AuthResult>('auth_register', {
-      serverUrl: input.serverUrl,
-      username: input.username,
-      password: input.password,
-      email: input.email ?? null,
-      displayName: input.displayName ?? null,
-      workspaceName: input.workspaceName ?? null
-    }),
+  openLogsFolder: async (): Promise<void> => {
+    await commands.openLogsFolder();
+  },
 
-  authLogin: (serverUrl: string, username: string, password: string) =>
-    invoke<AuthResult>('auth_login', { serverUrl, username, password }),
+  authRegister: async (input: AuthRegisterInput): Promise<AuthResult> =>
+    narrow(
+      await commands.authRegister(
+        input.serverUrl,
+        input.username,
+        input.password,
+        input.email ?? null,
+        input.displayName ?? null,
+        input.workspaceName ?? null
+      )
+    ),
 
-  authLogout: () => invoke<void>('auth_logout'),
+  authLogin: async (serverUrl: string, username: string, password: string): Promise<AuthResult> =>
+    narrow(await commands.authLogin(serverUrl, username, password)),
 
-  syncNow: () => invoke<SyncStateDto>('sync_now'),
+  authLogout: async (): Promise<void> => {
+    await commands.authLogout();
+  },
 
-  syncPreflight: () => invoke<SyncPreflight>('sync_preflight'),
+  syncNow: async (): Promise<SyncStateDto> => narrow(await commands.syncNow()),
 
-  retryRejected: () => invoke<number>('retry_rejected'),
+  syncPreflight: async (): Promise<SyncPreflight> => narrow(await commands.syncPreflight()),
 
-  createList: (name: string, color?: string | null) =>
-    invoke<string>('create_list', { name, color: color ?? null }),
+  retryRejected: async (): Promise<number> => commands.retryRejected(),
 
-  updateListField: (listId: string, field: string, value: unknown) =>
-    invoke<void>('update_list_field', { listId, field, value }),
+  createList: async (name: string, color?: string | null): Promise<string> =>
+    commands.createList(name, color ?? null),
 
-  deleteList: (listId: string) => invoke<void>('delete_list', { listId }),
+  updateListField: async (listId: string, field: string, value: unknown): Promise<void> => {
+    await commands.updateListField(listId, field, value as Value);
+  },
 
-  createTag: (name: string, bg?: string | null, fg?: string | null) =>
-    invoke<string>('create_tag', { name, bg: bg ?? null, fg: fg ?? null }),
+  deleteList: async (listId: string): Promise<void> => {
+    await commands.deleteList(listId);
+  },
 
-  updateTagField: (tagId: string, field: string, value: unknown) =>
-    invoke<void>('update_tag_field', { tagId, field, value }),
+  createTag: async (name: string, bg?: string | null, fg?: string | null): Promise<string> =>
+    commands.createTag(name, bg ?? null, fg ?? null),
 
-  deleteTag: (tagId: string) => invoke<void>('delete_tag', { tagId }),
+  updateTagField: async (tagId: string, field: string, value: unknown): Promise<void> => {
+    await commands.updateTagField(tagId, field, value as Value);
+  },
 
-  aiKeyStatus: () => invoke<boolean>('ai_key_status'),
+  deleteTag: async (tagId: string): Promise<void> => {
+    await commands.deleteTag(tagId);
+  },
 
-  setAiKey: (apiKey: string) => invoke<boolean>('set_ai_key', { apiKey }),
+  aiKeyStatus: async (): Promise<boolean> => commands.aiKeyStatus(),
 
-  clearAiKey: () => invoke<boolean>('clear_ai_key'),
+  setAiKey: async (apiKey: string): Promise<boolean> => commands.setAiKey(apiKey),
 
-  buildAiPrompt: (prompt: string, workspaceId?: string | null) =>
-    invoke<string>('ai_build_prompt', {
-      prompt,
-      workspaceId: workspaceId ?? null
-    }),
+  clearAiKey: async (): Promise<boolean> => commands.clearAiKey(),
 
-  generateAiTasks: (prompt: string, workspaceId?: string | null) =>
-    invoke<AiPlanResponse>('ai_generate_tasks', {
-      prompt,
-      workspaceId: workspaceId ?? null
-    }),
+  buildAiPrompt: async (prompt: string, workspaceId?: string | null): Promise<string> =>
+    commands.aiBuildPrompt(prompt, workspaceId ?? null),
 
-  aiPlan: (prompt: string, workspaceId?: string | null, images: string[] = []) =>
-    invoke<AiIntentResponse>('ai_plan', {
-      prompt,
-      workspaceId: workspaceId ?? null,
-      images
-    }),
+  generateAiTasks: async (
+    prompt: string,
+    workspaceId?: string | null
+  ): Promise<AiPlanResponse> =>
+    narrow(await commands.aiGenerateTasks(prompt, workspaceId ?? null)),
 
-  aiBuildIntentPrompt: (prompt: string, workspaceId?: string | null) =>
-    invoke<string>('ai_build_intent_prompt', {
-      prompt,
-      workspaceId: workspaceId ?? null
-    }),
+  aiPlan: async (
+    prompt: string,
+    workspaceId?: string | null,
+    images: string[] = []
+  ): Promise<AiIntentResponse> =>
+    narrow(await commands.aiPlan(prompt, workspaceId ?? null, images)),
 
-  aiParseIntent: (text: string, workspaceId?: string | null) =>
-    invoke<AiIntentResponse>('ai_parse_intent', {
-      text,
-      workspaceId: workspaceId ?? null
-    }),
+  aiBuildIntentPrompt: async (prompt: string, workspaceId?: string | null): Promise<string> =>
+    commands.aiBuildIntentPrompt(prompt, workspaceId ?? null),
 
-  aiApplyPlan: (operations: AiOperation[]) =>
-    invoke<AiApplyResult>('ai_apply_plan', { operations }),
+  aiParseIntent: async (
+    text: string,
+    workspaceId?: string | null
+  ): Promise<AiIntentResponse> =>
+    narrow(await commands.aiParseIntent(text, workspaceId ?? null)),
 
-  undoOps: (opIds: string[]) => invoke<number>('undo_ops', { opIds }),
+  aiApplyPlan: async (operations: AiOperation[]): Promise<AiApplyResult> =>
+    narrow(
+      await commands.aiApplyPlan(operations as unknown as Parameters<typeof commands.aiApplyPlan>[0])
+    ),
 
-  parseAiPlan: (text: string, workspaceId?: string | null) =>
-    invoke<AiPlanResponse>('ai_parse_plan', {
-      text,
-      workspaceId: workspaceId ?? null
-    }),
+  parseAiPlan: async (text: string, workspaceId?: string | null): Promise<AiPlanResponse> =>
+    narrow(await commands.aiParsePlan(text, workspaceId ?? null)),
 
-  openStickyWindow: (mode: 'main' | 'floating', taskId?: string | null) =>
-    invoke<string>('open_sticky_window', { mode, taskId: taskId ?? null }),
+  openStickyWindow: async (mode: 'main' | 'floating', taskId?: string | null): Promise<string> =>
+    commands.openStickyWindow(mode, taskId ?? null),
 
-  openQuickAddWindow: () => invoke<void>('open_quick_add_window'),
+  openQuickAddWindow: async (): Promise<void> => {
+    await commands.openQuickAddWindow();
+  },
 
-  closeStickyWindow: (label: string) => invoke<void>('close_sticky_window', { label }),
+  closeStickyWindow: async (label: string): Promise<void> => {
+    await commands.closeStickyWindow(label);
+  },
 
-  showMainWindow: () => invoke<void>('show_main_window'),
+  showMainWindow: async (): Promise<void> => {
+    await commands.showMainWindow();
+  },
 
-  hideMainWindow: () => invoke<void>('hide_main_window'),
+  hideMainWindow: async (): Promise<void> => {
+    await commands.hideMainWindow();
+  },
 
-  getStickyContext: (label: string) =>
-    invoke<StickyContext | null>('get_sticky_context', { label }),
+  getStickyContext: async (label: string): Promise<StickyContext | null> =>
+    narrow(await commands.getStickyContext(label)),
 
-  listStickyWindows: () => invoke<string[]>('list_sticky_windows'),
+  listStickyWindows: async (): Promise<string[]> => commands.listStickyWindows(),
 
   onProjectionUpdated: (handler: (workspaceId: string | null) => void): Promise<UnlistenFn> =>
     listen<{ workspaceId: string | null }>('projection-updated', (event) => {

@@ -46,6 +46,8 @@ export const commands = {
 	authLogout: (options?: InvokeOptions) => __TAURI_INVOKE<null>("auth_logout", undefined, options),
 	syncNow: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto_Serialize>("sync_now", undefined, options),
 	syncPreflight: (options?: InvokeOptions) => __TAURI_INVOKE<SyncPreflight>("sync_preflight", undefined, options),
+	/**  A19：把被拒的 op 放回待推送队列并立刻重试一次；返回重新排队的条数。 */
+	retryRejected: (options?: InvokeOptions) => __TAURI_INVOKE<number>("retry_rejected", undefined, options),
 	createList: (name: string, color: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_list", { name, color }, options),
 	updateListField: (listId: string, field: string, value: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_list_field", { listId, field, value }, options),
 	deleteList: (listId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_list", { listId }, options),
