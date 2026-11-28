@@ -4,7 +4,9 @@
   import { stickyWindowDrag } from '../lib/sticky-drag';
   import { store } from '../lib/store.svelte';
   import type { Priority } from '../lib/types';
-  import { defaultDueAt, defaultStartAt, fromLocalInput, toLocalInput } from '../lib/utils';
+  import { defaultDueAt, defaultStartAt, formatDueLong, fromLocalInput, toLocalInput } from '../lib/utils';
+  import RemindField from './RemindField.svelte';
+  import RemindPicker from './RemindPicker.svelte';
 
   interface Props {
     onClose?: () => void | Promise<void>;
@@ -21,6 +23,7 @@
   let remind = $state('');
   let remindEnabled = $state(false);
   let remindTouched = $state(false);
+  let remindOpen = $state(false);
   let titleInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
 
@@ -40,6 +43,7 @@
       remind = '';
       remindEnabled = false;
       remindTouched = false;
+      remindOpen = false;
       setTimeout(() => titleInput?.focus(), 30);
     }
   });
@@ -58,16 +62,34 @@
   }
 
   /** 勾选后默认用开始时间做提醒；用户手动改过提醒就不再跟随开始时间。 */
-  function toggleRemind(event: Event): void {
-    const enabled = (event.currentTarget as HTMLInputElement).checked;
+  function toggleRemind(enabled: boolean): void {
     remindEnabled = enabled;
     remindTouched = false;
     remind = enabled ? start || toLocalInput(defaultStartAt()) : '';
   }
 
-  function setRemind(event: Event): void {
-    remind = (event.currentTarget as HTMLInputElement).value;
+  /** 点「提醒」行：未启用时先勾选，再打开时间选择器。 */
+  function activateRemind(): void {
+    if (!remindEnabled) {
+      remindEnabled = true;
+      remindTouched = false;
+      remind = start || toLocalInput(defaultStartAt());
+    }
+    remindOpen = true;
+  }
+
+  /** 选择器确认：null 表示清除提醒。 */
+  function applyRemind(iso: string | null): void {
+    remindOpen = false;
+    if (!iso) {
+      remindEnabled = false;
+      remindTouched = false;
+      remind = '';
+      return;
+    }
+    remindEnabled = true;
     remindTouched = true;
+    remind = toLocalInput(iso);
   }
 
   function syncRemindWithStart(): void {
@@ -180,17 +202,13 @@
             <input class="field-input" type="datetime-local" bind:value={due} />
           </label>
 
-          <div class="form-row remind-row">
-            <span class="form-label">提醒</span>
-            <div class="remind-control">
-              <label class="remind-toggle">
-                <input type="checkbox" checked={remindEnabled} onchange={toggleRemind} />
-                <span>{remindEnabled ? '已开启' : '不提醒'}</span>
-              </label>
-              {#if remindEnabled}
-                <input class="field-input" type="datetime-local" value={remind} oninput={setRemind} />
-              {/if}
-            </div>
+          <div class="remind-host">
+            <RemindField
+              enabled={remindEnabled}
+              valueLabel={formatDueLong(fromLocalInput(remind) ?? null)}
+              onToggle={toggleRemind}
+              onActivate={activateRemind}
+            />
           </div>
         </div>
 
@@ -248,6 +266,15 @@
           创建任务
         </button>
       </div>
+
+      {#if remindOpen}
+        <RemindPicker
+          value={fromLocalInput(remind)}
+          fallbackIso={fromLocalInput(start) ?? defaultStartAt()}
+          onConfirm={applyRemind}
+          onCancel={() => (remindOpen = false)}
+        />
+      {/if}
     </div>
   </div>
 {/if}
@@ -274,6 +301,7 @@
   }
 
   .modal {
+    position: relative;
     width: 440px;
     max-width: 100%;
     border: 1px solid var(--color-border);
@@ -367,38 +395,9 @@
     gap: var(--space-3);
   }
 
-  .remind-row {
-    grid-column: 1 / -1;
-  }
-
-  .remind-control {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-
-  .remind-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 10px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-card);
-    color: var(--color-text-2);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .remind-toggle input {
-    accent-color: var(--color-primary);
-  }
-
-  .remind-control .field-input {
-    flex: 1;
+  .remind-host {
     min-width: 0;
+    align-self: end;
   }
 
   .preference-grid {
