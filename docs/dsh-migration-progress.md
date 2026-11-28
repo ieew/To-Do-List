@@ -102,7 +102,7 @@ adb install -r app-signed.apk       # 同签名覆盖安装，保留数据
 
 ### adb
 
-- 设备：小米 `houji` 23127PN0CC / Android 16，无线调试。IP 和端口会变（192.168.1.103 → .111，端口 37033 → 35527 → …）。
+- 设备：小米 `houji` 23127PN0CC / Android 16，无线调试。**IP 和端口每次重新打开无线调试都会变**（不同日期之间也不同），执行部署前必须先向用户询问手机上当前显示的 IP:端口，不要写死、不要复用旧值。
 - 沙箱内 `$HOME` 只读，需 `export HOME=$PWD/.toolchain/android-home` 再起 adb。
 - 每条 bash 都是独立进程，`adb connect` 与后续命令必须写在同一条命令里。
 - `.toolchain/adb.sh` 里的 `D()` 只是 `adb shell` 包装：**`push` / `pull` 不能用 `D`**，要用 `$ADB -t $T push`。
@@ -257,7 +257,9 @@ App 与插件是自适应的（96/102 次），但两者混在同一个数字里
 验收：`GET /v1/dsh/metrics` 返回 `by_device: {"dsh-app-…": {...}, "dsh-ime-…": {...}}`，
 能直接看出各端的 pull 次数与空拉比例。
 
-### P2：Windows 端轮询节奏与 §6.4 对齐（可直接交付的任务说明）
+### P2：Windows 端轮询节奏与 §6.4 对齐（✅ 已完成 2026-11-28）
+
+> 实施记录见本节末尾「P2 实施记录」；以下为原任务说明，保留作背景。
 
 **这份说明写给 Windows 端的实现方。改之前请把「现状」「目标」「验收」「不许动」四节读完。**
 
@@ -345,6 +347,61 @@ next_pull = storage::now_ms() + interval * 1000;
 
 `docs/dsh-push-reliability-design.md` §6.4（App 侧节奏表）、§7.2（插件侧同参数）、
 §10（资源预算：空闲 24h 请求数上限）。App 与插件的实现可以当作参考实现直接阅读。
+
+#### P2 实施记录（Windows 端，2026-11-28）
+
+**改了什么**
+
+| 文件 | 改动 |
+| --- | --- |
+| `windows/src-tauri/src/dsh/poll.rs`（新增） | 五组常量 + `poll_delay_ms(now, started_at, connected, last_nudge_at) -> (i64, bool)` + 4 条单测；不依赖 `desktop` feature，可在 `cargo test --lib --no-default-features` 下直接跑 |
+| `windows/src-tauri/src/dsh/mod.rs` | `DshRuntime` 加 `pub started_at: i64`、`pub last_nudge_at: i64`；`reset()` 清 `last_nudge_at`（换账号后旧 nudge 不能算新鲜信号）；`pub mod poll;` 声明 |
+| `windows/src-tauri/src/dsh/worker.rs` | 删 `PULL_INTERVAL_CONNECTED_SECS` / `PULL_INTERVAL_DEGRADED_SECS`；`run()` 启动时初始化 `started_at`；`MqttEvent::Nudge` 写 `last_nudge_at` 并置 `force_pull`；pull 段改用 `poll_delay_ms`，`should_pull == false` 时只推 `next_pull` 不调 `pull_round` |
+
+**与任务说明的两处偏差（有理由）**
+
+1. `last_nudge_at` 用 `i64`（0 表示未收到）而不是 `Option<i64>`：与 `started_at` 同型，
+   `Default` 即「未收到」，少一层解包；`poll_delay_ms` 的判断写作
+   `last_nudge_at > 0 && now - last_nudge_at < SIGNAL_WINDOW_MS`。
+2. 纯函数放独立的 `dsh/poll.rs` 而不是 `worker.rs` 顶部：`worker.rs` 整体由
+   `#[cfg(feature = "desktop")]` 门控，而本机 `cargo test --lib --no-default-features`
+   （README 的测试入口，带 Tauri 的测试二进制在 MinGW 下会 0xc0000139 退出）不编译它。
+   独立模块才能让 4 条节奏单测进入常规测试集。
+3. `MqttEvent::Nudge` 必须置 `force_pull = true`，不能只置 `next_pull = 0`：
+   nudge 是事件驱动的立即 pull，若只唤醒循环，进入静默期后 `should_pull` 会返回 `false`，
+   nudge 反而拉不到。静默期只约束「定时兜底轮询」，不约束事件驱动的 pull。
+
+**24 小时请求量（估算）**
+
+| 场景 | 改前 | 改后 |
+| --- | --- | --- |
+| 在线且持续收到 nudge | 720 次 | 0 次（只靠推送） |
+| 在线但无信号 | 720 次 | 96 次（15 分钟） |
+| 离线（冷启动首 15 分钟 2 分钟一次，之后 15 分钟） | 2880 次 | ≈101 次（8 + 93） |
+
+**验证结果**
+
+- `cargo test --lib --no-default-features`：**39 passed, 0 failed**（原 35 + 新增
+  `dsh::poll::tests::{online_with_fresh_nudge_skips_pull, online_without_signal_falls_back_slowly,
+  offline_cold_start_polls_fast, offline_after_cold_window_polls_slowly}`）。
+- `cargo check --lib --features desktop`：`Finished dev profile`，`EXIT=0`（worker 在桌面 feature 下编译通过）。
+- 推送 1 秒内到达：**待实测**（需要运行中的服务端与桌面端，本次未做真机回归，不宣称通过）。
+
+### Windows 端接入共享测试向量（2026-11-28）
+
+`docs/conventions.md` 要求「三端跑同一 `shared/testvectors`」，此前只有服务端与 Android 接入了，
+Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_domain.rs` 末尾新增
+`#[cfg(test)] mod testvectors`，直接读取仓库根的共享向量：
+
+- 覆盖 4 个向量：`lww.json`（字段四元组平局裁决）、`orset_add_wins.json`（并发 add 胜出）、
+  `subtask_fields.json`（子任务字段走 LWW + 集合存活）、`tag_association.json`（标签删除后关联保留、
+  投影 tags 过滤已删实体）。
+- `restore.json` 不覆盖：Windows 端没有快照恢复入口，该向量由服务端与 Android 覆盖。
+- 向量里的 op 是嵌套 `hlc` + `source_meta`，本端 `Op` 是扁平字段，测试内做形状转换。
+- `tag_association.json` 的投影断言需要可用工作区，测试里补两条最小 op（工作区名 + 成员角色）后再断言
+  `projection.tags` 为空、`task.tag_ids == ["tag-1"]`。
+
+验证：`cargo test --lib --no-default-features` → **43 passed, 0 failed**（原 39 + 4 条向量用例）。
 
 ### 其他已知遗留（不计入待办，需要环境配合）
 

@@ -230,7 +230,8 @@ stickyDom=http://127.0.0.1:1420/sticky.html#STICKY_OK:4
 
 ## 后续工作
 
-1. `ipc.ts` 仍是手写薄封装（保留 `errorMessage` 与浏览器降级）；可逐步改为直接调用 `ipc-bindings.generated.ts` 的 `commands.*`。
+1. ✅ `ipc.ts` 已改为调用 `ipc-bindings.generated.ts` 的 `commands.*`（保留 `errorMessage`、`isTauri`
+   与事件监听）；命令声明变化后先 `npm run gen:bindings`，`npm run check:bindings` 校验生成文件与 Rust 一致。
 2. Toast 已支持点击跳转；后续可补 COM 激活器，使进程退出后点击通知也能唤起应用
 3. 托盘通知的点击跳转与 Windows toast action 按钮实测；不支持时保持「通知 + 右键稍后提醒」的降级形态。
 4. Android 端按同一套 `op_log` reducer 与 `shared/testvectors/` 实现，并对齐提醒、日历、统计与 AI 意图契约（见 `docs/ai-intent-contract.md` 第九节）。
