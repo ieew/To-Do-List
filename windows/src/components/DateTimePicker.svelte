@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { Calendar, ChevronLeft, ChevronRight, Clock } from 'lucide-svelte';
   import { cellLabel, type CellLabel } from '../lib/lunar';
 
@@ -106,22 +107,38 @@
   function positionPanel(): void {
     const rect = triggerEl?.getBoundingClientRect();
     if (!rect) return;
-    const width = 300;
-    const height = 432;
+    const margin = 8;
     const gap = 6;
-    let top = rect.bottom + gap;
-    if (top + height > window.innerHeight - 8) {
-      top = Math.max(8, rect.top - height - gap);
+    const width = panelEl?.offsetWidth ?? 300;
+    // offsetHeight 已经受 CSS 的 max-height 约束，超长时面板内部滚动
+    const height = panelEl?.offsetHeight ?? 432;
+
+    const belowTop = rect.bottom + gap;
+    const belowSpace = window.innerHeight - margin - belowTop;
+    const aboveSpace = rect.top - gap - margin;
+
+    let top: number;
+    if (height <= belowSpace) {
+      top = belowTop;
+    } else if (height <= aboveSpace) {
+      top = rect.top - gap - height;
+    } else {
+      // 上下都放不下（窗口偏矮）：取空间更大的一侧贴边，面板内部滚动
+      top =
+        aboveSpace >= belowSpace
+          ? margin
+          : Math.max(margin, window.innerHeight - margin - height);
     }
+
     let left = rect.left;
-    if (left + width > window.innerWidth - 8) {
-      left = Math.max(8, window.innerWidth - width - 8);
+    if (left + width > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - width - margin);
     }
     panelTop = top;
     panelLeft = left;
   }
 
-  function toggle(): void {
+  async function toggle(): Promise<void> {
     if (open) {
       open = false;
       return;
@@ -133,8 +150,10 @@
     hourText = pad(parts.h);
     minuteText = pad(parts.mi);
     timeEditing = false;
-    positionPanel();
     open = true;
+    // 面板渲染后才能拿到真实尺寸，再决定向上还是向下展开
+    await tick();
+    positionPanel();
   }
 
   function shiftMonth(delta: number): void {
@@ -218,6 +237,13 @@
       document.removeEventListener('mousedown', onPointerDown, true);
       document.removeEventListener('keydown', onKey, true);
     };
+  });
+
+  $effect(() => {
+    if (!open) return;
+    const onResize = () => positionPanel();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   });
 </script>
 
@@ -422,6 +448,9 @@
     position: fixed;
     z-index: var(--z-popover);
     width: 300px;
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--space-3);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
