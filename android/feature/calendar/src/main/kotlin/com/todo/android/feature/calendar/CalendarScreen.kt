@@ -30,13 +30,8 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,14 +54,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.todo.android.core.designsystem.EmptyState
+import com.todo.android.core.designsystem.LunarDatePickerDialog
 import com.todo.android.core.designsystem.SectionTitle
 import com.todo.android.core.designsystem.TaskRow
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
 import java.time.Instant
+import java.time.ZoneId
 import java.time.LocalDate
-import java.time.ZoneOffset
 
 @Composable
 fun CalendarScreen(
@@ -219,43 +215,17 @@ fun CalendarScreen(
     }
 
     rescheduleTarget?.let { task ->
-        RescheduleDialog(
-            task = task,
+        LunarDatePickerDialog(
+            title = "改期到哪天？",
+            initialDate = task.dueAtMs?.let {
+                Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate()
+            },
             onDismiss = { rescheduleTarget = null },
-            onConfirm = { date -> viewModel.reschedule(task.id, date) },
+            onConfirm = { date ->
+                viewModel.reschedule(task.id, date)
+                rescheduleTarget = null
+            },
         )
-    }
-}
-
-/** 改期弹窗：只选日期，时间由 `reschedule` 保留原 HH:mm。 */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RescheduleDialog(
-    task: com.todo.android.core.domain.TaskItem,
-    onDismiss: () -> Unit,
-    onConfirm: (LocalDate) -> Unit,
-) {
-    val colors = TodoTheme.colors
-    val pickerState = rememberDatePickerState(
-        initialSelectedDateMillis = task.dueAtMs ?: TimeText.now(),
-    )
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    pickerState.selectedDateMillis?.let { millis ->
-                        onConfirm(Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate())
-                    }
-                    onDismiss()
-                },
-            ) { Text("改期", color = colors.primary) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = colors.text2) }
-        },
-    ) {
-        DatePicker(state = pickerState)
     }
 }
 
