@@ -14,6 +14,7 @@
 
   let { onClose, transparentBackdrop = false }: Props = $props();
   let title = $state('');
+  let notes = $state('');
   let listId = $state('');
   let tagIds = $state<string[]>([]);
   let priority = $state<Priority>('mid');
@@ -29,6 +30,7 @@
     lastOpen = store.quickAddOpen;
     if (store.quickAddOpen) {
       title = '';
+      notes = '';
       listId =
         store.activeListId === store.todayListId
           ? store.lists.find((list) => !list.smart)?.id ?? store.todayListId
@@ -84,6 +86,7 @@
     }
     const task = await store.createTask({
       title,
+      notes: notes.trim(),
       priority,
       listId,
       tagIds,
@@ -111,6 +114,8 @@
 
   function handleKeydown(event: KeyboardEvent): void {
     if (!store.quickAddOpen) return;
+    // 备注是多行输入，回车换行不该触发创建
+    if (event.target instanceof HTMLTextAreaElement) return;
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -239,7 +244,14 @@
           </div>
         </div>
 
-        <p class="modal-note">创建后会立即保存到当前工作区。</p>
+        <label class="form-row notes-row">
+          <span class="form-label">备注</span>
+          <textarea
+            class="field-textarea"
+            placeholder="补充说明（可选）"
+            bind:value={notes}
+          ></textarea>
+        </label>
       </div>
 
       <div class="modal-actions">
@@ -459,14 +471,17 @@
     font-size: var(--text-sm);
   }
 
-  .modal-note {
-    margin: 0;
-    padding: var(--space-2) 10px;
-    border-radius: 6px;
-    background: var(--color-bg);
-    color: var(--color-text-3);
-    font-size: 10.5px;
-    line-height: 1.6;
+  /* 备注吃掉表单剩余高度，窗口底部不留空白 */
+  .notes-row {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .notes-row .field-textarea {
+    flex: 1;
+    height: 100%;
+    min-height: 76px;
+    resize: none;
   }
 
   .modal-actions {
