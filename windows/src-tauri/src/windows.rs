@@ -160,12 +160,13 @@ pub async fn open_quick_add_window(app: AppHandle) -> Result<(), String> {
 
     WebviewWindowBuilder::new(&app, "quick-add", WebviewUrl::App("quick-add.html".into()))
         .title("新建任务")
-        .inner_size(440.0, 414.0)
+        // 高度留出「提醒时间选择弹窗」展开时间输入的空间，避免小窗口里装不下
+        .inner_size(440.0, 500.0)
         .center()
         .decorations(false)
         .transparent(true)
         .shadow(false)
-        .min_inner_size(360.0, 360.0)
+        .min_inner_size(380.0, 430.0)
         .resizable(true)
         .visible(false)
         .build()
