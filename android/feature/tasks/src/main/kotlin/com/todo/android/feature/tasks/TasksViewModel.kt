@@ -132,6 +132,7 @@ class TasksViewModel @Inject constructor(
      * 若发现投影 revision 比「上次确认过的」还新，说明信号漏了，记一次计数——
      * 这个数应当恒为 0，非 0 就是需要回头查的线索。
      */
+
     fun reconcileUi() {
         val current = state.value.projection.revision
         if (current != uiRenderedRevision) {
