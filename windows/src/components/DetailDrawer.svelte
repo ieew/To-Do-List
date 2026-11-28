@@ -2,13 +2,16 @@
   import { CheckSquare, Sparkles, X } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
   import type { Priority, Task } from '../lib/types';
-  import { cloneTask, fromLocalInput, toLocalInput } from '../lib/utils';
+  import { cloneTask, formatDueLong, fromLocalInput, toLocalInput } from '../lib/utils';
   import HistoryTimeline from './HistoryTimeline.svelte';
+  import RemindField from './RemindField.svelte';
+  import RemindPicker from './RemindPicker.svelte';
 
   let draft = $state<Task | null>(null);
   let lastKey = '';
   let confirmDelete = $state(false);
   let newSubtask = $state('');
+  let remindOpen = $state(false);
   let subInput = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
@@ -17,6 +20,7 @@
     lastKey = key;
     confirmDelete = false;
     newSubtask = '';
+    remindOpen = false;
     const task = store.taskById(store.selectedTaskId);
     draft = task && store.drawerOpen ? cloneTask(task) : null;
   });
@@ -90,9 +94,20 @@
     draft.dueAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
   }
 
-  function setRemind(event: Event): void {
+  function toggleDraftRemind(enabled: boolean): void {
     if (!draft) return;
-    draft.remindAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
+    draft.remindAt = enabled ? draft.startAt ?? new Date().toISOString() : null;
+  }
+
+  function openRemindPicker(): void {
+    if (!draft) return;
+    if (!draft.remindAt) toggleDraftRemind(true);
+    remindOpen = true;
+  }
+
+  function applyRemind(iso: string | null): void {
+    if (draft) draft.remindAt = iso;
+    remindOpen = false;
   }
 
   function addTag(event: Event): void {
@@ -235,10 +250,16 @@
             <input class="field-input field-input-sm" type="datetime-local" value={toLocalInput(draft.dueAt)} oninput={setDue} />
           </label>
 
-          <label class="field-row">
+          <div class="field-row remind-field-row">
             <span class="field-label">提醒</span>
-            <input class="field-input field-input-sm" type="datetime-local" value={toLocalInput(draft.remindAt)} oninput={setRemind} />
-          </label>
+            <RemindField
+              enabled={draft.remindAt != null}
+              valueLabel={formatDueLong(draft.remindAt)}
+              compact
+              onToggle={toggleDraftRemind}
+              onActivate={openRemindPicker}
+            />
+          </div>
 
           {#if store.lists.some((list) => !list.smart)}
             <label class="field-row">
@@ -308,6 +329,15 @@
         {/if}
       </div>
     {/if}
+
+    {#if remindOpen && draft}
+      <RemindPicker
+        value={draft.remindAt}
+        fallbackIso={draft.startAt}
+        onConfirm={applyRemind}
+        onCancel={() => (remindOpen = false)}
+      />
+    {/if}
   </div>
 </aside>
 
@@ -330,10 +360,17 @@
   }
 
   .detail-inner {
+    position: relative;
     width: var(--drawer-w);
     height: 100%;
     display: flex;
     flex-direction: column;
+  }
+
+  .remind-field-row :global(button.remind-field) {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 
   .detail-head {

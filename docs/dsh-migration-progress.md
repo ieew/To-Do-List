@@ -447,6 +447,22 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
   → BUILD SUCCESSFUL；`.\gradlew.bat :core:data:testDebugUnitTest` → BUILD SUCCESSFUL。
 - 未覆盖：真机上「勾选后默认开始时间」与「改开始时间提醒跟随」的交互验证需要用户装机确认。
 
+### Windows 提醒时间 UI 重做（2026-11-28）
+
+用户反馈 Windows 端原生 `datetime-local` 的提醒不好看，要求照 Android 的字段行 + 迷你复选框样式重做。
+
+- 新增 `windows/src/components/RemindField.svelte`：一行字段「提醒 + 时间摘要 + 右侧迷你复选框 + 箭头」，
+  未启用显示灰色「不提醒」；复选框 `role=checkbox` 点击只切换、点整行打开选择器；`compact` 用于详情抽屉。
+- 新增 `windows/src/components/RemindPicker.svelte`：弹层复刻 Android 三段式——快捷日期（今天 / 明天 / 3 天后 / 下周）、
+  日期行（打开月历网格）、时间行（打开 24 小时网格 + 分钟步进 / 预设）、「已选」提示、确定 / 清除 / 取消；
+  `position: absolute` 覆盖所在面板，父容器需 `position: relative`。
+- `QuickAddModal`：提醒改为与「截止」并排的同一行（底对齐，不再独占整行），勾选默认取开始时间，
+  确认后写回；改开始时间时未手动改过则跟随，手动改过不跟随，清除即关闭勾选。
+- `DetailDrawer`：原生 `datetime-local` 换成 `RemindField`（compact），点开同一个选择器改 `draft.remindAt`，
+  保存仍走 `saveDraft` 的字段 diff（`null` 即清空）。
+- 验证：`npm run check` → 0 errors 0 warnings；用 vite dev + puppeteer 跑通「新建 → 勾选（默认开始时间）→
+  选明天 → 确定 → 创建 → 开详情 → 取消勾选 → 保存（已保存 1 项修改）」，截图见 `windows/shots/remind-*.png`。
+
 ### 其他已知遗留（不计入待办，需要环境配合）
 
 - 服务端每次改代码都要 `systemctl --user restart todo-server`；沙箱连不上 dbus，只能由用户执行。
