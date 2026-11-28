@@ -18,3 +18,6 @@ server/data/*.lock
 # 输入法插件的构建产物
 ime-plugin/build/
 ime-plugin/out/
+
+# 本机构建工具链与签名库（私钥，绝不入库）
+.toolchain/
