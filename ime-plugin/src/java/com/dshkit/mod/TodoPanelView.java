@@ -715,6 +715,9 @@ public final class TodoPanelView {
                         public void run() {
                             addButton.setEnabled(true);
                             if (input != null) input.clearFocus();
+                            // 新任务按截止时间排序，通常落在列表靠后的位置；
+                            // 面板可视高度只有几行，不提示的话用户会以为「没加进去」。
+                            showMessage("已添加：" + title);
                             refresh();
                         }
                     });

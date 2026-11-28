@@ -150,7 +150,9 @@ class ImeTaskProvider : ContentProvider() {
         // 写完了就喊一声。插件是在**另一个进程**里改的数据，App 的界面没有理由
         // 等到下一次 Room 事务回调或用户下拉才更新；这里主动触发一次重读，
         // 用户从输入法切回 App 时看到的就是刚改完的样子。
-        runCatching { entryPoint().repository().signalDataChanged() }
+        runCatching {
+            entryPoint().repository().signalDataChanged()
+        }
         return Bundle().apply { putBoolean(ImeContract.EXTRA_OK, true) }
     }
 
