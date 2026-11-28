@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { CalendarDays, CheckSquare, Sparkles, X } from 'lucide-svelte';
+  import { CheckSquare, Sparkles, X } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
   import type { Priority, Task } from '../lib/types';
-  import { cloneTask, fromLocalInput, toLocalInput } from '../lib/utils';
+  import { cloneTask } from '../lib/utils';
+  import DateTimePicker from './DateTimePicker.svelte';
   import HistoryTimeline from './HistoryTimeline.svelte';
 
   let draft = $state<Task | null>(null);
@@ -10,7 +11,6 @@
   let confirmDelete = $state(false);
   let newSubtask = $state('');
   let subInput = $state<HTMLInputElement | null>(null);
-  let remindInput = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
     const key = `${store.selectedTaskId ?? ''}:${store.drawerOpen ? 'open' : 'closed'}`;
@@ -81,24 +81,24 @@
     draft.subtasks = draft.subtasks.filter((s) => s.id !== subtaskId);
   }
 
-  function setStart(event: Event): void {
+  function setStart(iso: string | null): void {
     if (!draft) return;
-    draft.startAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
+    draft.startAt = iso;
   }
 
-  function setDue(event: Event): void {
+  function setDue(iso: string | null): void {
     if (!draft) return;
-    draft.dueAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
+    draft.dueAt = iso;
+  }
+
+  function setRemind(iso: string | null): void {
+    if (!draft) return;
+    draft.remindAt = iso;
   }
 
   function toggleDraftRemind(enabled: boolean): void {
     if (!draft) return;
     draft.remindAt = enabled ? draft.startAt ?? new Date().toISOString() : null;
-  }
-
-  function setRemind(event: Event): void {
-    if (!draft) return;
-    draft.remindAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
   }
 
   function addTag(event: Event): void {
@@ -231,26 +231,29 @@
             </div>
           </div>
 
-          <label class="field-row">
+          <div class="field-row">
             <span class="field-label">开始</span>
-            <input class="field-input field-input-sm" type="datetime-local" value={toLocalInput(draft.startAt)} oninput={setStart} />
-          </label>
+            <div class="field-picker">
+              <DateTimePicker value={draft.startAt} onchange={setStart} small />
+            </div>
+          </div>
 
-          <label class="field-row">
+          <div class="field-row">
             <span class="field-label">截止</span>
-            <input class="field-input field-input-sm" type="datetime-local" value={toLocalInput(draft.dueAt)} oninput={setDue} />
-          </label>
+            <div class="field-picker">
+              <DateTimePicker value={draft.dueAt} onchange={setDue} small />
+            </div>
+          </div>
 
           <div class="field-row">
             <span class="field-label">提醒</span>
-            <div class="time-field compact" class:is-disabled={draft.remindAt == null}>
-              <input
-                class="time-native"
-                type="datetime-local"
-                value={toLocalInput(draft.remindAt)}
-                disabled={draft.remindAt == null}
-                oninput={setRemind}
-                bind:this={remindInput}
+            <div class="field-picker remind-field">
+              <DateTimePicker
+                value={draft.remindAt}
+                onchange={setRemind}
+                small
+                placeholder="不提醒"
+                allowClear={false}
               />
               <input
                 class="remind-checkbox"
@@ -259,15 +262,6 @@
                 aria-label="设置提醒"
                 onchange={(event) => toggleDraftRemind(event.currentTarget.checked)}
               />
-              <button
-                type="button"
-                class="calendar-btn"
-                aria-label="选择提醒时间"
-                disabled={draft.remindAt == null}
-                onclick={() => remindInput?.showPicker?.()}
-              >
-                <CalendarDays size="13" />
-              </button>
             </div>
           </div>
 
@@ -365,81 +359,6 @@
     height: 100%;
     display: flex;
     flex-direction: column;
-  }
-
-  .time-field {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex: 1;
-    min-width: 0;
-    height: 28px;
-    padding: 0 6px 0 8px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-card);
-    transition:
-      border-color var(--duration-fast) var(--ease-out),
-      box-shadow var(--duration-fast) var(--ease-out);
-  }
-
-  .time-field:focus-within {
-    border-color: var(--color-primary);
-    box-shadow: 0 0 0 2px var(--color-primary-50);
-  }
-
-  .time-native {
-    flex: 1;
-    min-width: 0;
-    height: 100%;
-    padding: 0;
-    border: none;
-    outline: none;
-    background: transparent;
-    color: var(--color-text);
-    font-family: inherit;
-    font-size: 11.5px;
-  }
-
-  .time-native::-webkit-calendar-picker-indicator {
-    display: none;
-  }
-
-  .time-native:disabled {
-    opacity: 0.55;
-  }
-
-  .remind-checkbox {
-    width: 14px;
-    height: 14px;
-    flex-shrink: 0;
-    margin: 0;
-    accent-color: var(--color-primary);
-    cursor: pointer;
-  }
-
-  .calendar-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    padding: 1px;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-text-3);
-    cursor: pointer;
-    transition: color var(--duration-fast) var(--ease-out);
-  }
-
-  .calendar-btn:hover:not(:disabled),
-  .calendar-btn:focus-visible {
-    color: var(--color-primary);
-  }
-
-  .calendar-btn:disabled {
-    cursor: not-allowed;
-    opacity: 0.5;
   }
 
   .detail-head {
@@ -627,6 +546,32 @@
     min-width: 0;
     padding: 4px 8px;
     font-size: 11.5px;
+  }
+
+  .field-picker {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .remind-field {
+    position: relative;
+  }
+
+  .remind-field :global(.trigger) {
+    padding-right: 28px;
+  }
+
+  .remind-checkbox {
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    transform: translateY(-50%);
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--color-primary);
+    cursor: pointer;
+    z-index: 2;
   }
 
   .priority-options {

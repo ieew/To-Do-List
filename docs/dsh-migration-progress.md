@@ -449,18 +449,13 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
 
 ### Windows 提醒时间 UI 重做（2026-11-28）
 
-用户反馈 Windows 端提醒要用与「开始 / 截止」一致的设置方式，不要弹出式选择器，并且复选框要落在时间输入框内「分钟之后、日历图标之前」的空白处（m01470、m01585）。
+用户反馈 Windows 端提醒要用与「开始 / 截止」一致的设置方式，不要弹出式选择器，并且复选框要落在时间框内「分钟之后、日历图标之前」的空白处（m01470、m01585）。随后 dsh-web 把两端时间控件统一换成月历式 `DateTimePicker`（含农历，`1c12e7c`），合并时在远端版本上重建了提醒复选框。
 
-- `QuickAddModal`：提醒行 = 一个自绘的时间字段（外观复刻原生 `datetime-local`：同高、同边框、同圆角、同日历图标位置），
-  内部从左到右是：无边框的原生 `datetime-local`（隐藏自带图标）+ 启用复选框 + 日历按钮（点击调
-  `input.showPicker()`）；未勾选时输入框禁用、提交 `remindAt: null`；勾选默认取开始时间；改开始时间时
-  未手动改过提醒则跟随平移，手动改过不跟随；取消勾选清空。布局上与「截止」同一行（右列，底对齐）。
-- `DetailDrawer`：同样的结构（紧凑尺寸 `height: 28px`、14px 复选框、13px 图标），保存仍走 `saveDraft`
-  的字段 diff（`null` 即清空）。
+- `QuickAddModal`：提醒行用 `DateTimePicker`（与开始 / 截止同一组件，半宽、隐藏农历副标题），启用复选框绝对定位在时间框内部右侧、日历图标之前（`z-index: 2`）；未勾选时显示「不提醒」、提交 `remindAt: null`；勾选默认取开始时间；改开始时间时未手动改过提醒则跟随平移，手动改过不跟随；取消勾选清空。布局上与「截止」同一行（右列）。
+- `DetailDrawer`：同样的结构（`small` 紧凑尺寸 198×25，14px 复选框），保存仍走 `saveDraft` 的字段 diff（`null` 即清空）。
 - 曾实现过「字段行 + 弹出式选择器」版本（`RemindField.svelte` / `RemindPicker.svelte`），按用户反馈整个移除。
-- 验证：`npm run check` → 0 errors 0 warnings；puppeteer 测得提醒字段 193×33、原生输入 132px、复选框与日历按钮
-  都在字段内部右侧、`showPicker` 可用；未勾选时输入框禁用、勾选后默认等于开始时间。截图
-  `windows/shots/remind-row-on.png`、`remind-row-off.png`、`remind-detail-enabled.png`。
+- 合并冲突：`windows/src/components/DetailDrawer.svelte`、`QuickAddModal.svelte` 与 `1c12e7c` 冲突，解决方式是取远端版为基底、再叠加复选框语义；顺带修复 `DateTimePicker.svelte:595` 的 scoped class 选择器（`.time-chevron` 是传给 lucide 组件的 class，需 `:global()`）导致的 svelte-check 警告。
+- 验证：`npm run check` → 0 errors 0 warnings；puppeteer 测得新建面板提醒时间框 193×30（与截止同高）、复选框在时间框内部右侧（895→910）、日期时间文本不截断；详情抽屉提醒行 198×25、复选框 1225→1239、勾选后默认等于开始时间、点时间框打开月历面板「2026年11月」。截图 `windows/shots/merge-quick-on.png`、`merge-quick-off.png`、`merge-detail.png`、`merge-remind-panel.png`。
 
 ### 其他已知遗留（不计入待办，需要环境配合）
 
