@@ -81,6 +81,14 @@ cd android
 .\gradlew.bat test
 ```
 
+一键构建稳定版（单元测试 → release 构建 → KSP 校验 → qianxue 正式签名验签 → 归档到 `android/dist`，含 `release-info.json` 与 `SHA256SUMS.txt`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-stable.ps1
+# 或双击 android\tools\build-stable.bat
+# 加 -Deploy 会在构建完成后询问当前无线调试 IP:端口 并安装到手机
+```
+
 真机联调时把服务器地址填成电脑内网 IP；明文 HTTP 已在 `network_security_config.xml` 放行。详见 [`android/README.md`](android/README.md)。
 
 ### 4. 输入法插件（可选）
