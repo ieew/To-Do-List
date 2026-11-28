@@ -457,6 +457,7 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
 - 合并冲突：`windows/src/components/DetailDrawer.svelte`、`QuickAddModal.svelte` 与 `1c12e7c` 冲突，解决方式是取远端版为基底、再叠加复选框语义；顺带修复 `DateTimePicker.svelte:595` 的 scoped class 选择器（`.time-chevron` 是传给 lucide 组件的 class，需 `:global()`）导致的 svelte-check 警告。
 - 选择面板形态：先把下拉面板改成 `position: fixed` 按真实尺寸上下翻转定位，仍会被小窗口裁切；按用户要求（m01979）最终改为**居中弹窗**——`overlay`（`position: fixed; inset: 0`、遮罩 + 模糊、`z-index: calc(var(--z-modal) + 1)`）+ 320px 白卡 `dialog`，点遮罩 / Esc 关闭，`max-height: calc(100vh - 32px)` 兜底滚动；`@media (max-height: 560px)` 压缩月历行高（44px → 33px、字号下调），保证小窗口下「确定 / 取消」也完整露出。
 - 验证：`npm run check` → 0 errors 0 warnings；puppeteer 测得新建面板提醒时间框 193×30（与截止同高）、复选框在时间框内部右侧（895→910）、日期时间文本不截断；详情抽屉提醒行 198×25、复选框 1225→1239、勾选后默认等于开始时间、点时间框打开月历弹窗「2026年11月」。三档视口（442×414 / 800×600 / 1440×900）弹窗均在视口内，小窗口 346px 高、不滚动、按钮可见。截图 `windows/shots/dialog-442x414.png`、`dialog-800x600.png`、`dialog-1440x900.png`。
+- 新建任务窗口尺寸：`windows/src-tauri/src/windows.rs` 的 `open_quick_add_window` 原为 440×414（最小 360×360），时间编辑展开时弹窗需滚动；按用户要求（m02109）调高到 **440×500**（最小 380×430），让「选择几点」展开后的 384px 高弹窗完整露出。验证：视口 440×500 与 440×430 下弹窗均完整、不滚动、确定可见（截图 `windows/shots/quickadd-440x500.png`）。
 
 ### 其他已知遗留（不计入待办，需要环境配合）
 
