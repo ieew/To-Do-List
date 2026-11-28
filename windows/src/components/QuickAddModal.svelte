@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Plus, X } from 'lucide-svelte';
+  import { CalendarDays, Plus, X } from 'lucide-svelte';
   import { errorMessage } from '../lib/ipc';
   import { stickyWindowDrag } from '../lib/sticky-drag';
   import { store } from '../lib/store.svelte';
@@ -22,6 +22,7 @@
   let remindEnabled = $state(false);
   let remindTouched = $state(false);
   let titleInput = $state<HTMLInputElement | null>(null);
+  let remindInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
 
   $effect(() => {
@@ -181,7 +182,15 @@
 
           <div class="form-row">
             <span class="form-label">提醒</span>
-            <div class="remind-control">
+            <div class="time-field" class:is-disabled={!remindEnabled}>
+              <input
+                class="time-native"
+                type="datetime-local"
+                value={remind}
+                disabled={!remindEnabled}
+                oninput={setRemind}
+                bind:this={remindInput}
+              />
               <input
                 class="remind-checkbox"
                 type="checkbox"
@@ -189,13 +198,15 @@
                 aria-label="设置提醒"
                 onchange={(event) => toggleRemind(event.currentTarget.checked)}
               />
-              <input
-                class="field-input"
-                type="datetime-local"
-                value={remind}
+              <button
+                type="button"
+                class="calendar-btn"
+                aria-label="选择提醒时间"
                 disabled={!remindEnabled}
-                oninput={setRemind}
-              />
+                onclick={() => remindInput?.showPicker?.()}
+              >
+                <CalendarDays size="14" />
+              </button>
             </div>
           </div>
         </div>
@@ -374,29 +385,87 @@
     gap: var(--space-3);
   }
 
-  .remind-control {
+  /* 提醒：外观与原生 datetime-local 一致，复选框和日历按钮嵌在输入框内部的空白处 */
+  .time-field {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
     min-width: 0;
+    height: 33px;
+    padding: 0 7px 0 9px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-card);
+    transition:
+      border-color var(--duration-fast) var(--ease-out),
+      box-shadow var(--duration-fast) var(--ease-out);
   }
 
-  .remind-control .field-input {
+  .time-field:focus-within {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px var(--color-primary-50);
+  }
+
+  .time-native {
     flex: 1;
     min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--color-text);
+    font-family: inherit;
+    font-size: var(--text-base);
+  }
+
+  .time-native::-webkit-calendar-picker-indicator {
+    display: none;
+  }
+
+  .time-native:disabled {
+    opacity: 0.55;
   }
 
   .remind-checkbox {
-    width: 16px;
-    height: 16px;
+    width: 15px;
+    height: 15px;
     flex-shrink: 0;
+    margin: 0;
     accent-color: var(--color-primary);
     cursor: pointer;
   }
 
-  .remind-control .field-input:disabled {
-    opacity: 0.55;
+  .remind-checkbox:disabled {
     cursor: not-allowed;
+  }
+
+  .calendar-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 2px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-3);
+    cursor: pointer;
+    transition: color var(--duration-fast) var(--ease-out);
+  }
+
+  .calendar-btn:hover:not(:disabled),
+  .calendar-btn:focus-visible {
+    color: var(--color-primary);
+  }
+
+  .calendar-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .is-disabled {
+    background: var(--color-card);
   }
 
   .preference-grid {

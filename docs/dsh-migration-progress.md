@@ -449,16 +449,18 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
 
 ### Windows 提醒时间 UI 重做（2026-11-28）
 
-用户反馈 Windows 端提醒要用与「开始 / 截止」一致的设置方式，不要弹出式选择器（m01470：「和开始时间截止时间一样的设置方式……只要在后面的小日历图标的前面加一个复选框」）。
+用户反馈 Windows 端提醒要用与「开始 / 截止」一致的设置方式，不要弹出式选择器，并且复选框要落在时间输入框内「分钟之后、日历图标之前」的空白处（m01470、m01585）。
 
-- `QuickAddModal`：新增「提醒」字段行 = 复选框 + 原生 `datetime-local`（与开始 / 截止同一套输入框和日历图标），
-  未勾选时输入框禁用、提交 `remindAt: null`；勾选默认取开始时间；改开始时间时未手动改过提醒则跟随平移，
-  手动改过不跟随；取消勾选清空。布局上与「截止」同一行（右列，底对齐）。
-- `DetailDrawer`：提醒行改为复选框 + `datetime-local`（`field-input-sm`），勾选取开始时间、取消即清空，
-  保存仍走 `saveDraft` 的字段 diff（`null` 即清空）。
+- `QuickAddModal`：提醒行 = 一个自绘的时间字段（外观复刻原生 `datetime-local`：同高、同边框、同圆角、同日历图标位置），
+  内部从左到右是：无边框的原生 `datetime-local`（隐藏自带图标）+ 启用复选框 + 日历按钮（点击调
+  `input.showPicker()`）；未勾选时输入框禁用、提交 `remindAt: null`；勾选默认取开始时间；改开始时间时
+  未手动改过提醒则跟随平移，手动改过不跟随；取消勾选清空。布局上与「截止」同一行（右列，底对齐）。
+- `DetailDrawer`：同样的结构（紧凑尺寸 `height: 28px`、14px 复选框、13px 图标），保存仍走 `saveDraft`
+  的字段 diff（`null` 即清空）。
 - 曾实现过「字段行 + 弹出式选择器」版本（`RemindField.svelte` / `RemindPicker.svelte`），按用户反馈整个移除。
-- 验证：`npm run check` → 0 errors 0 warnings；puppeteer 验证未勾选时输入框禁用、勾选后默认等于开始时间、
-  详情抽屉显示启用状态；截图 `windows/shots/remind-row-off.png`、`remind-row-on.png`、`remind-detail-enabled.png`。
+- 验证：`npm run check` → 0 errors 0 warnings；puppeteer 测得提醒字段 193×33、原生输入 132px、复选框与日历按钮
+  都在字段内部右侧、`showPicker` 可用；未勾选时输入框禁用、勾选后默认等于开始时间。截图
+  `windows/shots/remind-row-on.png`、`remind-row-off.png`、`remind-detail-enabled.png`。
 
 ### 其他已知遗留（不计入待办，需要环境配合）
 
