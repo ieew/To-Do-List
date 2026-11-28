@@ -19,5 +19,8 @@ server/data/*.lock
 ime-plugin/build/
 ime-plugin/out/
 
+# Android 稳定版归档产物
+android/dist/
+
 # 本机构建工具链与签名库（私钥，绝不入库）
 .toolchain/
