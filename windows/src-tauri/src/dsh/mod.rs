@@ -3,6 +3,8 @@
 pub mod protocol;
 
 pub mod client;
+/// §6.4 自适应轮询节奏：纯函数，不依赖 desktop feature，可在 `--no-default-features` 下直测。
+pub mod poll;
 #[cfg(feature = "desktop")]
 pub mod clipboard;
 #[cfg(feature = "desktop")]
@@ -49,6 +51,10 @@ pub struct DshRuntime {
     pub last_emitted: Option<String>,
     /// 远端刚写入剪贴板的文本：上行轮询看到它时只更新水位，避免把远端内容传回去。
     pub clip_last_applied: Option<String>,
+    /// 进程启动时刻（冷启动窗口的起点，见 §6.4 自适应轮询）。
+    pub started_at: i64,
+    /// 最近一次收到 nudge 的时刻；0 表示还没收到过（§6.4）。
+    pub last_nudge_at: i64,
 }
 
 #[derive(Default)]
@@ -79,6 +85,8 @@ impl DshState {
             runtime.force_pull = false;
             runtime.mqtt_reconnect = false;
             runtime.clip_last_applied = None;
+            // 换账号后旧账号的 nudge 不能算作「新鲜信号」，否则会误跳过轮询。
+            runtime.last_nudge_at = 0;
             runtime.status = DshStatusDto {
                 device_id,
                 last_error,
