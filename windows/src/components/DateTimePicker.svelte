@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import { Calendar, ChevronLeft, ChevronRight, Clock } from 'lucide-svelte';
   import { cellLabel, type CellLabel } from '../lib/lunar';
 
@@ -51,10 +50,7 @@
   const today = toParts(new Date().toISOString())!;
 
   let open = $state(false);
-  let panelTop = $state(0);
-  let panelLeft = $state(0);
   let triggerEl = $state<HTMLButtonElement | null>(null);
-  let panelEl = $state<HTMLDivElement | null>(null);
 
   let viewYear = $state(today.y);
   let viewMonth = $state(today.mo);
@@ -104,41 +100,7 @@
     return list;
   });
 
-  function positionPanel(): void {
-    const rect = triggerEl?.getBoundingClientRect();
-    if (!rect) return;
-    const margin = 8;
-    const gap = 6;
-    const width = panelEl?.offsetWidth ?? 300;
-    // offsetHeight 已经受 CSS 的 max-height 约束，超长时面板内部滚动
-    const height = panelEl?.offsetHeight ?? 432;
-
-    const belowTop = rect.bottom + gap;
-    const belowSpace = window.innerHeight - margin - belowTop;
-    const aboveSpace = rect.top - gap - margin;
-
-    let top: number;
-    if (height <= belowSpace) {
-      top = belowTop;
-    } else if (height <= aboveSpace) {
-      top = rect.top - gap - height;
-    } else {
-      // 上下都放不下（窗口偏矮）：取空间更大的一侧贴边，面板内部滚动
-      top =
-        aboveSpace >= belowSpace
-          ? margin
-          : Math.max(margin, window.innerHeight - margin - height);
-    }
-
-    let left = rect.left;
-    if (left + width > window.innerWidth - margin) {
-      left = Math.max(margin, window.innerWidth - width - margin);
-    }
-    panelTop = top;
-    panelLeft = left;
-  }
-
-  async function toggle(): Promise<void> {
+  function toggle(): void {
     if (open) {
       open = false;
       return;
@@ -151,9 +113,6 @@
     minuteText = pad(parts.mi);
     timeEditing = false;
     open = true;
-    // 面板渲染后才能拿到真实尺寸，再决定向上还是向下展开
-    await tick();
-    positionPanel();
   }
 
   function shiftMonth(delta: number): void {
@@ -223,27 +182,11 @@
 
   $effect(() => {
     if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (target && (panelEl?.contains(target) || triggerEl?.contains(target))) return;
-      open = false;
-    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') open = false;
     };
-    document.addEventListener('mousedown', onPointerDown, true);
     document.addEventListener('keydown', onKey, true);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown, true);
-      document.removeEventListener('keydown', onKey, true);
-    };
-  });
-
-  $effect(() => {
-    if (!open) return;
-    const onResize = () => positionPanel();
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    return () => document.removeEventListener('keydown', onKey, true);
   });
 </script>
 
@@ -273,13 +216,17 @@
 
   {#if open}
     <div
-      class="panel"
-      class:is-small={small}
-      bind:this={panelEl}
-      style="top:{panelTop}px;left:{panelLeft}px"
-      role="dialog"
-      aria-label="选择日期与时间"
+      class="overlay"
+      role="presentation"
+      tabindex="-1"
+      onclick={(event) => {
+        if (event.target === event.currentTarget) open = false;
+      }}
+      onkeydown={(event) => {
+        if (event.key === 'Escape') open = false;
+      }}
     >
+      <div class="dialog" role="dialog" tabindex="-1" aria-label="选择日期与时间">
       <div class="panel-head">
         <button type="button" class="nav" onclick={() => shiftMonth(-1)} aria-label="上个月">
           <ChevronLeft size="14" />
@@ -361,6 +308,7 @@
         <span class="footer-spacer"></span>
         <button type="button" class="cancel-btn" onclick={() => (open = false)}>取消</button>
         <button type="button" class="confirm-btn" onclick={confirm}>确定</button>
+      </div>
       </div>
     </div>
   {/if}
@@ -444,18 +392,51 @@
     color: var(--color-warning-fg);
   }
 
-  .panel {
+  .overlay {
     position: fixed;
-    z-index: var(--z-popover);
-    width: 300px;
-    max-height: calc(100vh - 16px);
+    inset: 0;
+    z-index: calc(var(--z-modal) + 1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-6);
+    background: rgba(15, 23, 42, 0.42);
+    backdrop-filter: blur(2px);
+    animation: picker-fade-in var(--duration-base) var(--ease-standard);
+  }
+
+  .dialog {
+    width: 320px;
+    max-width: 100%;
+    max-height: calc(100vh - 32px);
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--space-3);
+    padding: var(--space-4);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
     background: var(--color-card);
-    box-shadow: var(--shadow-lg);
+    box-shadow: var(--shadow-xl);
+    animation: picker-pop-in var(--duration-base) var(--ease-standard);
+  }
+
+  @keyframes picker-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes picker-pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
   }
 
   .panel-head {
@@ -733,5 +714,34 @@
     background: var(--color-primary);
     color: #fff;
     filter: brightness(1.04);
+  }
+
+  /* 窗口高度不足时压缩月历行高，保证「确定 / 取消」始终露出 */
+  @media (max-height: 560px) {
+    .dialog {
+      padding: var(--space-3);
+    }
+
+    .cell {
+      height: 33px;
+    }
+
+    .cell-day {
+      font-size: 12px;
+    }
+
+    .cell-sub {
+      font-size: 10px;
+    }
+
+    .panel-head {
+      margin-bottom: var(--space-1);
+    }
+
+    .time-row,
+    .panel-footer {
+      margin-top: var(--space-1);
+      padding-top: var(--space-1);
+    }
   }
 </style>
