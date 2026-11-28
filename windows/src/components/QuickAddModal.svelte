@@ -4,9 +4,7 @@
   import { stickyWindowDrag } from '../lib/sticky-drag';
   import { store } from '../lib/store.svelte';
   import type { Priority } from '../lib/types';
-  import { defaultDueAt, defaultStartAt, formatDueLong, fromLocalInput, toLocalInput } from '../lib/utils';
-  import RemindField from './RemindField.svelte';
-  import RemindPicker from './RemindPicker.svelte';
+  import { defaultDueAt, defaultStartAt, fromLocalInput, toLocalInput } from '../lib/utils';
 
   interface Props {
     onClose?: () => void | Promise<void>;
@@ -23,7 +21,6 @@
   let remind = $state('');
   let remindEnabled = $state(false);
   let remindTouched = $state(false);
-  let remindOpen = $state(false);
   let titleInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
 
@@ -43,7 +40,6 @@
       remind = '';
       remindEnabled = false;
       remindTouched = false;
-      remindOpen = false;
       setTimeout(() => titleInput?.focus(), 30);
     }
   });
@@ -68,28 +64,9 @@
     remind = enabled ? start || toLocalInput(defaultStartAt()) : '';
   }
 
-  /** 点「提醒」行：未启用时先勾选，再打开时间选择器。 */
-  function activateRemind(): void {
-    if (!remindEnabled) {
-      remindEnabled = true;
-      remindTouched = false;
-      remind = start || toLocalInput(defaultStartAt());
-    }
-    remindOpen = true;
-  }
-
-  /** 选择器确认：null 表示清除提醒。 */
-  function applyRemind(iso: string | null): void {
-    remindOpen = false;
-    if (!iso) {
-      remindEnabled = false;
-      remindTouched = false;
-      remind = '';
-      return;
-    }
-    remindEnabled = true;
+  function setRemind(event: Event): void {
+    remind = (event.currentTarget as HTMLInputElement).value;
     remindTouched = true;
-    remind = toLocalInput(iso);
   }
 
   function syncRemindWithStart(): void {
@@ -202,13 +179,24 @@
             <input class="field-input" type="datetime-local" bind:value={due} />
           </label>
 
-          <div class="remind-host">
-            <RemindField
-              enabled={remindEnabled}
-              valueLabel={formatDueLong(fromLocalInput(remind) ?? null)}
-              onToggle={toggleRemind}
-              onActivate={activateRemind}
-            />
+          <div class="form-row">
+            <span class="form-label">提醒</span>
+            <div class="remind-control">
+              <input
+                class="remind-checkbox"
+                type="checkbox"
+                checked={remindEnabled}
+                aria-label="设置提醒"
+                onchange={(event) => toggleRemind(event.currentTarget.checked)}
+              />
+              <input
+                class="field-input"
+                type="datetime-local"
+                value={remind}
+                disabled={!remindEnabled}
+                oninput={setRemind}
+              />
+            </div>
           </div>
         </div>
 
@@ -266,15 +254,6 @@
           创建任务
         </button>
       </div>
-
-      {#if remindOpen}
-        <RemindPicker
-          value={fromLocalInput(remind)}
-          fallbackIso={fromLocalInput(start) ?? defaultStartAt()}
-          onConfirm={applyRemind}
-          onCancel={() => (remindOpen = false)}
-        />
-      {/if}
     </div>
   </div>
 {/if}
@@ -395,9 +374,29 @@
     gap: var(--space-3);
   }
 
-  .remind-host {
+  .remind-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
-    align-self: end;
+  }
+
+  .remind-control .field-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .remind-checkbox {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    accent-color: var(--color-primary);
+    cursor: pointer;
+  }
+
+  .remind-control .field-input:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .preference-grid {
