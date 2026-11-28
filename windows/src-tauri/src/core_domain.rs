@@ -1013,3 +1013,261 @@ impl Projection {
         }
     }
 }
+
+#[cfg(test)]
+mod testvectors {
+    //! 三端一致性门禁：直接消费 `shared/testvectors`，与 Android / 服务端使用同一批向量。
+    //!
+    //! 只覆盖本端具备的能力：`restore.json` 属于快照恢复（Windows 没有恢复入口），
+    //! 由服务端与 Android 覆盖，这里不重复实现。向量里的 op 使用嵌套 `hlc` 与
+    //! `source_meta`，本端 `Op` 是扁平字段，因此这里做一次形状转换。
+
+    use super::*;
+    use serde::Deserialize;
+    use serde_json::Value as Json;
+    use std::path::{Path, PathBuf};
+
+    #[derive(Deserialize)]
+    struct Vector {
+        ops: Vec<VectorOp>,
+        expect: Json,
+    }
+
+    #[derive(Deserialize)]
+    struct VectorOp {
+        op_id: String,
+        workspace_id: String,
+        entity_type: String,
+        entity_id: String,
+        actor_id: String,
+        device_id: String,
+        operation: String,
+        field: String,
+        value: Json,
+        hlc: VectorHlc,
+        source: String,
+        #[serde(default)]
+        source_meta: Option<VectorSourceMeta>,
+    }
+
+    #[derive(Deserialize)]
+    struct VectorHlc {
+        physical_ms: i64,
+        counter: u64,
+        node_id: String,
+    }
+
+    #[derive(Deserialize)]
+    struct VectorSourceMeta {
+        #[serde(default)]
+        model: Option<String>,
+    }
+
+    fn vector_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("shared")
+            .join("testvectors")
+    }
+
+    fn load(name: &str) -> Vector {
+        let path = vector_dir().join(name);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("读取测试向量失败 {}: {error}", path.display()));
+        serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("解析测试向量失败 {}: {error}", path.display()))
+    }
+
+    fn ops_of(vector: &Vector) -> Vec<Op> {
+        vector
+            .ops
+            .iter()
+            .map(|op| Op {
+                op_id: op.op_id.clone(),
+                workspace_id: op.workspace_id.clone(),
+                entity_type: op.entity_type.clone(),
+                entity_id: op.entity_id.clone(),
+                actor_id: op.actor_id.clone(),
+                device_id: op.device_id.clone(),
+                operation: op.operation.clone(),
+                field: op.field.clone(),
+                value: op.value.clone(),
+                physical_ms: op.hlc.physical_ms,
+                counter: op.hlc.counter,
+                node_id: op.hlc.node_id.clone(),
+                source: op.source.clone(),
+                model: op.source_meta.as_ref().and_then(|meta| meta.model.clone()),
+            })
+            .collect()
+    }
+
+    fn state_of(ops: &[Op]) -> State {
+        let mut state = State::default();
+        for op in ops {
+            state.apply(op);
+        }
+        state
+    }
+
+    /// `task:task-1:__subtask:sub-1:text` → (`task`, `task-1`, `__subtask:sub-1:text`)。
+    fn split_field_key(key: &str) -> (String, String, String) {
+        let mut parts = key.splitn(3, ':');
+        let entity_type = parts.next().unwrap_or_default().to_string();
+        let entity_id = parts.next().unwrap_or_default().to_string();
+        let field = parts.next().unwrap_or_default().to_string();
+        (entity_type, entity_id, field)
+    }
+
+    fn assert_fields(state: &State, expect: &Json) {
+        let Some(fields) = expect.get("fields") else {
+            return;
+        };
+        let fields = fields.as_object().expect("expect.fields 必须是对象");
+        for (key, expected) in fields {
+            let parsed = split_field_key(key);
+            let cell = state
+                .fields
+                .get(&parsed)
+                .unwrap_or_else(|| panic!("字段 {key} 未被投影"));
+            assert_eq!(&cell.value, expected, "字段 {key} 取值不符");
+        }
+    }
+
+    fn assert_collections(state: &State, expect: &Json) {
+        let Some(collections) = expect.get("collections") else {
+            return;
+        };
+        let collections = collections
+            .as_object()
+            .expect("expect.collections 必须是对象");
+        for (key, expected) in collections {
+            let (entity_type, entity_id, field) = split_field_key(key);
+            let mut actual = state.elements(&entity_type, &entity_id, &field);
+            actual.sort();
+            let mut expected: Vec<String> = expected
+                .as_array()
+                .expect("expect.collections 的值必须是数组")
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .expect("集合元素必须是字符串")
+                        .to_string()
+                })
+                .collect();
+            expected.sort();
+            assert_eq!(actual, expected, "集合 {key} 存活元素不符");
+        }
+    }
+
+    fn synthetic_op(
+        op_id: &str,
+        entity_type: &str,
+        entity_id: &str,
+        field: &str,
+        value: Json,
+    ) -> Op {
+        Op {
+            op_id: op_id.to_string(),
+            workspace_id: "ws-t".to_string(),
+            entity_type: entity_type.to_string(),
+            entity_id: entity_id.to_string(),
+            actor_id: "u-1".to_string(),
+            device_id: "win-a".to_string(),
+            operation: "set".to_string(),
+            field: field.to_string(),
+            value,
+            physical_ms: 100,
+            counter: 0,
+            node_id: "node-a".to_string(),
+            source: "human".to_string(),
+            model: None,
+        }
+    }
+
+    #[test]
+    fn lww_field_tiebreak() {
+        let vector = load("lww.json");
+        let state = state_of(&ops_of(&vector));
+        assert_fields(&state, &vector.expect);
+        assert_eq!(
+            state.text("task", "task-1", "title").as_deref(),
+            Some("标题 C")
+        );
+    }
+
+    #[test]
+    fn orset_add_wins() {
+        let vector = load("orset_add_wins.json");
+        let state = state_of(&ops_of(&vector));
+        assert_collections(&state, &vector.expect);
+    }
+
+    #[test]
+    fn subtask_fields_lww() {
+        let vector = load("subtask_fields.json");
+        let state = state_of(&ops_of(&vector));
+        assert_fields(&state, &vector.expect);
+        assert_collections(&state, &vector.expect);
+    }
+
+    #[test]
+    fn tag_association_after_delete() {
+        let vector = load("tag_association.json");
+        let mut ops = ops_of(&vector);
+        // 向量只关心标签关联；投影需要可用工作区才能把任务归到当前空间，
+        // 这里补两条最小 op（工作区名 + 当前用户成员角色）。
+        ops.push(synthetic_op(
+            "test-workspace",
+            "workspace",
+            "ws-t",
+            "name",
+            Json::String("测试空间".into()),
+        ));
+        ops.push(synthetic_op(
+            "test-membership",
+            "membership",
+            "ws-t:u-1",
+            "__role",
+            Json::String("owner".into()),
+        ));
+        let state = state_of(&ops);
+        assert_collections(&state, &vector.expect);
+
+        let projection = Projection::from_state(
+            &state,
+            Some("ws-t"),
+            "u-1",
+            Settings::default(),
+            false,
+        );
+        let expected = vector
+            .expect
+            .get("projection")
+            .expect("缺少 projection 期望");
+        let tags_empty = expected
+            .get("tags_empty")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        assert_eq!(projection.tags.is_empty(), tags_empty, "已删除标签不应出现在投影 tags 中");
+
+        let expected_task_tags: Vec<String> = expected
+            .get("task_tag_ids")
+            .and_then(Json::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let task = projection
+            .tasks
+            .iter()
+            .find(|task| task.id == "task-1")
+            .expect("task-1 应出现在投影中");
+        assert_eq!(task.tag_ids, expected_task_tags, "标签关联不应随标签删除而消失");
+    }
+}
