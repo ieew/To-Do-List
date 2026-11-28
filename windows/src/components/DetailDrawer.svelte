@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CheckSquare, Sparkles, X } from 'lucide-svelte';
+  import { CalendarDays, CheckSquare, Sparkles, X } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
   import type { Priority, Task } from '../lib/types';
   import { cloneTask, fromLocalInput, toLocalInput } from '../lib/utils';
@@ -10,6 +10,7 @@
   let confirmDelete = $state(false);
   let newSubtask = $state('');
   let subInput = $state<HTMLInputElement | null>(null);
+  let remindInput = $state<HTMLInputElement | null>(null);
 
   $effect(() => {
     const key = `${store.selectedTaskId ?? ''}:${store.drawerOpen ? 'open' : 'closed'}`;
@@ -242,7 +243,15 @@
 
           <div class="field-row">
             <span class="field-label">提醒</span>
-            <div class="remind-inline">
+            <div class="time-field compact" class:is-disabled={draft.remindAt == null}>
+              <input
+                class="time-native"
+                type="datetime-local"
+                value={toLocalInput(draft.remindAt)}
+                disabled={draft.remindAt == null}
+                oninput={setRemind}
+                bind:this={remindInput}
+              />
               <input
                 class="remind-checkbox"
                 type="checkbox"
@@ -250,13 +259,15 @@
                 aria-label="设置提醒"
                 onchange={(event) => toggleDraftRemind(event.currentTarget.checked)}
               />
-              <input
-                class="field-input field-input-sm"
-                type="datetime-local"
-                value={toLocalInput(draft.remindAt)}
+              <button
+                type="button"
+                class="calendar-btn"
+                aria-label="选择提醒时间"
                 disabled={draft.remindAt == null}
-                oninput={setRemind}
-              />
+                onclick={() => remindInput?.showPicker?.()}
+              >
+                <CalendarDays size="13" />
+              </button>
             </div>
           </div>
 
@@ -356,30 +367,79 @@
     flex-direction: column;
   }
 
-  .remind-inline {
+  .time-field {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 5px;
     flex: 1;
     min-width: 0;
+    height: 28px;
+    padding: 0 6px 0 8px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-card);
+    transition:
+      border-color var(--duration-fast) var(--ease-out),
+      box-shadow var(--duration-fast) var(--ease-out);
   }
 
-  .remind-inline .field-input {
+  .time-field:focus-within {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px var(--color-primary-50);
+  }
+
+  .time-native {
     flex: 1;
     min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--color-text);
+    font-family: inherit;
+    font-size: 11.5px;
+  }
+
+  .time-native::-webkit-calendar-picker-indicator {
+    display: none;
+  }
+
+  .time-native:disabled {
+    opacity: 0.55;
   }
 
   .remind-checkbox {
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
     flex-shrink: 0;
+    margin: 0;
     accent-color: var(--color-primary);
     cursor: pointer;
   }
 
-  .remind-inline .field-input:disabled {
-    opacity: 0.55;
+  .calendar-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 1px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-3);
+    cursor: pointer;
+    transition: color var(--duration-fast) var(--ease-out);
+  }
+
+  .calendar-btn:hover:not(:disabled),
+  .calendar-btn:focus-visible {
+    color: var(--color-primary);
+  }
+
+  .calendar-btn:disabled {
     cursor: not-allowed;
+    opacity: 0.5;
   }
 
   .detail-head {
