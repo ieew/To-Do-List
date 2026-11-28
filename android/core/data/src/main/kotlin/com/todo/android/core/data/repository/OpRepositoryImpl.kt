@@ -64,6 +64,10 @@ class OpRepositoryImpl @Inject constructor(
 
     override val dataChanges: SharedFlow<Long> = _dataChanges
 
+    override fun signalDataChanged() {
+        _dataChanges.tryEmit(lastRevision)
+    }
+
     /** 最近一次投影的 revision，给事件带上（滞后也无所谓，UI 只用它触发重读）。 */
     @Volatile
     private var lastRevision = 0L
