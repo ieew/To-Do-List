@@ -257,16 +257,94 @@ App 与插件是自适应的（96/102 次），但两者混在同一个数字里
 验收：`GET /v1/dsh/metrics` 返回 `by_device: {"dsh-app-…": {...}, "dsh-ime-…": {...}}`，
 能直接看出各端的 pull 次数与空拉比例。
 
-### P2：Windows 端轮询节奏与 §6.4 对齐
+### P2：Windows 端轮询节奏与 §6.4 对齐（可直接交付的任务说明）
 
-`windows/src-tauri/src/dsh/worker.rs:26-27` 现在是「在线 120 秒、断线 30 秒」，
-方向与设计相反：在线时本该只等推送（信号新鲜就不轮询），断线时本该降频而不是提速。
+**这份说明写给 Windows 端的实现方。改之前请把「现状」「目标」「验收」「不许动」四节读完。**
 
-改法：把 App 的 `DshPollPolicy`（`android/core/dsh/.../DshPollPolicy.kt`）逻辑照搬：
-有新鲜 nudge → 不轮询；在线无信号 → 15 分钟；刚启动 15 分钟内 → 2 分钟；之后 → 15 分钟。
+#### 背景
 
-前置条件：本机没有 Rust 工具链（`cargo`/`rustc` 都不存在），**改完无法编译验证**，
-需要在有 Rust 的机器上 `cargo test`。这也是它排在 P1 之后的原因之一。
+三端都有 MQTT 实时推送（`windows/src-tauri/src/dsh/mqtt.rs` 订阅 `topic_in`，
+`protocol.rs:164` 解析 `{"t":"nudge",...}` 后触发立即 pull）。**问题不在实时性，在兜底轮询**：
+Windows 的兜底间隔不但没有自适应，方向还是反的——在线时猛拉、断线时更猛。
+
+#### 现状（改之前的真实状态）
+
+`windows/src-tauri/src/dsh/worker.rs:26-27`：
+
+```rust
+const PULL_INTERVAL_CONNECTED_SECS: i64 = 120;   // 在线：每 2 分钟
+const PULL_INTERVAL_DEGRADED_SECS: i64 = 30;     // 断线：每 30 秒
+```
+
+使用点在 `worker.rs:284-289`（`run()` 的循环里，`force_pull` 分支拉完一轮后）：
+
+```rust
+let interval = if connected {
+    PULL_INTERVAL_CONNECTED_SECS
+} else {
+    PULL_INTERVAL_DEGRADED_SECS
+};
+next_pull = storage::now_ms() + interval * 1000;
+```
+
+24 小时请求量：在线 **720 次**、断线 **2880 次**。对照 App 改完之后：在线 96 次、一直离线 102 次
+（见 `android/core/dsh/src/main/kotlin/com/todo/android/core/dsh/DshPollPolicy.kt` 与
+`android/core/dsh/src/test/kotlin/com/todo/android/core/dsh/DshPollPolicyTest.kt`）。
+断线时每 30 秒拉一次尤其浪费：网络都不通了，每次都以超时失败告终，还占着 tokio 任务。
+
+#### 目标：照抄 App 的 `DshPollPolicy`
+
+| 状态 | 间隔 | 醒来后是否真的 pull |
+| --- | --- | --- |
+| 在线 且 5 分钟内收到过 nudge | 5 分钟 | **不拉**，只把 `next_pull` 往后推 |
+| 在线 但 5 分钟没信号 | 15 分钟 | 拉（防 QoS0 丢 nudge） |
+| 离线，进程启动后前 15 分钟 | 2 分钟 | 拉（补投） |
+| 离线，之后 | 15 分钟 | 拉 |
+
+四组常量与 App 保持一致：`SIGNAL_WINDOW_MS = 5*60_000`、`ONLINE_FALLBACK_MS = 15*60_000`、
+`COLD_WINDOW_MS = 15*60_000`、`COLD_POLL_MS = 2*60_000`、`OFFLINE_POLL_MS = 15*60_000`。
+
+#### 实现要点
+
+1. `windows/src-tauri/src/dsh/mod.rs` 的 `DshRuntime`（`:36-52`）加一个字段：
+   `pub last_nudge_at: Option<i64>`，在收到 `MqttEvent::Nudge` 的位置（`worker.rs` 里处理
+   `recv_mqtt` 结果的分支）置为 `storage::now_ms()`。
+   注意 MQTT 的 nudge 路径已经会 `state.dsh.wake()` 唤醒 `sleep_or_wake`（`worker.rs:302-307`），
+   所以实时性不受影响——**不要改动这条唤醒路径**。
+2. 同样在 `DshRuntime` 里记一个 `pub started_at: i64`（`run()` 启动时赋值一次），
+   用于区分「冷启动补投窗口」。
+3. 抽一个纯函数，便于单测（Rust 里建议放 `worker.rs` 顶部或新建 `poll_policy.rs`）：
+
+   ```rust
+   fn poll_delay_ms(now: i64, started_at: i64, connected: bool, last_nudge_at: Option<i64>) -> (i64, bool)
+   ```
+
+   返回 `(间隔毫秒, 这次是否真的 pull)`，语义与 App 的
+   `intervalMs()` + `shouldPoll()` 完全一致。返回 `false` 时循环只更新 `next_pull`，不调
+   `pull_round`。
+4. 删掉 `PULL_INTERVAL_CONNECTED_SECS` / `PULL_INTERVAL_DEGRADED_SECS` 两个常量，
+   替换 `worker.rs:284-289` 那段。
+
+#### 验收
+
+- 单测（新增 4 条，照搬 `DshPollPolicyTest` 的四个用例）：在线有新鲜 nudge 不拉、
+  在线无信号 15 分钟、冷启动 2 分钟后转 15 分钟、24 小时总请求量 < 300。
+- 真机/桌面观察：`cargo test` 全过；挂一晚上后看 `dsh` 日志里 `pull` 的次数
+  与 `status.last_pull_at` 的变化间隔，应落在 15 分钟量级而不是 30 秒。
+- 关键回归：**推送到达时仍然立刻生效**（发一条 `POST /v1/dsh/push`，桌面上 1 秒内收到）。
+
+#### 不许动
+
+- 不改协议、不改 `dsh_messages` 的任何字段（协议只增不改）。
+- 不碰 MQTT 收消息与 `wake()` 唤醒路径——那是实时性的唯一保证。
+- 不加定时器/心跳类的新机制；这次只是把「兜底间隔」换成自适应的。
+- 本机没有 Rust 工具链（`cargo`/`rustc` 都不存在），**改完必须在一台有 Rust 的机器上
+  `cargo test` + `cargo build`**，不要提交未经编译的 Rust 代码。
+
+#### 设计依据
+
+`docs/dsh-push-reliability-design.md` §6.4（App 侧节奏表）、§7.2（插件侧同参数）、
+§10（资源预算：空闲 24h 请求数上限）。App 与插件的实现可以当作参考实现直接阅读。
 
 ### 其他已知遗留（不计入待办，需要环境配合）
 
