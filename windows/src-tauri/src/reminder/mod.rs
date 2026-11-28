@@ -1,5 +1,6 @@
 //! 提醒子系统：本地调度逻辑 + 桌面计时循环 + 系统通知。
 
+pub mod activation;
 pub mod scheduler;
 
 #[cfg(feature = "desktop")]

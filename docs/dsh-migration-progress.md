@@ -403,6 +403,34 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
 
 验证：`cargo test --lib --no-default-features` → **43 passed, 0 failed**（原 39 + 4 条向量用例）。
 
+### Windows 端通知点击的协议激活（2026-11-28）
+
+原生 Toast 的 `on_activated` 回调只在发送通知的那个进程内有效：应用退出后点击通知，Windows 找不到
+回调对象就把点击丢掉。要让「进程不在也能点通知跳任务」，必须让通知自己声明激活方式。
+
+- 方案：通知改用自建 Toast XML，`activationType="protocol"` + `launch="todo-ieew://open?taskId=…&workspaceId=…"`；
+  启动时把 `todo-ieew` 协议写到 `HKCU\Software\Classes\todo-ieew`（`URL Protocol=""`，
+  `shell\open\command = "<exe>" "%1"`）。点击时 Windows 启动第二个进程并带上 URL，
+  已注册的 `tauri-plugin-single-instance` 把 argv 转发给主进程，再发 `open-task` 事件定位任务。
+- 实测踩坑：Windows 经 ShellExecute 启动协议时会把 `todo-ieew://open?...` 规范成
+  `todo-ieew://open/?...`（多一个斜杠），解析器必须容忍末尾斜杠，否则新进程能起来但定位信息被丢弃。
+- 文件改动：
+  | 文件 | 改动 |
+  | --- | --- |
+  | `windows/src-tauri/src/reminder/activation.rs`（新增） | `todo-ieew://open` 解析/构造、percent 编解码、注册 HKCU 协议；6 条单测 |
+  | `windows/src-tauri/src/reminder/notifier.rs` | 优先 `show_windows_protocol`（windows crate 直接建 XML + Show），失败回落原 `on_activated` 版，再回落 PowerShell AUMID |
+  | `windows/src-tauri/src/lib.rs` | 单实例 callback 解析 argv → 聚焦主窗口 + `open-task`；首次启动解析 `std::env::args()`（等主窗口可见，最多 10 秒）；`--test-toast` 诊断钩子 |
+  | `windows/src-tauri/Cargo.toml` | 新增 `windows = 0.62`（features `Data_Xml_Dom`、`UI_Notifications`、`Win32_System_Com`） |
+- 诊断：`TodoWindows.exe --test-toast` 启动 3 秒后弹一条带 `demo-task` 定位的测试通知；
+  点它应唤起主窗口并提示定位到不存在的任务（demo 数据），用于确认「存活时点击」与
+  「退出后点击」两条路径都通。
+- 验证：`cargo test --lib --no-default-features` → **50 passed**（43 + 6 条激活单测 + 1 条
+  `todo-ieew://open/?…` 规范化用例）；`cargo check --lib --features desktop` → 通过。
+- 真机实测（2026-11-28，release 构建，`TodoWindows.exe --test-toast` 弹带定位的测试通知）：
+  - 应用运行中点击通知：主窗口被拉到前台，右侧详情抽屉自动打开（单实例 callback 解析 argv → 转发主进程 → `open-task`）。
+  - 应用退出后从通知中心点击：应用自动启动，右侧详情抽屉自动打开（`todo-ieew://` 协议 → 新进程 argv →
+    首启解析 → 等主窗口可见 → 派发 `open-task`）。
+
 ### 其他已知遗留（不计入待办，需要环境配合）
 
 - 服务端每次改代码都要 `systemctl --user restart todo-server`；沙箱连不上 dbus，只能由用户执行。
