@@ -335,3 +335,34 @@ val state by viewModel.state.collectAsStateWithLifecycle()   // TasksScreen.kt:8
 - `:app:assembleDebug` 通过，已装机。
 - 待真机验收：后台 → 插件添加若干任务 → 切回不下拉，应全部出现；
   并且 `logcat -s ui-consistency` **不应有输出**（有输出说明常驻收集没生效）。
+
+### 补充：插件写操作后主动通知 UI（2026-11-28）
+
+上面那套「常驻收集 + resume 对账」是消除脱钩，属于结构性保证。但用户实测后提出的需求
+更直接：**插件在别的进程里改完数据，App 的界面应当立刻跟上，而不是等 Room 回调或下拉刷新。**
+
+于是在写入点补一次主动信号：
+
+```kotlin
+// ImeTaskProvider.writeTask 里，op 落库之后
+runCatching { entryPoint().repository().signalDataChanged() }
+```
+
+`signalDataChanged()` 就是往 `dataChanges` 里再 emit 一次（`TasksViewModel` 收到后 `uiTick++`，
+`state` 随之重算）。写 op 本身已经发过信号，这里多喊一嗓子的价值在于**不依赖时序**：
+Room 事务回调在哪个线程、什么时候到，UI 不必关心。
+
+链路：
+
+```
+插件 → provider 调用（跨进程）→ App 内 TaskCommands 写 op → Room 落库
+                                    ↓
+                        signalDataChanged()
+                                    ↓
+                    TasksViewModel.uiTick++ → state 重算
+                                    ↓
+                    Compose collectAsState 重组 → 界面更新
+```
+
+注意这里的写入**本来就发生在 App 进程内**（插件通过 provider 调用，不是直接改库），
+所以没有「双写」问题，也不需要额外的跨进程广播。

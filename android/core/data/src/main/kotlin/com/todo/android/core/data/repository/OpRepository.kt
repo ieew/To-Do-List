@@ -75,6 +75,15 @@ interface OpRepository {
      */
     val dataChanges: kotlinx.coroutines.flow.SharedFlow<Long>
 
+    /**
+     * 主动广播一次「数据变了」。
+     *
+     * 给「外部进程写完数据后需要界面立刻跟上」的场景用（插件的 provider 调用）。
+     * 写 op 本身也会发信号，但那条路径依赖 Room 事务提交的时序；这里多喊一嗓子，
+     * 让 UI 的重读不依赖任何时序假设。
+     */
+    fun signalDataChanged()
+
     suspend fun appendOp(workspaceId: String, build: (HlcClock) -> Op): Op
 
     suspend fun appendOps(workspaceId: String, build: (HlcClock) -> List<Op>): List<Op>
