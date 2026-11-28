@@ -8,6 +8,7 @@
 use super::client::DshApi;
 use super::clipboard;
 use super::mqtt::{self, MqttEvent};
+use super::poll::poll_delay_ms;
 use super::protocol::{self, DshMessage};
 use crate::core_domain::Settings;
 use crate::logging;
@@ -23,8 +24,6 @@ use tokio::sync::mpsc;
 use tauri::async_runtime::JoinHandle;
 
 const TICK: Duration = Duration::from_millis(1000);
-const PULL_INTERVAL_CONNECTED_SECS: i64 = 120;
-const PULL_INTERVAL_DEGRADED_SECS: i64 = 30;
 const TICKET_REFRESH_MS: i64 = 8 * 60 * 1000;
 const PULL_LIMIT: usize = 100;
 const PULL_MAX_PAGES: usize = 20;
@@ -60,6 +59,12 @@ pub fn request_reconnect(state: &AppState) {
 }
 
 async fn run(app: AppHandle) {
+    // 冷启动窗口从进程启动算起，与 Android DshPollPolicy 的 startedAt 同义（§6.4）。
+    if let Ok(mut runtime) = app.state::<AppState>().dsh.runtime.lock() {
+        if runtime.started_at == 0 {
+            runtime.started_at = storage::now_ms();
+        }
+    }
     let mut clipboard_last: Option<String> = None;
     let mut clip_initialized = false;
     let mut mqtt_handle: Option<JoinHandle<()>> = None;
@@ -221,7 +226,13 @@ async fn run(app: AppHandle) {
                         state.dsh.emit(&app);
                     }
                     Some(MqttEvent::Nudge) => {
+                        // nudge 是事件驱动的立即 pull，不受 §6.4 静默期约束；
+                        // 拉完后 poll_delay_ms 会把下次轮询推到 5 分钟后。
                         next_pull = 0;
+                        if let Ok(mut runtime) = state.dsh.runtime.lock() {
+                            runtime.last_nudge_at = storage::now_ms();
+                            runtime.force_pull = true;
+                        }
                     }
                     Some(MqttEvent::Sync { seq, workspaces }) => {
                         // 其它设备写了 op：立刻唤醒同步 worker，不等到下个轮询周期。
@@ -263,30 +274,35 @@ async fn run(app: AppHandle) {
             next_refresh = storage::now_ms() + TICKET_REFRESH_MS;
         }
 
-        if now >= next_pull
-            || state
+        let force_pull = state
+            .dsh
+            .runtime
+            .lock()
+            .map(|runtime| runtime.force_pull)
+            .unwrap_or(false);
+        if force_pull || now >= next_pull {
+            // §6.4：在线且有新鲜 nudge 时只把计时器往后推，不重复 pull。
+            let (started_at, last_nudge_at, connected) = state
                 .dsh
                 .runtime
                 .lock()
-                .map(|runtime| runtime.force_pull)
-                .unwrap_or(false)
-        {
-            if let Err(error) = pull_round(&app, &state).await {
-                logging::warn("dsh", format!("pull 失败: {error}"));
-                set_error(&state, error);
+                .map(|runtime| {
+                    (
+                        runtime.started_at,
+                        runtime.last_nudge_at,
+                        runtime.status.mqtt_connected,
+                    )
+                })
+                .unwrap_or((now, 0, false));
+            let (interval_ms, should_pull) =
+                poll_delay_ms(now, started_at, connected, last_nudge_at);
+            if force_pull || should_pull {
+                if let Err(error) = pull_round(&app, &state).await {
+                    logging::warn("dsh", format!("pull 失败: {error}"));
+                    set_error(&state, error);
+                }
             }
-            let connected = state
-                .dsh
-                .runtime
-                .lock()
-                .map(|runtime| runtime.status.mqtt_connected)
-                .unwrap_or(false);
-            let interval = if connected {
-                PULL_INTERVAL_CONNECTED_SECS
-            } else {
-                PULL_INTERVAL_DEGRADED_SECS
-            };
-            next_pull = storage::now_ms() + interval * 1000;
+            next_pull = storage::now_ms() + interval_ms;
             if let Ok(mut runtime) = state.dsh.runtime.lock() {
                 runtime.force_pull = false;
             }
