@@ -198,7 +198,13 @@ class TaskDetailViewModel @Inject constructor(
     }
 
     fun setStart(iso: String?) {
-        local.value = local.value.copy(startAt = iso)
+        val current = local.value
+        // 提醒仍等于旧开始时间，说明用户没单独改过提醒：跟着平移，保持「提醒默认 = 开始时间」。
+        val followRemind = current.remindAt != null && current.remindAt == current.startAt
+        local.value = current.copy(
+            startAt = iso,
+            remindAt = if (followRemind) iso else current.remindAt,
+        )
     }
 
     fun setDue(iso: String?) {
@@ -207,6 +213,17 @@ class TaskDetailViewModel @Inject constructor(
 
     fun setRemind(iso: String?) {
         local.value = local.value.copy(remindAt = iso)
+    }
+
+    /**
+     * 提醒是可选字段：勾选后默认取开始时间（没有开始时间取当前时刻），取消勾选清空。
+     * 未勾选时任务不写 remind_at，也就不会触发提醒。
+     */
+    fun toggleRemind(enabled: Boolean) {
+        val state = local.value
+        local.value = state.copy(
+            remindAt = if (enabled) state.remindAt ?: state.startAt ?: TimeText.isoNow() else null,
+        )
     }
 
     fun setList(listId: String) {
@@ -289,6 +306,7 @@ class TaskDetailViewModel @Inject constructor(
                     startAtIso = state.startAt ?: TimeText.isoNow(),
                     dueAtIso = state.dueAt ?: TimeText.isoAfterDays(7),
                     priority = state.priority,
+                    remindAtIso = state.remindAt,
                 )
                 close()
             } else {

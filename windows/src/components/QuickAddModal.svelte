@@ -18,6 +18,9 @@
   let priority = $state<Priority>('mid');
   let start = $state('');
   let due = $state('');
+  let remind = $state('');
+  let remindEnabled = $state(false);
+  let remindTouched = $state(false);
   let titleInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
 
@@ -34,6 +37,9 @@
       priority = store.settings.defaultPriority;
       start = toLocalInput(defaultStartAt());
       due = toLocalInput(defaultDueAt());
+      remind = '';
+      remindEnabled = false;
+      remindTouched = false;
       setTimeout(() => titleInput?.focus(), 30);
     }
   });
@@ -51,6 +57,23 @@
     });
   }
 
+  /** 勾选后默认用开始时间做提醒；用户手动改过提醒就不再跟随开始时间。 */
+  function toggleRemind(event: Event): void {
+    const enabled = (event.currentTarget as HTMLInputElement).checked;
+    remindEnabled = enabled;
+    remindTouched = false;
+    remind = enabled ? start || toLocalInput(defaultStartAt()) : '';
+  }
+
+  function setRemind(event: Event): void {
+    remind = (event.currentTarget as HTMLInputElement).value;
+    remindTouched = true;
+  }
+
+  function syncRemindWithStart(): void {
+    if (remindEnabled && !remindTouched) remind = start;
+  }
+
   async function submit(): Promise<void> {
     if (!title.trim()) {
       store.showToast('先写一个任务标题', 'error');
@@ -63,6 +86,7 @@
       tagIds,
       startAt: fromLocalInput(start),
       dueAt: fromLocalInput(due),
+      remindAt: remindEnabled ? fromLocalInput(remind) : null,
       source: 'human'
     });
     if (!task) return;
@@ -140,13 +164,34 @@
 
           <label class="form-row">
             <span class="form-label">开始</span>
-            <input class="field-input" type="datetime-local" bind:value={start} />
+            <input
+              class="field-input"
+              type="datetime-local"
+              value={start}
+              oninput={(event) => {
+                start = (event.currentTarget as HTMLInputElement).value;
+                syncRemindWithStart();
+              }}
+            />
           </label>
 
           <label class="form-row">
             <span class="form-label">截止</span>
             <input class="field-input" type="datetime-local" bind:value={due} />
           </label>
+
+          <div class="form-row remind-row">
+            <span class="form-label">提醒</span>
+            <div class="remind-control">
+              <label class="remind-toggle">
+                <input type="checkbox" checked={remindEnabled} onchange={toggleRemind} />
+                <span>{remindEnabled ? '已开启' : '不提醒'}</span>
+              </label>
+              {#if remindEnabled}
+                <input class="field-input" type="datetime-local" value={remind} oninput={setRemind} />
+              {/if}
+            </div>
+          </div>
         </div>
 
         <div class="form-grid preference-grid">
@@ -320,6 +365,40 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--space-3);
+  }
+
+  .remind-row {
+    grid-column: 1 / -1;
+  }
+
+  .remind-control {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .remind-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-card);
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .remind-toggle input {
+    accent-color: var(--color-primary);
+  }
+
+  .remind-control .field-input {
+    flex: 1;
+    min-width: 0;
   }
 
   .preference-grid {

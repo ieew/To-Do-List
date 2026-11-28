@@ -431,6 +431,22 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
   - 应用退出后从通知中心点击：应用自动启动，右侧详情抽屉自动打开（`todo-ieew://` 协议 → 新进程 argv →
     首启解析 → 等主窗口可见 → 派发 `open-task`）。
 
+### 提醒时间改为可选（2026-11-28）
+
+提醒不再由每个任务默认携带：新建任务时提醒默认关闭，用户在面板里勾选后才写入 `remind_at`，
+勾选时默认取任务开始时间；未勾选的任务不写 `remind_at`，也就不会触发提醒。
+
+- Windows `QuickAddModal`：新增「提醒」复选框（默认不勾选）与时间输入；勾选时提醒默认 = 开始时间，
+  改开始时间会带着提醒一起平移（用户手动改过提醒后不再跟随），取消勾选清空；提交时按勾选状态传
+  `remindAt`（`null` 表示不提醒）。详情抽屉原有的提醒行不变（清空即不提醒）。
+- Android：`TaskCommands.createTask/createTaskWithOps` 新增 `remindAtIso`（只有非空才写 `remind_at`）；
+  `TaskDetailViewModel` 新增 `toggleRemind`（勾选取开始时间，没有开始时间取当前时刻，取消清空），
+  `setStart` 在提醒仍等于旧开始时间时跟随平移；`TaskDetailScreen` 字段卡「提醒」行改为复选框，
+  未勾选显示「不提醒」，勾选后可点行改时间。快速创建（列表底部输入框）保持不设提醒。
+- 验证：`npm run check`（Windows）→ 0 errors 0 warnings；`.\gradlew.bat :feature:detail:compileDebugKotlin`
+  → BUILD SUCCESSFUL；`.\gradlew.bat :core:data:testDebugUnitTest` → BUILD SUCCESSFUL。
+- 未覆盖：真机上「勾选后默认开始时间」与「改开始时间提醒跟随」的交互验证需要用户装机确认。
+
 ### 其他已知遗留（不计入待办，需要环境配合）
 
 - 服务端每次改代码都要 `systemctl --user restart todo-server`；沙箱连不上 dbus，只能由用户执行。
