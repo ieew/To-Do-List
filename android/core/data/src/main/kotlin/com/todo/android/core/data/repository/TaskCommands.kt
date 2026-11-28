@@ -31,6 +31,7 @@ class TaskCommands @Inject constructor(
         priority: String = "mid",
         source: OpSource = OpSource.HUMAN,
         model: String? = null,
+        remindAtIso: String? = null,
     ): String = createTaskWithOps(
         workspaceId = workspaceId,
         listId = listId,
@@ -40,6 +41,7 @@ class TaskCommands @Inject constructor(
         priority = priority,
         source = source,
         model = model,
+        remindAtIso = remindAtIso,
     ).first
 
     /**
@@ -55,6 +57,7 @@ class TaskCommands @Inject constructor(
         priority: String = "mid",
         source: OpSource = OpSource.HUMAN,
         model: String? = null,
+        remindAtIso: String? = null,
     ): Pair<String, List<String>> {
         val taskId = newId("task")
         val now = wallClock.nowMs()
@@ -62,7 +65,7 @@ class TaskCommands @Inject constructor(
         // 用「当前最大 order + 1」，不能拿 epoch 毫秒当 order。
         val order = nextTaskOrder(workspaceId)
         val ops = append(workspaceId, source, model) { context ->
-            listOf(
+            listOfNotNull(
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.CREATED, JsonPrimitive(IsoTime.nowIso(now))),
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.TITLE, JsonPrimitive(title.trim())),
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.LIST_ID, JsonPrimitive(listId)),
@@ -70,6 +73,10 @@ class TaskCommands @Inject constructor(
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.DUE_AT, JsonPrimitive(dueAtIso)),
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.PRIORITY, JsonPrimitive(priority)),
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.ORDER, JsonPrimitive(order)),
+                // 提醒是可选字段：只有用户勾选提醒时才写入 remind_at，未勾选保持 null。
+                remindAtIso?.let {
+                    context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.REMIND_AT, JsonPrimitive(it))
+                },
             )
         }
         return taskId to ops.map { it.opId }

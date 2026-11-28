@@ -136,6 +136,7 @@ fun TaskDetailScreen(
                         onStart = { dateField = "start_at" },
                         onDue = { dateField = "due_at" },
                         onRemind = { dateField = "remind_at" },
+                        onToggleRemind = viewModel::toggleRemind,
                         onList = { listOpen = true },
                         onTags = { tagsOpen = true },
                     )
@@ -371,6 +372,7 @@ private fun FieldCard(
     onStart: () -> Unit,
     onDue: () -> Unit,
     onRemind: () -> Unit,
+    onToggleRemind: (Boolean) -> Unit,
     onList: () -> Unit,
     onTags: () -> Unit,
 ) {
@@ -379,7 +381,6 @@ private fun FieldCard(
         Triple("优先级", priorityLabel(state.priority), onPriority),
         Triple("开始", TimeText.fullLabel(state.startAt) ?: "未设置", onStart),
         Triple("截止", TimeText.fullLabel(state.dueAt) ?: "未设置", onDue),
-        Triple("提醒", TimeText.fullLabel(state.remindAt) ?: "未设置", onRemind),
         Triple("清单", state.listName ?: "未选择", onList),
         Triple("标签", if (state.selectedTags.isEmpty()) "未添加标签" else state.selectedTags.joinToString("、") { it.name }, onTags),
     )
@@ -392,27 +393,70 @@ private fun FieldCard(
             .border(1.dp, colors.border2, RoundedCornerShape(Tokens.Radius.lg)),
     ) {
         rows.forEachIndexed { index, row ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = row.third)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(row.first, style = Tokens.Type.body, color = colors.text3, modifier = Modifier.width(60.dp))
-                Text(
-                    row.second,
-                    style = Tokens.Type.body.copy(fontWeight = FontWeight.Medium),
-                    color = colors.text,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.text3, modifier = Modifier.size(14.dp))
-            }
-            if (index != rows.lastIndex) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.border2))
-            }
+            FieldRow(row.first, row.second, row.third)
+            // 提醒接在「截止」之后：复选框打勾才设置提醒，默认取开始时间。
+            if (index == 2) RemindRow(state, onRemind, onToggleRemind)
+            if (index != rows.lastIndex) FieldDivider()
         }
     }
+}
+
+@Composable
+private fun FieldRow(label: String, value: String, onClick: () -> Unit) {
+    val colors = TodoTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = Tokens.Type.body, color = colors.text3, modifier = Modifier.width(60.dp))
+        Text(
+            value,
+            style = Tokens.Type.body.copy(fontWeight = FontWeight.Medium),
+            color = colors.text,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.text3, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun RemindRow(
+    state: TaskDetailUiState,
+    onRemind: () -> Unit,
+    onToggleRemind: (Boolean) -> Unit,
+) {
+    val colors = TodoTheme.colors
+    val enabled = state.remindAt != null
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { if (enabled) onRemind() else onToggleRemind(true) }
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("提醒", style = Tokens.Type.body, color = colors.text3, modifier = Modifier.width(60.dp))
+        Text(
+            TimeText.fullLabel(state.remindAt) ?: "不提醒",
+            style = Tokens.Type.body.copy(fontWeight = FontWeight.Medium),
+            color = if (enabled) colors.text else colors.text3,
+            modifier = Modifier.weight(1f),
+        )
+        TodoCheckbox(
+            checked = enabled,
+            onCheckedChange = onToggleRemind,
+            size = Tokens.Size.miniCheckbox,
+            contentDescription = "设置提醒",
+        )
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.text3, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+private fun FieldDivider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(TodoTheme.colors.border2))
 }
 
 @Composable
