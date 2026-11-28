@@ -2,7 +2,8 @@
   import { CheckSquare, Sparkles, X } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
   import type { Priority, Task } from '../lib/types';
-  import { cloneTask, fromLocalInput, toLocalInput } from '../lib/utils';
+  import { cloneTask } from '../lib/utils';
+  import DateTimePicker from './DateTimePicker.svelte';
   import HistoryTimeline from './HistoryTimeline.svelte';
 
   let draft = $state<Task | null>(null);
@@ -80,19 +81,19 @@
     draft.subtasks = draft.subtasks.filter((s) => s.id !== subtaskId);
   }
 
-  function setStart(event: Event): void {
+  function setStart(iso: string | null): void {
     if (!draft) return;
-    draft.startAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
+    draft.startAt = iso;
   }
 
-  function setDue(event: Event): void {
+  function setDue(iso: string | null): void {
     if (!draft) return;
-    draft.dueAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
+    draft.dueAt = iso;
   }
 
-  function setRemind(event: Event): void {
+  function setRemind(iso: string | null): void {
     if (!draft) return;
-    draft.remindAt = fromLocalInput((event.currentTarget as HTMLInputElement).value);
+    draft.remindAt = iso;
   }
 
   function addTag(event: Event): void {
@@ -225,20 +226,26 @@
             </div>
           </div>
 
-          <label class="field-row">
+          <div class="field-row">
             <span class="field-label">开始</span>
-            <input class="field-input field-input-sm" type="datetime-local" value={toLocalInput(draft.startAt)} oninput={setStart} />
-          </label>
+            <div class="field-picker">
+              <DateTimePicker value={draft.startAt} onchange={setStart} small />
+            </div>
+          </div>
 
-          <label class="field-row">
+          <div class="field-row">
             <span class="field-label">截止</span>
-            <input class="field-input field-input-sm" type="datetime-local" value={toLocalInput(draft.dueAt)} oninput={setDue} />
-          </label>
+            <div class="field-picker">
+              <DateTimePicker value={draft.dueAt} onchange={setDue} small />
+            </div>
+          </div>
 
-          <label class="field-row">
+          <div class="field-row">
             <span class="field-label">提醒</span>
-            <input class="field-input field-input-sm" type="datetime-local" value={toLocalInput(draft.remindAt)} oninput={setRemind} />
-          </label>
+            <div class="field-picker">
+              <DateTimePicker value={draft.remindAt} onchange={setRemind} small />
+            </div>
+          </div>
 
           {#if store.lists.some((list) => !list.smart)}
             <label class="field-row">
@@ -521,6 +528,11 @@
     min-width: 0;
     padding: 4px 8px;
     font-size: 11.5px;
+  }
+
+  .field-picker {
+    flex: 1;
+    min-width: 0;
   }
 
   .priority-options {

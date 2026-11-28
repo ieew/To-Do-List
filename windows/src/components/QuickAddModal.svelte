@@ -4,7 +4,8 @@
   import { stickyWindowDrag } from '../lib/sticky-drag';
   import { store } from '../lib/store.svelte';
   import type { Priority } from '../lib/types';
-  import { defaultDueAt, defaultStartAt, fromLocalInput, toLocalInput } from '../lib/utils';
+  import { defaultDueAt, defaultStartAt } from '../lib/utils';
+  import DateTimePicker from './DateTimePicker.svelte';
 
   interface Props {
     onClose?: () => void | Promise<void>;
@@ -16,8 +17,8 @@
   let listId = $state('');
   let tagIds = $state<string[]>([]);
   let priority = $state<Priority>('mid');
-  let start = $state('');
-  let due = $state('');
+  let start = $state<string | null>(null);
+  let due = $state<string | null>(null);
   let titleInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
 
@@ -32,8 +33,8 @@
           : store.activeListId;
       tagIds = [];
       priority = store.settings.defaultPriority;
-      start = toLocalInput(defaultStartAt());
-      due = toLocalInput(defaultDueAt());
+      start = defaultStartAt();
+      due = defaultDueAt();
       setTimeout(() => titleInput?.focus(), 30);
     }
   });
@@ -61,8 +62,8 @@
       priority,
       listId,
       tagIds,
-      startAt: fromLocalInput(start),
-      dueAt: fromLocalInput(due),
+      startAt: start,
+      dueAt: due,
       source: 'human'
     });
     if (!task) return;
@@ -138,15 +139,15 @@
             </label>
           {/if}
 
-          <label class="form-row">
+          <div class="form-row">
             <span class="form-label">开始</span>
-            <input class="field-input" type="datetime-local" bind:value={start} />
-          </label>
+            <DateTimePicker value={start} onchange={(iso) => (start = iso)} />
+          </div>
 
-          <label class="form-row">
+          <div class="form-row">
             <span class="form-label">截止</span>
-            <input class="field-input" type="datetime-local" bind:value={due} />
-          </label>
+            <DateTimePicker value={due} onchange={(iso) => (due = iso)} />
+          </div>
         </div>
 
         <div class="form-grid preference-grid">
