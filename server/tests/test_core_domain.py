@@ -37,7 +37,9 @@ def assert_expectations(state: State, vector: dict) -> None:
         assert state.elements(entity_type, entity_id, field_name) == expected, key
 
 
-@pytest.mark.parametrize("name", ["lww", "orset_add_wins", "subtask_fields", "tag_association"])
+@pytest.mark.parametrize(
+    "name", ["lww", "orset_add_wins", "subtask_fields", "tag_association", "labels"]
+)
 def test_shared_vectors(name: str) -> None:
     vector = load_vector(name)
     assert_expectations(build_state(vector), vector)
@@ -46,10 +48,23 @@ def test_shared_vectors(name: str) -> None:
     if projection_expect:
         projection = build_projection([Op.from_wire(item) for item in vector["ops"]], "ws-t", "u-1")
         if projection_expect.get("tags_empty"):
-            assert projection["tags"] == []
+            # 分类由清单派生、也出现在 tags 里；「标签为空」只针对附加标签。
+            assert [tag for tag in projection["tags"] if tag["kind"] == "tag"] == []
         if "task_tag_ids" in projection_expect:
             tasks = {task["id"]: task for task in projection["tasks"]}
             assert tasks["task-1"]["tag_ids"] == projection_expect["task_tag_ids"]
+        if "kinds" in projection_expect:
+            kinds = {tag["id"]: tag["kind"] for tag in projection["tags"]}
+            for tag_id, kind in projection_expect["kinds"].items():
+                assert kinds.get(tag_id) == kind, tag_id
+        if "category_ids" in projection_expect:
+            tasks = {task["id"]: task for task in projection["tasks"]}
+            for task_id, expected in projection_expect["category_ids"].items():
+                assert tasks[task_id]["category_ids"] == expected, task_id
+        if "tag_ids" in projection_expect:
+            tasks = {task["id"]: task for task in projection["tasks"]}
+            for task_id, expected in projection_expect["tag_ids"].items():
+                assert tasks[task_id]["tag_ids"] == expected, task_id
 
 
 def test_projection_shape() -> None:
