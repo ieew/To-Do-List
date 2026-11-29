@@ -82,14 +82,14 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 | POST/DELETE | `/v1/admin/invites` | 生成（long/short 6h）与撤销一次性邀请码 |
 | GET | `/v1/projections/{workspace_id}` | 服务端现算投影；`completed_limit` 默认 5，已完成任务分页 |
 | POST | `/v1/dsh/devices/register` | 注册/复用推送设备，返回 `device_id` + 短期 MQTT 票据 |
-| GET | `/v1/dsh/devices` | 设备列表（含 `online`、`revoked`、`last_seen_at`） |
+| GET | `/v1/dsh/devices` | 未吊销设备列表（含 `online`、`last_seen_at`）；吊销记录保留在库中用于拒绝重连，但不再返回 |
 | POST | `/v1/dsh/devices/{id}/revoke` | 吊销设备并踢掉在线连接 |
 | POST | `/v1/dsh/push` | 投递一条消息，写库并发 nudge；`level` 0–7 只决定客户端提醒方式 |
 | POST | `/v1/dsh/clip` | 剪贴板上行：默认不落库，只实时转发给同用户其他设备 |
 | GET | `/v1/dsh/pull` | 该设备未确认的消息（`since` + `limit` 分页） |
 | POST | `/v1/dsh/ack` | 逐设备确认，幂等 |
 | GET | `/v1/dsh/state` | broker 连接数、待投条数、发布队列深度 |
-| GET | `/panel/` | **Web 面板**：待办、通知、剪贴板、收件箱、设备、令牌、会话、管理 |
+| GET | `/panel/` | **Web 面板**：待办、通知、剪贴板、收件箱、设备列表、令牌、管理 |
 | GET | `/panel/mqtt` | 面板用的同源 MQTT over WebSocket（标准 MQTT 3.1.1，子协议 `mqtt`） |
 
 ## 开发与验证
@@ -127,8 +127,8 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
   点「加载更多」每次 +5。变更靠 MQTT 推送（同源 `/panel/mqtt`，不轮询），断线重连/页面重新可见时补拉一次。
 - **通知 / 剪贴板**：标题正文 + 0–7 级滑杆，或直接发剪贴板；目标可选「全部设备」或某台设备。
 - **收件箱**：面板注册一个 `platform=web` 的设备，拉取并自动 `ACK`，MQTT 收到新消息时自动刷新。
-- **设备 / 令牌**：在线状态与吊销；长期令牌可设权限范围（仅通知 / 仅剪贴板 / 两者），明文只在创建时显示一次。
-- **会话**：按设备聚合的登录记录，可单独吊销。
+- **设备列表**：推送设备与登录会话合并成一个列表；只显示未吊销的设备与仍然有效的会话，吊销后立即从列表消失。
+- **长期令牌**：可设权限范围（仅通知 / 仅剪贴板 / 两者），明文只在创建时显示一次。
 - **管理**（仅管理员）：服务器概览、用户禁用/设管理员、邀请码生成与撤销、立即备份。
 
 页面是同源静态文件（`server/app/features/panel/static/`，入口 `/panel/`），不需要额外起服务，也不需要配 CORS。

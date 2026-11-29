@@ -53,80 +53,8 @@ async function renderAccount(container) {
     </div>`;
 }
 
-async function renderSessions(container) {
-  container.innerHTML = `
-    <div class="page-head">
-      <div>
-        <h1 class="page-title">登录会话</h1>
-        <p class="page-sub">按设备聚合，吊销后该设备需要重新登录</p>
-      </div>
-      <button class="btn" id="reload-sessions" type="button">刷新</button>
-    </div>
-    <div class="card" id="sessions-card"><div class="empty">加载中…</div></div>`;
 
-  const card = container.querySelector('#sessions-card');
-  const reload = async () => {
-    card.innerHTML = '<div class="empty">加载中…</div>';
-    try {
-      const data = await api.get('/v1/auth/sessions');
-      const sessions = data.sessions ?? [];
-      if (!sessions.length) {
-        card.innerHTML = '<div class="empty">暂无登录会话</div>';
-        return;
-      }
-      card.innerHTML = `
-        <table class="table">
-          <thead>
-            <tr><th>设备</th><th>创建时间</th><th>最近使用</th><th>过期时间</th><th>状态</th><th></th></tr>
-          </thead>
-          <tbody>
-            ${sessions
-              .map(
-                (s) => `
-              <tr>
-                <td class="mono">${escapeHtml(s.device_id || '未知设备')}</td>
-                <td>${escapeHtml(fmtDateTime(s.created_at))}</td>
-                <td>${escapeHtml(fmtRelative(s.last_used_at))}</td>
-                <td>${escapeHtml(fmtDateTime(s.expires_at))}</td>
-                <td>${s.active ? '<span class="badge badge-success">有效</span>' : '<span class="badge">已结束</span>'}</td>
-                <td style="text-align:right">${
-                  s.active
-                    ? `<button class="btn btn-sm btn-danger" data-revoke="${escapeHtml(s.family_id)}">吊销</button>`
-                    : ''
-                }</td>
-              </tr>`,
-              )
-              .join('')}
-          </tbody>
-        </table>`;
-      card.querySelectorAll('[data-revoke]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          if (!window.confirm('吊销后该设备需要重新登录，确认继续？')) return;
-          btn.disabled = true;
-          try {
-            await api.del(`/v1/auth/sessions/${encodeURIComponent(btn.dataset.revoke)}`);
-            toast('会话已吊销');
-            await reload();
-          } catch (err) {
-            btn.disabled = false;
-            toast(err?.message || '吊销失败', 'error');
-          }
-        });
-      });
-    } catch (err) {
-      card.innerHTML = `<div class="empty">加载失败：${escapeHtml(err?.message || err)}</div>`;
-    }
-  };
-
-  container.querySelector('#reload-sessions').addEventListener('click', reload);
-  await reload();
-}
-
-export async function mount(container, view) {
-  if (view === 'sessions') {
-    await renderSessions(container);
-  } else {
-    await renderAccount(container);
-  }
+export async function mount(container) {
+  await renderAccount(container);
   return null;
 }
