@@ -275,10 +275,7 @@ export function selectWorkspace(workspaceId) {
 const SETTINGS_GROUPS = [
   {
     title: '账号',
-    items: [
-      { view: 'account', label: '账户信息' },
-      { view: 'sessions', label: '登录会话' },
-    ],
+    items: [{ view: 'account', label: '账户信息' }],
   },
   {
     title: '推送与设备',
@@ -286,7 +283,7 @@ const SETTINGS_GROUPS = [
       { view: 'notify', label: '发送通知' },
       { view: 'clipboard', label: '发送剪贴板' },
       { view: 'inbox', label: '收件箱' },
-      { view: 'devices', label: '设备' },
+      { view: 'devices', label: '设备列表' },
       { view: 'tokens', label: '长期令牌' },
     ],
   },
@@ -306,7 +303,8 @@ const VIEWS = {
   devices: 'notify',
   tokens: 'notify',
   account: 'account',
-  sessions: 'account',
+  // 旧链接兼容：登录会话已并入「设备列表」
+  sessions: 'notify',
   admin: 'admin',
 };
 

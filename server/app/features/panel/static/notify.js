@@ -288,65 +288,64 @@ async function mountDevices(container) {
   container.innerHTML = `
     <div class="page-head">
       <div>
-        <h1 class="page-title">设备</h1>
-        <p class="page-sub">推送通道上的设备；吊销后需要重新注册</p>
+        <h1 class="page-title">设备列表</h1>
+        <p class="page-sub">推送设备与登录会话；已吊销的设备不再显示</p>
       </div>
       <button class="btn" id="devices-refresh" type="button">刷新</button>
     </div>
-    <div class="card" id="devices-card"><div class="empty">加载中…</div></div>`;
+    <div class="card">
+      <div class="card-title">推送设备</div>
+      <div id="devices-card"><div class="empty">加载中…</div></div>
+    </div>
+    <div class="card">
+      <div class="card-title">登录会话</div>
+      <div id="sessions-card"><div class="empty">加载中…</div></div>
+    </div>`;
 
-  const card = container.querySelector('#devices-card');
-  const reload = async () => {
-    try {
-      await loadDevices();
-    } catch (err) {
-      card.innerHTML = `<div class="empty">加载失败：${escapeHtml(err?.message || err)}</div>`;
+  const devicesCard = container.querySelector('#devices-card');
+  const sessionsCard = container.querySelector('#sessions-card');
+
+  const renderSessions = (allSessions) => {
+    // 只列仍然有效的登录会话；已结束/已吊销的会话与已吊销设备一样不再展示。
+    const sessions = allSessions.filter((s) => s.active);
+    if (!sessions.length) {
+      sessionsCard.innerHTML = '<div class="empty">暂无有效登录会话</div>';
       return;
     }
-    if (!ui.devices.length) {
-      card.innerHTML = '<div class="empty">还没有设备</div>';
-      return;
-    }
-    card.innerHTML = `
+    sessionsCard.innerHTML = `
       <table class="table">
-        <thead><tr><th>名称</th><th>平台</th><th>状态</th><th>最近活跃</th><th></th></tr></thead>
+        <thead><tr><th>设备</th><th>创建时间</th><th>最近使用</th><th>过期时间</th><th></th></tr></thead>
         <tbody>
-          ${ui.devices
+          ${sessions
+            .slice(0, 20)
             .map(
-              (d) => `
+              (s) => `
             <tr>
-              <td>
-                ${escapeHtml(d.name || d.device_id)}
-                ${d.device_id === deviceId() ? '<span class="badge">本机</span>' : ''}
-                <div class="row-sub mono">${escapeHtml(d.device_id)}</div>
-              </td>
-              <td>${escapeHtml(d.platform || '—')}</td>
-              <td>${
-                d.revoked
-                  ? '<span class="badge badge-danger">已吊销</span>'
-                  : d.online
-                    ? '<span class="badge badge-success">在线</span>'
-                    : '<span class="badge">离线</span>'
-              }</td>
-              <td>${escapeHtml(d.last_seen_at ? fmtRelative(new Date(d.last_seen_at).toISOString()) : '从未')}</td>
+              <td class="mono">${escapeHtml(s.device_id || '未知设备')}</td>
+              <td>${escapeHtml(fmtDateTime(s.created_at))}</td>
+              <td>${escapeHtml(fmtRelative(s.last_used_at))}</td>
+              <td>${escapeHtml(fmtDateTime(s.expires_at))}</td>
               <td style="text-align:right">${
-                d.revoked
-                  ? ''
-                  : `<button class="btn btn-sm btn-danger" data-revoke="${escapeHtml(d.device_id)}" type="button">吊销</button>`
+                s.active
+                  ? `<button class="btn btn-sm btn-danger" data-revoke-session="${escapeHtml(s.family_id)}" type="button">吊销</button>`
+                  : ''
               }</td>
             </tr>`,
             )
             .join('')}
         </tbody>
-      </table>`;
-    card.querySelectorAll('[data-revoke]').forEach((btn) => {
+      </table>${
+        sessions.length > 20
+          ? `<p class="row-sub" style="margin:8px 0 0">仅显示最近 20 条，共 ${sessions.length} 条有效会话</p>`
+          : ''
+      }`;
+    sessionsCard.querySelectorAll('[data-revoke-session]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const target = btn.dataset.revoke;
-        if (!window.confirm(`吊销设备 ${target}？该设备需要重新注册后才会继续收到推送。`)) return;
+        if (!window.confirm('吊销后该设备需要重新登录，确认继续？')) return;
         btn.disabled = true;
         try {
-          await api.post(`/v1/dsh/devices/${encodeURIComponent(target)}/revoke`);
-          toast('设备已吊销');
+          await api.del(`/v1/auth/sessions/${encodeURIComponent(btn.dataset.revokeSession)}`);
+          toast('会话已吊销');
           await reload();
         } catch (err) {
           btn.disabled = false;
@@ -354,6 +353,66 @@ async function mountDevices(container) {
         }
       });
     });
+  };
+
+  const reload = async () => {
+    try {
+      await loadDevices();
+    } catch (err) {
+      devicesCard.innerHTML = `<div class="empty">加载失败：${escapeHtml(err?.message || err)}</div>`;
+    }
+    if (!ui.devices.length) {
+      devicesCard.innerHTML = '<div class="empty">还没有推送设备</div>';
+    } else {
+      devicesCard.innerHTML = `
+        <table class="table">
+          <thead><tr><th>名称</th><th>平台</th><th>状态</th><th>最近活跃</th><th></th></tr></thead>
+          <tbody>
+            ${ui.devices
+              .map(
+                (d) => `
+              <tr>
+                <td>
+                  ${escapeHtml(d.name || d.device_id)}
+                  ${d.device_id === deviceId() ? '<span class="badge">本机</span>' : ''}
+                  <div class="row-sub mono">${escapeHtml(d.device_id)}</div>
+                </td>
+                <td>${escapeHtml(d.platform || '—')}</td>
+                <td>${
+                  d.online
+                    ? '<span class="badge badge-success">在线</span>'
+                    : '<span class="badge">离线</span>'
+                }</td>
+                <td>${escapeHtml(d.last_seen_at ? fmtRelative(new Date(d.last_seen_at).toISOString()) : '从未')}</td>
+                <td style="text-align:right"><button class="btn btn-sm btn-danger" data-revoke="${escapeHtml(d.device_id)}" type="button">吊销</button></td>
+              </tr>`,
+              )
+              .join('')}
+          </tbody>
+        </table>`;
+      devicesCard.querySelectorAll('[data-revoke]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const target = btn.dataset.revoke;
+          if (!window.confirm(`吊销设备 ${target}？该设备需要重新注册后才会继续收到推送。`)) return;
+          btn.disabled = true;
+          try {
+            await api.post(`/v1/dsh/devices/${encodeURIComponent(target)}/revoke`);
+            toast('设备已吊销');
+            await reload();
+          } catch (err) {
+            btn.disabled = false;
+            toast(err?.message || '吊销失败', 'error');
+          }
+        });
+      });
+    }
+
+    try {
+      const data = await api.get('/v1/auth/sessions');
+      renderSessions(data.sessions ?? []);
+    } catch (err) {
+      sessionsCard.innerHTML = `<div class="empty">加载失败：${escapeHtml(err?.message || err)}</div>`;
+    }
   };
   container.querySelector('#devices-refresh').addEventListener('click', reload);
   await reload();
@@ -515,6 +574,8 @@ async function mountTokens(container) {
 
 export async function mount(container, view) {
   ui.messages = [];
+  // 旧链接兼容：登录会话已并入「设备列表」
+  if (view === 'sessions') view = 'devices';
   if (view === 'notify') {
     await mountNotify(container);
     return null;
