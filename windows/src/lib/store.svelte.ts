@@ -1,5 +1,6 @@
 import {
   defaultSettings,
+  presetCategoryTags,
   presetLists,
   presetTags,
   seedHistory,
@@ -76,6 +77,7 @@ export interface NewTaskInput {
   remindAt?: string | null;
   priority?: Priority;
   listId?: string;
+  categoryIds?: string[];
   tagIds?: string[];
   source?: Source;
   subtasks?: string[];
@@ -100,6 +102,8 @@ function fieldValue(task: Task, field: TaskField): unknown {
       return task.status;
     case 'listId':
       return task.listId;
+    case 'categoryIds':
+      return [...task.categoryIds];
     case 'tagIds':
       return [...task.tagIds];
   }
@@ -132,6 +136,9 @@ function assignField(task: Task, field: TaskField, value: unknown): void {
     }
     case 'listId':
       task.listId = String(value);
+      break;
+    case 'categoryIds':
+      task.categoryIds = [...((value as string[]) ?? [])];
       break;
     case 'tagIds':
       task.tagIds = [...((value as string[]) ?? [])];
@@ -487,20 +494,38 @@ class TodoStore {
   }
 
   countForTag(id: string): number {
-    return this.tasks.filter((task) => task.tagIds.includes(id)).length;
+    return this.tasks.filter(
+      (task) => task.tagIds.includes(id) || task.categoryIds.includes(id)
+    ).length;
+  }
+
+  /** 系统级分类（由清单派生），用于任务详情与快速新建的分类多选。 */
+  get categoryTags(): Tag[] {
+    return this.tags.filter((tag) => tag.kind === 'category');
+  }
+
+  /** 用户附加标签，标签管理界面只允许操作这一组。 */
+  get userTags(): Tag[] {
+    return this.tags.filter((tag) => tag.kind === 'tag');
   }
 
   get sidebarTags(): Tag[] {
-    return this.tags.filter((tag) => tag.showInSidebar);
+    return this.userTags.filter((tag) => tag.showInSidebar);
   }
 
   get scopedTasks(): Task[] {
     let base = this.tasks;
     if (this.activeListId !== this.todayListId && this.activeListId !== this.allListId) {
-      base = base.filter((task) => task.listId === this.activeListId);
+      base = base.filter(
+        (task) => task.listId === this.activeListId || task.categoryIds.includes(this.activeListId)
+      );
     }
     if (this.activeTagId) {
-      base = base.filter((task) => task.tagIds.includes(this.activeTagId as string));
+      base = base.filter(
+        (task) =>
+          task.tagIds.includes(this.activeTagId as string) ||
+          task.categoryIds.includes(this.activeTagId as string)
+      );
     }
     return [...base].sort((a, b) => a.order - b.order);
   }
@@ -737,7 +762,7 @@ class TodoStore {
     this.history = [];
     const prefix = id === 'ws-me' ? 'me' : id;
     this.lists = presetLists(prefix);
-    this.tags = presetTags(prefix);
+    this.tags = [...presetCategoryTags(prefix), ...presetTags(prefix)];
     this.activeListId = this.todayListId;
   }
 
@@ -922,6 +947,7 @@ class TodoStore {
           remindAt: input.remindAt ?? null,
           priority: input.priority ?? this.settings.defaultPriority,
           listId: input.listId,
+          categoryIds: input.categoryIds ?? (input.listId ? [input.listId] : []),
           tagIds: input.tagIds ?? [],
           source,
           subtasks: input.subtasks ?? [],
@@ -949,6 +975,9 @@ class TodoStore {
         (this.activeListId === this.todayListId
           ? this.lists.find((list) => !list.smart)?.id ?? this.todayListId
           : this.activeListId),
+      categoryIds:
+        input.categoryIds ??
+        (input.listId ? [input.listId] : [this.todayListId]),
       tagIds: input.tagIds ?? [],
       subtasks: (input.subtasks ?? []).map((text) => ({ id: uid('sub'), text, done: false })),
       source,
@@ -985,7 +1014,8 @@ class TodoStore {
       { field: 'remindAt', action: '修改了提醒时间', label: 'remind_at' },
       { field: 'priority', action: '修改了优先级', label: 'priority' },
       { field: 'status', action: '更新了完成状态', label: 'status' },
-      { field: 'listId', action: '移动了清单', label: 'list_id' }
+      { field: 'listId', action: '移动了清单', label: 'list_id' },
+      { field: 'categoryIds', action: '修改了分类', label: 'category_ids' }
     ];
 
     const changes: {
@@ -1086,6 +1116,7 @@ class TodoStore {
       priority: 'priority',
       status: 'status',
       listId: 'list_id',
+      categoryIds: 'category_ids',
       tagIds: '__tag'
     };
     return map[field];
@@ -1746,7 +1777,16 @@ class TodoStore {
     }
     this.tags = [
       ...this.tags,
-      { id: uid('tag'), name: clean, bg, fg, showInSidebar: true }
+      {
+        id: uid('tag'),
+        name: clean,
+        kind: 'tag',
+        color: fg,
+        bg,
+        fg,
+        order: 1000,
+        showInSidebar: true
+      }
     ];
     this.showToast(`已创建标签「${clean}」（预览内存）`, 'info');
     return true;

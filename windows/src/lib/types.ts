@@ -24,6 +24,7 @@ export type TaskField =
   | 'priority'
   | 'status'
   | 'listId'
+  | 'categoryIds'
   | 'tagIds';
 
 export interface Subtask {
@@ -43,6 +44,8 @@ export interface Task {
   priority: Priority;
   status: TaskStatus;
   listId: string;
+  /** 系统级分类（标签体系里的 kind=category 项）；至少一个。 */
+  categoryIds: string[];
   tagIds: string[];
   subtasks: Subtask[];
   source: Source;
@@ -67,8 +70,12 @@ export interface TodoList {
 export interface Tag {
   id: string;
   name: string;
+  /** `category` = 由清单派生的系统级分类；`tag` = 用户附加标签。 */
+  kind: 'category' | 'tag';
+  color?: string | null;
   bg: string;
   fg: string;
+  order: number;
   showInSidebar?: boolean;
 }
 

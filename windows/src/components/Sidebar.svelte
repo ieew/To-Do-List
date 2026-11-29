@@ -24,7 +24,9 @@
   const otherMembers = $derived(
     store.members.filter((member) => member.id !== store.currentUserId)
   );
-  const hiddenTags = $derived(store.tags.filter((tag) => tag.showInSidebar !== true));
+  const hiddenTags = $derived(
+    store.userTags.filter((tag) => tag.showInSidebar !== true)
+  );
 
   const menuTarget = $derived.by(() => {
     if (!menu) return null;
