@@ -7,18 +7,23 @@
 token 只在创建时返回一次，库里只留 sha256：
 - 每次请求都要校验，用 argon2 会显著拖慢推送路径；
 - sha256 足够，因为 token 本身是 32 字节随机数，没有离线爆破空间。
+
+scope 限制 token 能做什么：`notify`（只能发通知）、`clipboard`（只能发剪贴板）、
+`both`（默认）。校验放在 `push` 的入口，不在存储层。
 """
 
 from __future__ import annotations
 
 import secrets
 import time
-from typing import Any
+from typing import Any, Literal
 
 from app.core_domain.errors import AppError
 from app.infra.security import new_id, sha256_hex
 
 APP_PREFIX = "dshapp_"
+SCOPES = frozenset({"notify", "clipboard", "both"})
+Scope = Literal["notify", "clipboard", "both"]
 
 
 def hash_token(token: str) -> str:
@@ -36,9 +41,19 @@ def _check_name(name: str) -> str:
     return name
 
 
-async def create(services: Any, *, user_id: str, name: str) -> dict[str, Any]:
+def _check_scope(scope: str | None) -> str:
+    value = (scope or "both").strip()
+    if value not in SCOPES:
+        raise AppError("invalid_request", message="scope 只能是 notify / clipboard / both")
+    return value
+
+
+async def create(
+    services: Any, *, user_id: str, name: str, scope: str = "both"
+) -> dict[str, Any]:
     """创建应用凭证，返回一次性的明文 token。"""
     name = _check_name(name)
+    scope = _check_scope(scope)
     token = APP_PREFIX + secrets.token_hex(16)
     app_id = new_id("app")
     at = int(time.time() * 1000)
@@ -46,31 +61,44 @@ async def create(services: Any, *, user_id: str, name: str) -> dict[str, Any]:
     async def txn(conn) -> int:
         await conn.execute(
             """
-            INSERT INTO dsh_apps (app_id, user_id, name, token_hash, created_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO dsh_apps (app_id, user_id, name, token_hash, scope, token_prefix, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (app_id, user_id, name, hash_token(token), at),
+            (app_id, user_id, name, hash_token(token), scope, token[:12], at),
         )
         return 1
 
     await services.writer.submit(txn)
-    return {"app_id": app_id, "name": name, "created_at": at, "token": token}
+    return {
+        "app_id": app_id,
+        "name": name,
+        "scope": scope,
+        "token_prefix": token[:12],
+        "created_at": at,
+        "token": token,
+    }
 
 
 async def resolve(services: Any, token: str) -> str | None:
     """token → user_id；无效或已撤销返回 None。"""
+    found = await resolve_scoped(services, token)
+    return found[0] if found else None
+
+
+async def resolve_scoped(services: Any, token: str) -> tuple[str, str] | None:
+    """token → (user_id, scope)；无效或已撤销返回 None。"""
     if not looks_like_app_token(token):
         return None
     async with services.read.acquire() as conn:
         cursor = await conn.execute(
-            "SELECT app_id, user_id, revoked_at FROM dsh_apps WHERE token_hash = ?",
+            "SELECT app_id, user_id, scope, revoked_at FROM dsh_apps WHERE token_hash = ?",
             (hash_token(token),),
         )
         row = await cursor.fetchone()
         await cursor.close()
     if row is None or row["revoked_at"] is not None:
         return None
-    return str(row["user_id"])
+    return str(row["user_id"]), str(row["scope"] or "both")
 
 
 async def touch(services: Any, token: str) -> None:
@@ -94,7 +122,7 @@ async def list_for_user(services: Any, user_id: str) -> list[dict[str, Any]]:
     async with services.read.acquire() as conn:
         cursor = await conn.execute(
             """
-            SELECT app_id, name, created_at, last_used_at, revoked_at
+            SELECT app_id, name, scope, token_prefix, created_at, last_used_at, revoked_at
             FROM dsh_apps WHERE user_id = ? ORDER BY created_at DESC
             """,
             (user_id,),
@@ -105,12 +133,31 @@ async def list_for_user(services: Any, user_id: str) -> list[dict[str, Any]]:
         {
             "app_id": row["app_id"],
             "name": row["name"],
+            "scope": row["scope"] or "both",
+            "token_prefix": row["token_prefix"],
             "created_at": row["created_at"],
             "last_used_at": row["last_used_at"],
             "revoked": row["revoked_at"] is not None,
         }
         for row in rows
     ]
+
+
+async def rename(services: Any, *, user_id: str, app_id: str, name: str) -> dict[str, Any] | None:
+    name = _check_name(name)
+
+    async def txn(conn) -> int:
+        cursor = await conn.execute(
+            "UPDATE dsh_apps SET name = ? WHERE app_id = ? AND user_id = ? AND revoked_at IS NULL",
+            (name, app_id, user_id),
+        )
+        changed = cursor.rowcount
+        await cursor.close()
+        return changed
+
+    if not await services.writer.submit(txn):
+        return None
+    return {"app_id": app_id, "name": name}
 
 
 async def revoke(services: Any, *, user_id: str, app_id: str) -> bool:
@@ -131,8 +178,8 @@ async def revoke(services: Any, *, user_id: str, app_id: str) -> bool:
     return bool(await services.writer.submit(txn))
 
 
-async def create_app(services: Any, *, user_id: str, name: str) -> dict[str, Any]:
-    return await create(services, user_id=user_id, name=name)
+async def create_app(services: Any, *, user_id: str, name: str, scope: str = "both") -> dict[str, Any]:
+    return await create(services, user_id=user_id, name=name, scope=scope)
 
 
 async def resolve_token(services: Any, token: str) -> str | None:

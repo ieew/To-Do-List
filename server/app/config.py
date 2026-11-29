@@ -20,6 +20,10 @@ class ServerSettings(BaseSettings):
     jwt_secret: str = ""
     admin_token: str = ""
 
+    # 管理员引导：指定用户名提升为管理员；留空则提升最早注册的用户。
+    # 空库时首个注册者自动成为管理员（免邀请码）。
+    bootstrap_admin: str = ""
+
     access_ttl_minutes: int = 30
     refresh_ttl_days: int = 30
 

@@ -31,6 +31,23 @@ def new_opaque_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+_INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 去掉易混的 I O 0 1
+
+
+def new_invite_code() -> str:
+    """邀请码明文：`INV-XXXX-XXXX-XXXX-XXXX`（16 位 32 进制 ≈ 80 bit）。
+
+    明文存库是刻意的：管理员需要在面板里再次查看、口头转达。
+    """
+    raw = "".join(secrets.choice(_INVITE_ALPHABET) for _ in range(16))
+    return "INV-" + "-".join(raw[i : i + 4] for i in range(0, 16, 4))
+
+
+def normalize_invite_code(raw: str) -> str:
+    """用户输入的容错：去空白、统一大写。"""
+    return (raw or "").strip().upper()
+
+
 def new_id(prefix: str, size: int = 8) -> str:
     """生成 `<prefix>-<hex>` 形式的短 id，与客户端 id 风格一致。"""
     return f"{prefix}-{secrets.token_hex(max(1, size // 2))}"

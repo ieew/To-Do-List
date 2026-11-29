@@ -197,6 +197,12 @@ JSON 键名从 `camelCase` 改为 `snake_case`；值不做任何改写。
 | `display_name` | 可选，1–24 字符，缺省取 `username` |
 | `device_id` | 可选，1–64 字符；用于绑定刷新令牌 |
 | `workspace_name` | 可选，`trim` 后 1–24 字符，缺省「我的空间」 |
+| `invite_code` | 可选；服务端已有用户时必须填写有效邀请码；空库首个注册者免码并成为管理员 |
+
+**邀请制**：`users` 非空后，注册必须在同一事务内消费一个一次性邀请码（长期码无过期，短期码 6 小时）。
+码按 `strip().upper()` 归一后匹配，明文存库（管理员需要能再次查看）。空库首个注册者免码、
+直接成为管理员；启动时若无任何管理员，按 `TODO_SERVER_BOOTSTRAP_ADMIN` 指定用户名提升，
+未配置则提升最早注册的用户。
 
 响应 `201`：
 
@@ -220,7 +226,9 @@ JSON 键名从 `camelCase` 改为 `snake_case`；值不做任何改写。
 }
 ```
 
-错误：`409 username_taken` / `409 email_taken` / `400 invalid_username` / `400 weak_password` / `400 invalid_email`。
+错误：`409 username_taken` / `409 email_taken` / `400 invalid_username` / `400 weak_password` /
+`400 invalid_email` / `400 invite_required` / `403 invalid_invite_code` / `403 invite_expired` /
+`409 invite_already_used`。
 
 ### 4.2 `POST /v1/auth/login`
 
@@ -275,6 +283,23 @@ JSON 键名从 `camelCase` 改为 `snake_case`；值不做任何改写。
 ```
 
 排序：按 `name` 升序。`role` 为调用者在该工作区的当前角色（不返回已移除的成员关系）。
+
+### 4.7 `GET /v1/auth/capabilities`
+
+返回调用者自身的能力标记：`{"user_id","username","is_admin","disabled"}`。
+管理员身份**不放进 JWT**：每次请求都查 `users`，降权/禁用即时生效，不需要等 access token 过期。
+`disabled=true` 的账号登录与携带旧 token 的请求都会得到 `403 account_disabled`。
+
+### 4.8 `GET /v1/auth/sessions` / `DELETE /v1/auth/sessions/{family_id}`
+
+按刷新令牌家族（= 一次登录/一台设备）聚合的会话列表：
+
+```json
+{"sessions":[{"family_id":"rt-…","device_id":"web-…","created_at":"…","last_used_at":"…","expires_at":"…","active":true}]}
+```
+
+`DELETE` 撤销整个家族（该设备的所有刷新令牌立即失效，已签发的 access token 最长 30 分钟后过期）。
+未知家族返回 `404 session_not_found`。
 
 ## 五、同步接口
 
@@ -706,6 +731,15 @@ sequenceDiagram
 | `payload_too_large` | 413 | false | 同步数据过大，请分批提交 |
 | `rate_limited` | 429 | true | 操作过于频繁，请稍后重试 |
 | `internal_error` | 500 | true | 服务端内部错误，请重试 |
+| `invite_required` | 400 | false | 该服务器已启用邀请制，请填写邀请码 |
+| `invalid_invite_code` | 403 | false | 邀请码无效 |
+| `invite_expired` | 403 | false | 邀请码已过期 |
+| `invite_already_used` | 409 | false | 邀请码已被使用 |
+| `invite_not_found` | 404 | false | 邀请码不存在 |
+| `account_disabled` | 403 | false | 账号已被禁用 |
+| `last_admin` | 409 | false | 至少需要保留一个管理员 |
+| `cannot_disable_self` | 409 | false | 不能禁用自己 |
+| `session_not_found` | 404 | false | 登录会话不存在 |
 | `not_implemented` | 501 | false | 该功能尚未实现 |
 
 ## 十三、兼容与演进
@@ -896,9 +930,14 @@ HTTP pull，所以 N 条通知 = N 次往返——这是整条链路里最大的
 
 | 方法 | 说明 |
 | --- | --- |
-| `POST /v1/dsh/apps` | 创建，body `{"name":"nas-脚本"}`；**响应里的 `token` 只出现这一次** |
-| `GET /v1/dsh/apps` | 列表（`app_id`/`name`/`created_at`/`last_used_at`/`revoked`），永远不含明文 token |
+| `POST /v1/dsh/apps` | 创建，body `{"name":"nas-脚本","scope":"notify"｜"clipboard"｜"both"}`；**响应里的 `token` 只出现这一次** |
+| `GET /v1/dsh/apps` | 列表（`app_id`/`name`/`scope`/`token_prefix`/`created_at`/`last_used_at`/`revoked`），永远不含明文 token |
+| `PATCH /v1/dsh/apps/{app_id}` | 改名，body `{"name":"新别名"}` |
 | `DELETE /v1/dsh/apps/{app_id}` | 撤销；已撤销的应用推送返回 `401` |
+
+`scope` 决定令牌能做什么：`notify` 只能发通知（`kind != clip`），`clipboard` 只能发剪贴板
+（`kind=clip` 或 `/v1/dsh/clip`），`both` 两者都行；越权返回 `403 forbidden`。
+列表里的 `token_prefix` 是明文前 12 位，用于辨认——库里仍然只存 `sha256(token)`。
 
 推送时把它当 Bearer 用：
 
@@ -934,7 +973,8 @@ curl -X POST https://todo.ieew.cc:8001/v1/dsh/push \
 {"text": "复制的文字", "fp": "可选指纹", "device_id": "dsh-…", "msg_id": "可选幂等键"}
 ```
 
-- 鉴权同 pull：登录用户（`device_id` 可选）或设备票据（用票据里的设备，不能冒充别的设备）。
+- 鉴权同 pull：登录用户（`device_id` 可选）、设备票据（用票据里的设备，不能冒充别的设备），
+  或应用长期令牌（`dshapp_*`，需 `scope` 含 `clipboard`；没有来源设备）。
 - 长度限制 32 KiB（`text` 必填非空）。
 - `dsh_clip_persist=false`（默认）：只直传，设备离线就丢；返回
   `{"msg_id":…,"stored":false,"delivered":<送达台数>,"seq":0}`，**来源设备不会收到自己的内容**。
@@ -1167,3 +1207,70 @@ Content-Type: application/json
 > 设计取舍：设备凭证仍是 bearer 语义，泄露后可读取该设备的 pull 结果（广播通知/提醒、剪贴板），
 > 但**不能**修改账号、不能代表用户调用业务接口，且可随时吊销、每次续期轮换。
 > 不要把它与账号 refresh token 混用。
+
+## 十六、管理员接口（`/v1/admin/*`）
+
+鉴权：`Authorization: Bearer <access_token>`，且 `users.is_admin=1`、`disabled=0`；
+否则 `403 forbidden`（非管理员）或 `403 account_disabled`。管理员身份不写进 JWT，
+每次请求查库，降权/禁用即时生效。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/v1/admin/overview` | `{users{total,active,disabled,admins},workspaces{total},ops{total},invites{long_active,short_active,used,total},server{protocol_version,uptime_seconds}}` |
+| `GET` | `/v1/admin/users?q=&limit=50&offset=0` | `{users:[{user_id,username,display_name,email,is_admin,disabled,created_at,workspace_count}],total}`；`q` 匹配用户名/显示名/邮箱 |
+| `PATCH` | `/v1/admin/users/{user_id}` | body `{is_admin?,disabled?}`，返回更新后的用户；`cannot_disable_self` / `last_admin` / `account_not_found` |
+| `GET` | `/v1/admin/invites` | `{invites:[{code_id,code,kind,created_at,expires_at,used_by,used_by_name,used_at,revoked_at,active}]}`，明文码可再次查看 |
+| `POST` | `/v1/admin/invites` | body `{"kind":"long"｜"short"}`，返回新码（`short` 有效 6 小时） |
+| `DELETE` | `/v1/admin/invites/{code_id}` | `204`；已使用的码返回 `409 invite_already_used` |
+| `POST` | `/v1/admin/backup` | 同 §10.2，额外接受管理员 JWT（不必再配 `X-Admin-Token`） |
+
+## 十七、投影读接口
+
+`GET /v1/projections/{workspace_id}?completed_limit=5&completed_offset=0`
+
+给 Web 面板（以及其他「不想自己投影」的客户端）在线读取当前工作区状态。
+服务端从 `op_log` 现算投影，不落缓存。
+
+- 鉴权：Bearer access token，必须是该工作区成员；非成员与不存在都返回 `404 workspace_not_found`（避免泄漏）。
+- `completed_limit` 1–200（默认 5），`completed_offset` ≥ 0；非法参数返回 `400 invalid_request`。
+- 响应：`{workspace_id,name,role,lists,tags,members,tasks,completed_total,completed_limit,completed_offset,server_seq}`；
+  `lists/tags/members/tasks` 的结构与 §6 一致。**未完成任务全部返回**；已完成任务按 `completed_at` 倒序分页，
+  `completed_total` 是总数——面板默认只展示最近 5 个已完成，用户点「加载更多」时增大 `completed_limit` 重新拉取。
+- `server_seq` 是读取时的最新 op seq；配合 MQTT 的 `sync` 信号使用，客户端据此判断是否需要重新拉取。
+
+## 十八、Web 面板与 MQTT over WebSocket
+
+面板是服务端托管的静态 SPA：
+
+- `GET /panel/`、`/panel/index.html` 返回面板入口；`/panel/static/*` 是 JS/CSS；
+- 旧入口 `GET /dsh`、`/dsh/`、`/dsh/index.html` 一律 `302` 到 `/panel/`；
+- 登录沿用 §4（含邀请码）；登录后在浏览器 `localStorage` 保存 `panel.refresh`、`panel.device`、`panel.workspace`。
+
+### 18.1 同源 MQTT over WebSocket：`GET /panel/mqtt`
+
+不新开端口：面板用 `wss://<同源主机>/panel/mqtt` 连同一个 FastAPI 进程，服务端把 WebSocket
+桥接给内嵌 MQTT broker 的 `external` listener（amqtt `Broker.external_connected`）。
+
+- 子协议：`mqtt`（浏览器 `new WebSocket(url, 'mqtt')`）。
+- 同源校验：有 `Origin` 头时必须与请求 `Host` 完全一致，否则 `403`；无 `Origin`（非浏览器脚本）放行。
+- 每进程最多 4 条并发桥接连接（面板通常是 1–2 个标签页），超限 `503`，避免占满 broker。
+- 之后的鉴权完全交给 MQTT：`CONNECT` 的 `username=device_id`、`password=设备票据`（§15.3），
+  ACL 只允许订阅自己的 `topic_in`、发布自己的 `topic_out`。票据 60 分钟，面板在到期前重新注册设备换票再重连。
+- 推送内容与 §15 相同：`{"t":"sync","seq":42,"ws":["ws-…"]}` 表示该用户的数据有变更（面板据此重拉投影）；
+  `clip` / `nudge` 等消息按原样投递。
+
+### 18.2 面板设备
+
+面板首次登录后调用 `POST /v1/dsh/devices/register`
+（`{"name":"Web 面板","platform":"web","device_id":"web-<uuid>"}`）注册自己，
+拿到票据与 `topic_in`；它与手机/桌面设备同一套设备表，可在「设备」页吊销，吊销后 WS 重连会被拒。
+
+### 18.3 Web 待办的读写方式
+
+- 读：`GET /v1/projections/{workspace_id}`（§17），默认 `completed_limit=5`；
+- 写：直接用 `POST /v1/sync/push`（§5.1）提交 op，与桌面端同一套裁决；
+- 实时性：MQTT `sync` 信号触发重拉（400ms 防抖）；断线重连、页面重新可见时各补拉一次；
+  不使用轮询。
+
+设计取舍：Web 端只做在线读写，不做本地投影缓存——浏览器里没有第二份合并真相，
+离线时只读最后一次拿到的数据。

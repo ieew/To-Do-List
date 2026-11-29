@@ -33,7 +33,8 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 | --- | --- | --- |
 | `TODO_SERVER_DB_PATH` | `./data/server.sqlite3` | SQLite 文件，目录自动创建 |
 | `TODO_SERVER_JWT_SECRET` | 无 | HS256 密钥，启动时校验长度 |
-| `TODO_SERVER_ADMIN_TOKEN` | 空 | `/v1/admin/backup` 令牌；空 = 关闭接口 |
+| `TODO_SERVER_ADMIN_TOKEN` | 空 | `/v1/admin/backup` 的运维令牌；空 = 关闭该入口（面板管理员 JWT 不受影响） |
+| `TODO_SERVER_BOOTSTRAP_ADMIN` | 空 | 启动时若无管理员，把该用户名提升为管理员；留空则提升最早注册的用户 |
 | `TODO_SERVER_ACCESS_TTL_MINUTES` | 30 | 访问令牌有效期 |
 | `TODO_SERVER_REFRESH_TTL_DAYS` | 30 | 刷新令牌有效期（每次刷新轮换） |
 | `TODO_SERVER_MAX_OPS_PER_PUSH` | 500 | 单次 push 上限 |
@@ -62,9 +63,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/v1/health` | 健康检查（含 `db_seq`、`server_hlc`） |
-| POST | `/v1/auth/register` | 注册；同事务写入默认工作区 + 4 清单 + 5 标签 |
+| POST | `/v1/auth/register` | 注册（需邀请码，空库首注册者免码并成管理员）；同事务写入默认工作区 + 4 清单 + 5 标签 |
 | POST | `/v1/auth/login` / `refresh` / `logout` | 令牌签发、轮换、吊销 |
 | GET | `/v1/auth/me`、`/v1/workspaces` | 当前用户与工作区列表 |
+| GET | `/v1/auth/capabilities` | 自身能力标记（是否管理员、是否禁用） |
+| GET/DELETE | `/v1/auth/sessions[/{family_id}]` | 按设备聚合的登录会话；删除即吊销整个刷新令牌家族 |
 | POST | `/v1/sync/push` | 批量推送；逐 op 返回 `accepted`/`duplicate`/`rejected` |
 | GET | `/v1/sync/pull` | 按 `workspace_id` + `since_seq` 增量拉取 |
 | GET | `/v1/workspace/members` | 成员列表（任意成员可读） |
@@ -73,7 +76,11 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 | POST/GET | `/v1/history/snapshot` | 生成 / 读取快照 |
 | POST | `/v1/history/restore` | 恢复到快照（只追加反向 op） |
 | GET | `/v1/backup/export` | 工作区 zip 导出（排除密钥） |
-| POST | `/v1/admin/backup` | 全库快照（`X-Admin-Token`） |
+| POST | `/v1/admin/backup` | 全库快照（管理员 JWT 或 `X-Admin-Token`） |
+| GET | `/v1/admin/overview`、`/users`、`/invites` | 管理员总览、用户列表、邀请码列表 |
+| PATCH | `/v1/admin/users/{id}` | 设/撤管理员、禁用/启用（`last_admin`/`cannot_disable_self` 保护） |
+| POST/DELETE | `/v1/admin/invites` | 生成（long/short 6h）与撤销一次性邀请码 |
+| GET | `/v1/projections/{workspace_id}` | 服务端现算投影；`completed_limit` 默认 5，已完成任务分页 |
 | POST | `/v1/dsh/devices/register` | 注册/复用推送设备，返回 `device_id` + 短期 MQTT 票据 |
 | GET | `/v1/dsh/devices` | 设备列表（含 `online`、`revoked`、`last_seen_at`） |
 | POST | `/v1/dsh/devices/{id}/revoke` | 吊销设备并踢掉在线连接 |
@@ -82,7 +89,8 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 | GET | `/v1/dsh/pull` | 该设备未确认的消息（`since` + `limit` 分页） |
 | POST | `/v1/dsh/ack` | 逐设备确认，幂等 |
 | GET | `/v1/dsh/state` | broker 连接数、待投条数、发布队列深度 |
-| GET | `/dsh/` | **网页对端**：发通知（0–7 级）/发剪贴板/收消息/看设备状态 |
+| GET | `/panel/` | **Web 面板**：待办、通知、剪贴板、收件箱、设备、令牌、会话、管理 |
+| GET | `/panel/mqtt` | 面板用的同源 MQTT over WebSocket（标准 MQTT 3.1.1，子协议 `mqtt`） |
 
 ## 开发与验证
 
@@ -111,16 +119,20 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 - `(workspace_id, task_id, remind_at, user_id)` 只推一次；改了 `remind_at` 会再提醒
 - 默认 30 秒扫一次；错过超过 1 小时不补发，避免开机轰炸
 
-### 网页对端
+### Web 面板
 
-服务端自带一个单页对端：`http://<host>:8000/dsh/`（登录用待办账号）。
+服务端自带的多页面板：`http://<host>:8000/panel/`（登录用待办账号，注册需邀请码）。
 
-- 「发送」：通知标题/正文 + 0–7 级滑杆，或直接发一段剪贴板；目标可选「全部设备」或某台设备
-- 「收件箱」：页面会注册一个 `platform=web` 的「网页」设备，每 5 秒 `pull` 一次并 `ack`，
-  于是它自己也能收到推给它的通知/剪贴板（调试时很方便）
-- 「设备」：在线/吊销/最近活跃；「状态」：broker 指标与待投条数
+- **待办**：在线读投影（`GET /v1/projections/{ws}`）、写 `POST /v1/sync/push`；默认只展示最近 5 个已完成任务，
+  点「加载更多」每次 +5。变更靠 MQTT 推送（同源 `/panel/mqtt`，不轮询），断线重连/页面重新可见时补拉一次。
+- **通知 / 剪贴板**：标题正文 + 0–7 级滑杆，或直接发剪贴板；目标可选「全部设备」或某台设备。
+- **收件箱**：面板注册一个 `platform=web` 的设备，拉取并自动 `ACK`，MQTT 收到新消息时自动刷新。
+- **设备 / 令牌**：在线状态与吊销；长期令牌可设权限范围（仅通知 / 仅剪贴板 / 两者），明文只在创建时显示一次。
+- **会话**：按设备聚合的登录记录，可单独吊销。
+- **管理**（仅管理员）：服务器概览、用户禁用/设管理员、邀请码生成与撤销、立即备份。
 
-页面是同源静态文件（`server/app/features/dsh/web/dsh.html`），不需要额外起服务，也不需要配 CORS。
+页面是同源静态文件（`server/app/features/panel/static/`，入口 `/panel/`），不需要额外起服务，也不需要配 CORS。
+旧 `/dsh/` 地址会 302 到 `/panel/`。
 
 ## dsh 推送通道
 
