@@ -65,6 +65,7 @@
   let authEmail = $state('');
   let authDisplayName = $state('');
   let authWorkspaceName = $state('');
+  let authInviteCode = $state('');
   let authBusy = $state(false);
   let authPreflight = $state<SyncPreflight | null>(null);
 
@@ -130,6 +131,7 @@
       authEmail = '';
       authDisplayName = '';
       authWorkspaceName = '';
+      authInviteCode = '';
       authPreflight = null;
     } else {
       store.previewTheme(null);
@@ -176,7 +178,8 @@
             password: authPassword,
             email: authEmail,
             displayName: authDisplayName,
-            workspaceName: authWorkspaceName
+            workspaceName: authWorkspaceName,
+            inviteCode: authInviteCode
           });
     authBusy = false;
     if (ok) {
@@ -876,6 +879,7 @@
                   <input class="field-input" placeholder="显示名称（可选）" bind:value={authDisplayName} />
                   <input class="field-input" placeholder="邮箱（可选）" bind:value={authEmail} />
                   <input class="field-input" placeholder="默认工作区名称（可选）" bind:value={authWorkspaceName} />
+                  <input class="field-input" placeholder="邀请码（服务器首次初始化可留空）" bind:value={authInviteCode} spellcheck="false" />
                 {/if}
               </div>
 

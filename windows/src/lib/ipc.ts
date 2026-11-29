@@ -151,7 +151,8 @@ export const ipc = {
         input.password,
         input.email ?? null,
         input.displayName ?? null,
-        input.workspaceName ?? null
+        input.workspaceName ?? null,
+        input.inviteCode ?? null
       )
     ),
 

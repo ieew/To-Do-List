@@ -1464,6 +1464,7 @@ pub async fn auth_register(
     email: Option<String>,
     display_name: Option<String>,
     workspace_name: Option<String>,
+    invite_code: Option<String>,
 ) -> Result<AuthResult, String> {
     let username = username.trim().to_string();
     if username.is_empty() || password.is_empty() {
@@ -1478,6 +1479,7 @@ pub async fn auth_register(
         display_name: normalize_optional(display_name),
         device_id: Some(device),
         workspace_name: normalize_optional(workspace_name),
+        invite_code: normalize_optional(invite_code),
     };
     let response = api.register(&body).await.map_err(|error| error.message)?;
     let account = AccountRecord {

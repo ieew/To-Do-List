@@ -273,11 +273,17 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun login(serverUrl: String, username: String, password: String, register: Boolean) {
+    fun login(
+        serverUrl: String,
+        username: String,
+        password: String,
+        inviteCode: String?,
+        register: Boolean,
+    ) {
         viewModelScope.launch {
             local.value = local.value.copy(busy = true)
             val outcome = if (register) {
-                accountManager.register(username, password, null, serverUrl)
+                accountManager.register(username, password, null, serverUrl, inviteCode)
             } else {
                 accountManager.login(username, password, serverUrl)
             }
