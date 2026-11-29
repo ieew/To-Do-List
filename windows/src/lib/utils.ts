@@ -112,6 +112,18 @@ export function fromLocalInput(value: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
+/** 时间戳是否落在本地时区的今天（已完成分组只收今天完成的任务）。 */
+export function isTodayIso(iso: string | null, base = new Date()): boolean {
+  if (!iso) return false;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  return (
+    d.getFullYear() === base.getFullYear() &&
+    d.getMonth() === base.getMonth() &&
+    d.getDate() === base.getDate()
+  );
+}
+
 export function todayAt(hour: number, minute = 0, base = new Date()): string {
   const d = new Date(base);
   d.setHours(hour, minute, 0, 0);

@@ -3,7 +3,8 @@ import { state, api, escapeHtml, fmtDate, toast, setSyncState, randomId } from '
 import { createChannel } from './mqtt.js';
 
 const ALL = 'all';
-const COMPLETED_PAGE = 5;
+// 已完成只展示今天完成的，因此一次取回足够多的历史完成任务（服务端仍按上限截断）。
+const COMPLETED_FETCH_LIMIT = 200;
 const PRIORITY_LABEL = { high: '高', mid: '中', low: '低' };
 
 const ui = {
@@ -13,8 +14,6 @@ const ui = {
   tags: [],
   tasks: [],
   role: '',
-  completedTotal: 0,
-  completedShown: COMPLETED_PAGE,
   loading: false,
   channel: null,
   syncTimer: null,
@@ -163,7 +162,7 @@ async function load({ silent = false } = {}) {
   if (!silent) ui.refs.main.innerHTML = '<div class="empty">加载中…</div>';
   try {
     const query = {
-      completed_limit: Math.min(ui.completedShown, 200),
+      completed_limit: COMPLETED_FETCH_LIMIT,
       completed_offset: 0,
     };
     const data = await api.get(`/v1/projections/${encodeURIComponent(state.workspaceId)}`, query);
@@ -171,7 +170,6 @@ async function load({ silent = false } = {}) {
     ui.tags = data.tags ?? [];
     ui.tasks = data.tasks ?? [];
     ui.role = data.role ?? '';
-    ui.completedTotal = data.completed_total ?? 0;
     if (!ui.lists.some((l) => l.id === ui.filter) && !ui.filter.startsWith('tag:')) {
       ui.filter = ALL;
     }
@@ -259,6 +257,19 @@ function hasStarted(task) {
   return Number.isNaN(ms) ? true : ms <= Date.now();
 }
 
+/** 时间戳是否落在本地时区的今天（已完成分组只收今天的任务）。 */
+function isToday(iso) {
+  if (!iso) return false;
+  const value = new Date(iso);
+  if (Number.isNaN(value.getTime())) return false;
+  const now = new Date();
+  return (
+    value.getFullYear() === now.getFullYear() &&
+    value.getMonth() === now.getMonth() &&
+    value.getDate() === now.getDate()
+  );
+}
+
 function visibleTasks() {
   let tasks = ui.tasks;
   const keyword = (ui.search || '').trim().toLowerCase();
@@ -334,28 +345,17 @@ function renderList() {
   const open = tasks.filter((t) => t.status !== 'done');
   const today = open.filter((t) => hasStarted(t));
   const later = open.filter((t) => !hasStarted(t));
-  const done = tasks.filter((t) => t.status === 'done');
-  renderProgress(open.length, done.length);
+  // 已完成只属于「今天」：昨天及更早完成的任务不再出现在今天的清单里。
+  const done = tasks.filter((t) => t.status === 'done' && isToday(t.completed_at));
+  renderProgress(today.length, done.length);
   const parts = [
     groupHtml('今天', today),
     groupHtml('即将到来', later),
     groupHtml('已完成', done),
   ].filter(Boolean);
-  const remaining = Math.max(0, ui.completedTotal - Math.min(done.length, ui.completedTotal));
-  const more =
-    ui.completedTotal > done.length
-      ? `<button class="btn btn-ghost btn-sm" id="todo-more" type="button">加载更多已完成（还有 ${remaining} 个）</button>`
-      : '';
   ui.refs.main.innerHTML = parts.length
-    ? parts.join('') + more
+    ? parts.join('')
     : '<div class="empty">还没有任务。点击右上角「新建任务」开始。</div>';
-  const moreBtn = ui.refs.main.querySelector('#todo-more');
-  if (moreBtn) {
-    moreBtn.addEventListener('click', async () => {
-      ui.completedShown += COMPLETED_PAGE;
-      await load();
-    });
-  }
 }
 
 /* ------------------------------------------------------------ 交互 */

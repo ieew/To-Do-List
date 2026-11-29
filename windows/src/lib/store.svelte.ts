@@ -47,6 +47,7 @@ import {
   cloneTask,
   formatDueLong,
   hasStarted,
+  isTodayIso,
   priorityLabel,
   statusLabel,
   timeLabelNow,
@@ -610,7 +611,10 @@ class TodoStore {
     const upcoming = base.filter(
       (task) => task.status === 'todo' && !hasStarted(task, baseTime)
     );
-    const done = base.filter((task) => task.status === 'done');
+    // 已完成只属于「今天」：昨天及更早完成的任务不再出现在今天的清单里。
+    const done = base.filter(
+      (task) => task.status === 'done' && isTodayIso(task.completedAt, baseTime)
+    );
 
     const groups: TaskGroup[] = [];
     if (today.length) groups.push({ key: 'today', title: '今天', tasks: today });
@@ -624,17 +628,28 @@ class TodoStore {
   }
 
   get progress(): { done: number; total: number; pct: number } {
+    const baseTime = this.currentTime;
     const scope = this.viewTasks;
-    const total = scope.length;
-    const done = scope.filter((task) => task.status === 'done').length;
-    const pct = total === 0 ? 0 : Math.round((done / total) * 100);
-    return { done, total, pct };
+    // 「今日进度」只统计今天：今天未完成 + 今天完成。
+    const open = scope.filter((task) => task.status === 'todo' && hasStarted(task, baseTime));
+    const done = scope.filter(
+      (task) => task.status === 'done' && isTodayIso(task.completedAt, baseTime)
+    );
+    const total = open.length + done.length;
+    const pct = total === 0 ? 0 : Math.round((done.length / total) * 100);
+    return { done: done.length, total, pct };
   }
 
-  /** 智能清单「今天」的任务：所有已到开始时间的任务（含已完成，便利贴使用）。 */
+  /** 智能清单「今天」的任务：已到开始时间的未完成任务 + 今天完成的任务（便利贴使用）。 */
   get todayTasks(): Task[] {
     const baseTime = this.currentTime;
-    return [...this.tasks.filter((task) => hasStarted(task, baseTime))].sort((a, b) => {
+    return [
+      ...this.tasks.filter(
+        (task) =>
+          (task.status === 'todo' && hasStarted(task, baseTime)) ||
+          (task.status === 'done' && isTodayIso(task.completedAt, baseTime))
+      )
+    ].sort((a, b) => {
       if (a.status !== b.status) return a.status === 'done' ? 1 : -1;
       return a.order - b.order;
     });
