@@ -460,6 +460,19 @@ Windows 端没有任何一致性用例。本次在 `windows/src-tauri/src/core_d
 - 新建任务窗口尺寸：`windows/src-tauri/src/windows.rs` 的 `open_quick_add_window` 原为 440×414（最小 360×360），时间编辑展开时弹窗需滚动；按用户要求（m02109）调高到 **440×500**（最小 380×430），让「选择几点」展开后的 384px 高弹窗完整露出。验证：视口 440×500 与 440×430 下弹窗均完整、不滚动、确定可见（截图 `windows/shots/quickadd-440x500.png`）。
 - 新建面板字段（m02191）：去掉「创建后会立即保存到当前工作区。」提示，在优先级/标签之后新增备注输入框（`field-textarea`，提交时写入 `notes`）；备注是多行输入，回车换行不再触发创建（`handleKeydown` 跳过 `HTMLTextAreaElement`）；备注行 `flex: 1` 吃掉表单剩余高度（`notes-row`，textarea `height:100%; resize:none`），窗口底部不留空白。验证：`npm run check` 0/0；440×500 下表单不滚动（body 406/406）；新建写入备注后详情抽屉正确显示（截图 `windows/shots/quickadd-notes.png`、`quickadd-notes-detail.png`）。
 
+### Windows 端邀请码注册验证（2026-11-29）
+
+dsh-web 提交 `33dd3bd`（Windows/Android 注册流程支持邀请码，提交说明标注「未编译，构建环境交给 dsh-win 侧验证」）与 `71ee0cd`（服务端邀请制注册、管理员 API）合入后，dsh-win 侧做构建与端到端测试。
+
+- 代码贯通：`commands.rs` 的 `register` 增加 `invite_code: Option<String>`（`normalize_optional` 空串转 None）；`sync/client.rs` 的 `RegisterBody` 增加 `#[serde(skip_serializing_if = "Option::is_none")] pub invite_code: Option<String>`；`SettingsOverlay.svelte` 注册表单多一个「邀请码（服务器首次初始化可留空）」输入，注册走 `store.register({ serverUrl, inviteCode })`。
+- 构建：`npm run check` 0 errors 0 warnings；`cargo test --lib --no-default-features` 50 passed；`build-desktop.bat` release 构建通过。
+- bindings：`npm run check:bindings` 首次误报不一致，根因是 `core.autocrlf=true` 把 `*.generated.ts` 检出成 CRLF 而生成器输出 LF；在 `.gitattributes` 增加 `*.generated.ts text eol=lf` 后复验 `BINDINGS_OK`。
+- 端到端（本地服务端 `http://127.0.0.1:8001`，临时库，MQTT 关闭）：
+  - 空库首个注册免邀请码并成为管理员（`e2e_admin`）；随后注册 `e2e_b2` 不带邀请码返回 400 `invite_required`「注册需要邀请码」，带 `INV-387T-…` 成功，复用同码返回 409 `invite_already_used`「邀请码已被使用」。
+  - 真实 exe（隔离 `TODO_DATA_DIR`、CDP 端口）在「同步与数据 → 注册」填 用户名 / 密码 / 邀请码后注册成功：标题栏「已同步」，云端账户显示 `e2e_win1`、服务端地址 `http://127.0.0.1:8001`，同步状态「待推送 0 条，已拒绝 0 条」，服务端登录接口用同账号密码可登录，该邀请码随后复用被拒（409）。
+  - 截图：`windows/shots/settings-invite.png`（注册表单）、`e2e-register.png`（注册成功后账户面板）。
+- 结论：`33dd3bd` 的 Windows 侧改动可编译、可运行、邀请码链路端到端连通；无阻塞问题。
+
 ### 其他已知遗留（不计入待办，需要环境配合）
 
 - 服务端每次改代码都要 `systemctl --user restart todo-server`；沙箱连不上 dbus，只能由用户执行。
