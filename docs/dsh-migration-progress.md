@@ -473,6 +473,15 @@ dsh-web 提交 `33dd3bd`（Windows/Android 注册流程支持邀请码，提交�
   - 截图：`windows/shots/settings-invite.png`（注册表单）、`e2e-register.png`（注册成功后账户面板）。
 - 结论：`33dd3bd` 的 Windows 侧改动可编译、可运行、邀请码链路端到端连通；无阻塞问题。
 
+### Web 面板在 http 部署下的登录页修复（2026-11-29）
+
+用 Edge + puppeteer 实测 `http://todo.ieew.cc:8001/panel`（dsh-web 部署、无浏览器测试条件）时发现：登录页显示「初始化失败：crypto.randomUUID is not a function」，点「注册 / 登录」无任何反应。
+
+- 根因：`crypto.randomUUID()` 只在**安全上下文**（https 或 localhost）可用；生产面板以 `http://todo.ieew.cc:8001` 访问时 `window.isSecureContext === false`，`crypto.randomUUID` 为 `undefined`。`core.js` 的 `start()` 第一行 `deviceId()` 调用它即抛错，`start()` 的 catch 只把错误写进 `#login-error`，`login.js` 的 `bindLoginForm()` 从未执行，所以按钮全部失效。`todo.js` 的 `op_id` 与 `taskId` 也直接用了 `crypto.randomUUID()`，即便绕过登录页，创建任务也会崩。
+- 修复：`core.js` 新增导出 `randomId()`——优先 `crypto.randomUUID()`，不可用（或抛错）时用 `crypto.getRandomValues()`（非安全上下文可用）生成 UUID v4，并有 `Math.random` 兜底；`deviceId()`、`todo.js` 的 `makeOp` 与任务 id 全部改用 `randomId()`。
+- 验证（本机 `http://192.168.1.110:8001`，`isSecureContext=false`、`crypto.randomUUID=undefined`）：登录页不再报错，`panel.device = web-061efbfb-…` 正常生成；邀请码注册 `e2e_web` → 进入面板；创建任务 → 刷新后仍在；勾选完成进入「已完成」；设备页列出本 web 设备；发送通知 / 账户信息页正常；退出登录回到登录层。
+- 注意：生产 `todo.ieew.cc:8001` 目前部署的仍是修复前版本，登录页依旧不可用，需要重新部署本目录的静态文件后才会生效。截图 `windows/shots/web-panel.png`。
+
 ### 其他已知遗留（不计入待办，需要环境配合）
 
 - 服务端每次改代码都要 `systemctl --user restart todo-server`；沙箱连不上 dbus，只能由用户执行。
