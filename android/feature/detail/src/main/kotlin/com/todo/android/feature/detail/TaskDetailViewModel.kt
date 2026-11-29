@@ -35,6 +35,7 @@ data class TaskDetailUiState(
     val dueAt: String? = null,
     val remindAt: String? = null,
     val listId: String? = null,
+    val categoryIds: List<String> = emptyList(),
     val tagIds: List<String> = emptyList(),
     val subtasks: List<SubtaskItem> = emptyList(),
     val lists: List<TodoList> = emptyList(),
@@ -43,7 +44,10 @@ data class TaskDetailUiState(
     val toast: String? = null,
 ) {
     val listName: String? get() = lists.firstOrNull { it.id == listId }?.name
-    val selectedTags: List<TagItem> get() = tags.filter { tagIds.contains(it.id) }
+    val categories: List<TagItem> get() = tags.filter { it.kind == "category" }
+    val userTags: List<TagItem> get() = tags.filter { it.kind != "category" }
+    val selectedCategories: List<TagItem> get() = categories.filter { categoryIds.contains(it.id) }
+    val selectedTags: List<TagItem> get() = userTags.filter { tagIds.contains(it.id) }
     val subtaskDone: Int get() = subtasks.count { it.done }
 }
 
@@ -63,6 +67,7 @@ class TaskDetailViewModel @Inject constructor(
         val dueAt: String? = null,
         val remindAt: String? = null,
         val listId: String? = null,
+        val categoryIds: List<String> = emptyList(),
         val tagIds: List<String> = emptyList(),
         val toast: String? = null,
         val closed: Boolean = false,
@@ -108,6 +113,7 @@ class TaskDetailViewModel @Inject constructor(
             dueAt = localState.dueAt,
             remindAt = localState.remindAt,
             listId = localState.listId,
+            categoryIds = localState.categoryIds,
             tagIds = localState.tagIds,
             subtasks = task?.subtasks.orEmpty(),
             lists = projection.lists,
@@ -145,6 +151,7 @@ class TaskDetailViewModel @Inject constructor(
                 dueAt = TimeText.isoAfterDays(7, now),
                 remindAt = null,
                 listId = listId,
+                categoryIds = listOfNotNull(listId),
                 tagIds = emptyList(),
                 bound = true,
             )
@@ -180,6 +187,7 @@ class TaskDetailViewModel @Inject constructor(
             dueAt = task.dueAt,
             remindAt = task.remindAt,
             listId = task.listId,
+            categoryIds = task.categoryIds.ifEmpty { listOf(task.listId) },
             tagIds = task.tagIds,
             bound = true,
         )
@@ -234,6 +242,18 @@ class TaskDetailViewModel @Inject constructor(
         val tags = local.value.tagIds.toMutableList()
         if (!tags.remove(tagId)) tags.add(tagId)
         local.value = local.value.copy(tagIds = tags)
+    }
+
+    fun toggleCategory(categoryId: String) {
+        val current = local.value.categoryIds.toMutableList()
+        if (!current.remove(categoryId)) {
+            current.add(categoryId)
+        } else if (current.isEmpty()) {
+            showToast("任务至少需要一个分类")
+            return
+        }
+        // 主分类（list_id）跟随第一个分类，保证旧客户端与服务端归属判断可用。
+        local.value = local.value.copy(categoryIds = current, listId = current.first())
     }
 
     fun addSubtask(text: String) {
@@ -307,6 +327,7 @@ class TaskDetailViewModel @Inject constructor(
                     dueAtIso = state.dueAt ?: TimeText.isoAfterDays(7),
                     priority = state.priority,
                     remindAtIso = state.remindAt,
+                    categoryIds = state.categoryIds,
                 )
                 close()
             } else {
@@ -333,6 +354,9 @@ class TaskDetailViewModel @Inject constructor(
                 if (before?.listId != state.listId && state.listId != null) {
                     commands.updateField(taskId, workspaceId, "list_id", JsonPrimitive(state.listId))
                 }
+                val beforeCategories = before?.categoryIds.orEmpty().toSet()
+                (state.categoryIds.toSet() - beforeCategories).forEach { commands.addTag(taskId, workspaceId, it) }
+                (beforeCategories - state.categoryIds.toSet()).forEach { commands.removeTag(taskId, workspaceId, it) }
                 val beforeTags = before?.tagIds.orEmpty().toSet()
                 (state.tagIds.toSet() - beforeTags).forEach { commands.addTag(taskId, workspaceId, it) }
                 (beforeTags - state.tagIds.toSet()).forEach { commands.removeTag(taskId, workspaceId, it) }

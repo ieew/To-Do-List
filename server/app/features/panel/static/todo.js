@@ -222,8 +222,11 @@ function renderSidebar() {
   if (!sidebar) return;
   const openTasks = ui.tasks.filter((t) => t.status !== 'done');
   const countList = (listId) =>
-    openTasks.filter((t) => (listId === ALL ? true : t.list_id === listId)).length;
-  const countTag = (tagId) => openTasks.filter((t) => (t.tag_ids ?? []).includes(tagId)).length;
+    openTasks.filter((t) =>
+      listId === ALL ? true : (t.category_ids && t.category_ids.length ? t.category_ids.includes(listId) : t.list_id === listId),
+    ).length;
+  const countTag = (tagId) =>
+    openTasks.filter((t) => (t.tag_ids ?? []).includes(tagId) || (t.category_ids ?? []).includes(tagId)).length;
   const parts = [];
   parts.push('<div class="nav-group"><div class="nav-title">清单</div>');
   parts.push(sideItem(ALL, '全部', countList(ALL)));
@@ -231,9 +234,10 @@ function renderSidebar() {
     parts.push(sideItem(list.id, list.name, countList(list.id), list.color));
   }
   parts.push('</div>');
-  if (ui.tags.length) {
+  const userTags = ui.tags.filter((tag) => tag.kind !== 'category');
+  if (userTags.length) {
     parts.push('<div class="nav-group"><div class="nav-title">标签</div>');
-    for (const tag of ui.tags) {
+    for (const tag of userTags) {
       parts.push(sideItem(`tag:${tag.id}`, `#${tag.name}`, countTag(tag.id), tag.color));
     }
     parts.push('</div>');
@@ -267,9 +271,11 @@ function visibleTasks() {
   }
   if (ui.filter.startsWith('tag:')) {
     const tagId = ui.filter.slice(4);
-    tasks = tasks.filter((t) => (t.tag_ids ?? []).includes(tagId));
+    tasks = tasks.filter((t) => (t.tag_ids ?? []).includes(tagId) || (t.category_ids ?? []).includes(tagId));
   } else if (ui.filter !== ALL) {
-    tasks = tasks.filter((t) => t.list_id === ui.filter);
+    tasks = tasks.filter((t) =>
+      t.category_ids && t.category_ids.length ? t.category_ids.includes(ui.filter) : t.list_id === ui.filter,
+    );
   }
   return tasks;
 }
@@ -284,8 +290,13 @@ function taskHtml(task) {
   if (task.due_at) meta.push(`${escapeHtml(fmtDate(task.due_at))} 截止`);
   if (task.remind_at) meta.push(`提醒 ${escapeHtml(fmtDate(task.remind_at))}`);
   if (task.notes) meta.push('有备注');
-  const listName = ui.lists.find((l) => l.id === task.list_id)?.name;
-  if (listName) meta.push(escapeHtml(listName));
+  // 分类是系统级标签：列表页按标签形式呈现，不存在时回退主分类 list_id。
+  const categoryIds = (task.category_ids && task.category_ids.length ? task.category_ids : [task.list_id]).filter(Boolean);
+  const categories = categoryIds
+    .map((id) => ui.lists.find((l) => l.id === id))
+    .filter(Boolean)
+    .map((list) => `<span class="task-tag" data-kind="category">#${escapeHtml(list.name)}</span>`)
+    .join('');
   const tags = (task.tag_ids ?? [])
     .map((id) => ui.tags.find((t) => t.id === id))
     .filter(Boolean)
@@ -296,7 +307,7 @@ function taskHtml(task) {
       <button class="task-check${done ? ' done' : ''}" type="button" data-toggle="${escapeHtml(task.id)}" aria-label="${done ? '取消完成' : '完成'}">${done ? '✓' : ''}</button>
       <div class="task-body">
         <div class="task-title${done ? ' done' : ''}">${escapeHtml(task.title || '未命名任务')}</div>
-        ${meta.length || tags ? `<div class="task-meta">${meta.join(' · ')}${tags}</div>` : ''}
+        ${meta.length || categories || tags ? `<div class="task-meta">${meta.join(' · ')}${categories}${tags}</div>` : ''}
       </div>
       ${task.priority && task.priority !== 'mid' ? `<span class="priority-dot ${escapeHtml(task.priority)}" title="优先级 ${priorityLabel(task.priority)}"></span>` : ''}
     </div>`;
@@ -409,6 +420,39 @@ function closeDrawer() {
   ui.creating = false;
 }
 
+// 分类 / 标签多选 chips（分类=系统级标签，任务至少一个分类）。
+function chipGroup(id, items, selectedIds) {
+  return `<div class="chip-group" id="${id}">${items
+    .map((item) => {
+      const on = (selectedIds ?? []).includes(item.id);
+      return `<button class="chip${on ? ' is-on' : ''}" type="button" data-id="${escapeHtml(item.id)}">#${escapeHtml(item.name)}</button>`;
+    })
+    .join('')}</div>`;
+}
+
+function bindChipGroup(root, selector, atLeastOne) {
+  const group = root.querySelector(selector);
+  if (!group) return;
+  group.addEventListener('click', (event) => {
+    const chip = event.target.closest('.chip');
+    if (!chip) return;
+    const on = group.querySelectorAll('.chip.is-on');
+    if (chip.classList.contains('is-on')) {
+      if (atLeastOne && on.length === 1) {
+        toast('任务至少需要一个分类', 'error');
+        return;
+      }
+      chip.classList.remove('is-on');
+    } else {
+      chip.classList.add('is-on');
+    }
+  });
+}
+
+function selectedChips(root, selector) {
+  return [...root.querySelectorAll(`${selector} .chip.is-on`)].map((chip) => chip.dataset.id);
+}
+
 function openCreate() {
   if (!ui.lists.length) {
     toast('当前工作区还没有清单', 'error');
@@ -430,8 +474,12 @@ function openCreate() {
         <input class="input" id="drawer-title" maxlength="500" autocomplete="off" />
       </div>
       <div class="field">
-        <label class="field-label" for="drawer-list">清单</label>
-        <select class="select" id="drawer-list">${listOptions(ui.lists[0].id)}</select>
+        <label class="field-label">分类（系统级，至少一个）</label>
+        ${chipGroup('drawer-categories', ui.lists.filter((l) => !l.smart), [ui.lists.find((l) => !l.smart)?.id ?? ui.lists[0].id])}
+      </div>
+      <div class="field">
+        <label class="field-label">附加标签</label>
+        ${chipGroup('drawer-tags', ui.tags.filter((t) => t.kind !== 'category'), [])}
       </div>
       <div class="field">
         <label class="field-label" for="drawer-priority">优先级</label>
@@ -445,6 +493,8 @@ function openCreate() {
     </div>`;
   drawer.querySelector('#drawer-close').addEventListener('click', closeDrawer);
   drawer.querySelector('#drawer-save').addEventListener('click', submitCreate);
+  bindChipGroup(drawer, '#drawer-categories', true);
+  bindChipGroup(drawer, '#drawer-tags');
   const input = drawer.querySelector('#drawer-title');
   input.focus();
   input.addEventListener('keydown', (event) => {
@@ -462,7 +512,13 @@ async function submitCreate() {
     toast('请填写任务标题', 'error');
     return;
   }
-  const listId = drawer.querySelector('#drawer-list').value;
+  const categories = selectedChips(drawer, '#drawer-categories');
+  if (!categories.length) {
+    toast('任务至少需要一个分类', 'error');
+    return;
+  }
+  const tags = selectedChips(drawer, '#drawer-tags');
+  const listId = categories[0];
   const priority = drawer.querySelector('#drawer-priority').value;
   const notes = drawer.querySelector('#drawer-notes').value;
   const now = new Date().toISOString();
@@ -479,6 +535,8 @@ async function submitCreate() {
     makeOp('task', taskId, 'set', 'status', 'todo'),
     makeOp('task', taskId, 'set', 'list_id', listId),
     makeOp('task', taskId, 'set', 'order', order),
+    ...categories.map((categoryId) => makeOp('task', taskId, 'add', '__tag', categoryId)),
+    ...tags.map((tagId) => makeOp('task', taskId, 'add', '__tag', tagId)),
   ];
   const save = drawer.querySelector('#drawer-save');
   save.disabled = true;
@@ -512,8 +570,12 @@ function openEdit(task) {
         <input class="input" id="drawer-title" maxlength="500" value="${escapeHtml(task.title || '')}" autocomplete="off" />
       </div>
       <div class="field">
-        <label class="field-label" for="drawer-list">清单</label>
-        <select class="select" id="drawer-list">${listOptions(task.list_id)}</select>
+        <label class="field-label">分类（系统级，至少一个）</label>
+        ${chipGroup('drawer-categories', ui.lists.filter((l) => !l.smart), (task.category_ids && task.category_ids.length ? task.category_ids : [task.list_id]))}
+      </div>
+      <div class="field">
+        <label class="field-label">附加标签</label>
+        ${chipGroup('drawer-tags', ui.tags.filter((t) => t.kind !== 'category'), task.tag_ids ?? [])}
       </div>
       <div class="field">
         <label class="field-label" for="drawer-priority">优先级</label>
@@ -539,6 +601,8 @@ function openEdit(task) {
   drawer.querySelector('#drawer-close').addEventListener('click', closeDrawer);
   drawer.querySelector('#drawer-save').addEventListener('click', submitEdit);
   drawer.querySelector('#drawer-delete').addEventListener('click', deleteTask);
+  bindChipGroup(drawer, '#drawer-categories', true);
+  bindChipGroup(drawer, '#drawer-tags');
 }
 
 async function submitEdit() {
@@ -550,7 +614,13 @@ async function submitEdit() {
     toast('请填写任务标题', 'error');
     return;
   }
-  const listId = drawer.querySelector('#drawer-list').value;
+  const categories = selectedChips(drawer, '#drawer-categories');
+  if (!categories.length) {
+    toast('任务至少需要一个分类', 'error');
+    return;
+  }
+  const tags = selectedChips(drawer, '#drawer-tags');
+  const listId = categories[0];
   const priority = drawer.querySelector('#drawer-priority').value;
   const notes = drawer.querySelector('#drawer-notes').value;
   const startAt = fromLocalInput(drawer.querySelector('#drawer-start').value);
@@ -565,6 +635,20 @@ async function submitEdit() {
   maybe('notes', notes, task.notes || '');
   maybe('start_at', startAt, task.start_at || null);
   maybe('due_at', dueAt, task.due_at || null);
+  const beforeCategories = (task.category_ids && task.category_ids.length ? task.category_ids : [task.list_id]).filter(Boolean);
+  beforeCategories
+    .filter((id) => !categories.includes(id))
+    .forEach((id) => ops.push(makeOp('task', task.id, 'remove', '__tag', id)));
+  categories
+    .filter((id) => !beforeCategories.includes(id))
+    .forEach((id) => ops.push(makeOp('task', task.id, 'add', '__tag', id)));
+  const beforeTags = task.tag_ids ?? [];
+  beforeTags
+    .filter((id) => !tags.includes(id))
+    .forEach((id) => ops.push(makeOp('task', task.id, 'remove', '__tag', id)));
+  tags
+    .filter((id) => !beforeTags.includes(id))
+    .forEach((id) => ops.push(makeOp('task', task.id, 'add', '__tag', id)));
   if (!ops.length) {
     toast('没有需要保存的修改');
     return;

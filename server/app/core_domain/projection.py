@@ -110,6 +110,9 @@ def _project_tags(
     tags: list[dict[str, Any]] = []
     list_by_id = {item["id"]: item for item in lists}
     for item in lists:
+        # 「今天」是智能视图，不派生为分类。
+        if item["smart"]:
+            continue
         tags.append(
             {
                 "id": item["id"],

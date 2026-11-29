@@ -44,7 +44,9 @@ class ProjectionTest {
         assertEquals("小明", projection.members.first().name)
         assertEquals(listOf("今天", "工作"), projection.lists.map { it.name })
         assertTrue(projection.lists.first().smart)
-        assertEquals(listOf("重要"), projection.tags.map { it.name })
+        // 「今天」是智能视图，不派生分类：只剩「工作」分类与「重要」标签。
+        assertEquals(listOf("工作", "重要"), projection.tags.map { it.name })
+        assertEquals(listOf("category", "tag"), projection.tags.map { it.kind })
 
         val task = projection.tasks.single()
         assertEquals("写产品需求文档", task.title)
@@ -67,7 +69,8 @@ class ProjectionTest {
             workspaceId = workspaceId,
         )
         val projection = Projection.build(ops, workspaceId, userId)
-        assertTrue(projection.tags.isEmpty())
+        // 分类由清单派生，不随标签删除消失；只剩分类。
+        assertTrue(projection.tags.all { it.kind == "category" })
         assertEquals(listOf("tag-1"), projection.tasks.single().tagIds)
     }
 
