@@ -106,6 +106,15 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
             await reminder_usecase.backfill_index(services)
         except Exception:  # noqa: BLE001 - 回填是优化，不能拖垮启动
             logger.exception("提醒索引回填失败（提醒会退回全表扫描）")
+        # 分类与标签体系升级：把与系统级分类同名的旧标签自动合并到分类（每个工作区一次）。
+        try:
+            from app.features.labels import migrate as labels_migrate
+
+            migrated = await labels_migrate.migrate_legacy_labels(services)
+            if migrated:
+                logger.info("分类/标签合并迁移完成：%s 个工作区", migrated)
+        except Exception:  # noqa: BLE001 - 迁移失败不应拖垮启动
+            logger.exception("分类/标签合并迁移失败")
         logger.info("服务端已启动：db=%s", server_settings.db_path)
         try:
             yield

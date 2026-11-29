@@ -22,9 +22,7 @@ DEFAULT_LISTS: tuple[tuple[str, str, str, float], ...] = (
 )
 
 DEFAULT_TAGS: tuple[tuple[str, str, str, str, bool], ...] = (
-    ("work", "工作", "#EFF6FF", "#2563EB", False),
-    ("life", "生活", "#ECFDF5", "#059669", False),
-    ("study", "学习", "#F5F3FF", "#7C3AED", False),
+    # 工作/生活/学习已升级为系统级分类（见 DEFAULT_LISTS），不再重复建成标签。
     ("important", "重要", "#FEF2F2", "#DC2626", True),
     ("week", "本周", "#FEF3C7", "#B45309", True),
 )

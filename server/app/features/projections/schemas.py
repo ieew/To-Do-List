@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel, ConfigDict
 
 DEFAULT_COMPLETED_LIMIT = 5
@@ -25,8 +23,11 @@ class ListOut(_StrictModel):
 class TagOut(_StrictModel):
     id: str
     name: str
+    kind: str = "tag"
+    color: str | None = None
     bg: str
     fg: str
+    order: float = 0.0
     show_in_sidebar: bool | None = None
 
 
@@ -57,6 +58,7 @@ class TaskOut(_StrictModel):
     priority: str
     status: str
     list_id: str
+    category_ids: list[str]
     tag_ids: list[str]
     subtasks: list[SubtaskOut]
     source: str

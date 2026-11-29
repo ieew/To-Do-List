@@ -64,7 +64,7 @@ def build_projection(ops: Iterable[Op], workspace_id: str, current_user_id: str)
 
 def project_state(state: State, workspace_id: str, current_user_id: str) -> dict[str, Any]:
     lists, list_workspace = _project_lists(state, workspace_id)
-    tags = _project_tags(state, workspace_id)
+    tags = _project_tags(state, workspace_id, lists)
     members = _project_members(state, workspace_id, current_user_id)
     tasks = _project_tasks(state, workspace_id, list_workspace)
     return {
@@ -99,26 +99,60 @@ def _project_lists(state: State, workspace_id: str) -> tuple[list[dict[str, Any]
     return lists, list_workspace
 
 
-def _project_tags(state: State, workspace_id: str) -> list[dict[str, Any]]:
+def _project_tags(
+    state: State, workspace_id: str, lists: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """合并视图：分类（由清单派生，kind=category）+ 附加标签（kind=tag）。
+
+    分类与清单共用 id，所以「改分类」与「改同名标签」落在同一个实体上；
+    与分类同 id 的旧标签并入分类，不再单列。
+    """
     tags: list[dict[str, Any]] = []
+    list_by_id = {item["id"]: item for item in lists}
+    for item in lists:
+        tags.append(
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "kind": "category",
+                "color": item["color"],
+                "bg": "#EFF6FF",
+                "fg": item["color"],
+                "order": item["order"],
+                "show_in_sidebar": False,
+            }
+        )
     for tag_id in state.entities("tag"):
         if state.deleted("tag", tag_id):
             continue
         owner = state.text("tag", tag_id, "workspace_id") or workspace_id
         if owner != workspace_id:
             continue
+        if tag_id in list_by_id:
+            # 与分类同 id 的标签已经作为分类出现，跳过以免重复。
+            continue
         tags.append(
             {
                 "id": tag_id,
                 "name": state.text("tag", tag_id, "name") or "标签",
+                "kind": "tag",
+                "color": state.text("tag", tag_id, "fg") or "#2563EB",
                 "bg": state.text("tag", tag_id, "bg") or "#EFF6FF",
                 "fg": state.text("tag", tag_id, "fg") or "#2563EB",
+                "order": 1000.0,
                 "show_in_sidebar": state.raw("tag", tag_id, "show_in_sidebar")
                 if isinstance(state.raw("tag", tag_id, "show_in_sidebar"), bool)
                 else None,
             }
         )
-    tags.sort(key=lambda item: (item["name"], item["id"]))
+    tags.sort(
+        key=lambda item: (
+            0 if item["kind"] == "category" else 1,
+            item["order"],
+            item["name"],
+            item["id"],
+        )
+    )
     return tags
 
 
@@ -166,7 +200,14 @@ def _project_tasks(
         if state.deleted("task", task_id):
             continue
         list_id = state.text("task", task_id, "list_id") or ""
-        if list_workspace.get(list_id) != workspace_id:
+        tag_elements = state.elements("task", task_id, "__tag")
+        category_ids = [
+            tag_id for tag_id in tag_elements if list_workspace.get(tag_id) == workspace_id
+        ]
+        if not category_ids and list_workspace.get(list_id) == workspace_id:
+            # 兼容旧数据：还没有分类标签关联时回退到 list_id。
+            category_ids = [list_id]
+        if not category_ids:
             continue
 
         meta = state.meta_for("task", task_id)
@@ -203,7 +244,8 @@ def _project_tasks(
                 "priority": state.text("task", task_id, "priority") or "mid",
                 "status": status,
                 "list_id": list_id,
-                "tag_ids": state.elements("task", task_id, "__tag"),
+                "category_ids": category_ids,
+                "tag_ids": [tag_id for tag_id in tag_elements if tag_id not in list_workspace],
                 "subtasks": subtasks,
                 "source": meta.source if meta else "human",
                 "created_at": created_at,

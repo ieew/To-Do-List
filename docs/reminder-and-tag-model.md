@@ -83,10 +83,26 @@ dsh_seen(msg_id PRIMARY KEY, seen_at INTEGER)   -- dsh 消息去重，7 天清�
 - `task` 与 `tag` 的关联走 `operation="add"` / `"remove"`，`field="__tag"`，`value="<tag_id>"`，OR-Set，add-wins。
 - 禁止在 `task` 表上放 `tags` 数组列，使用 `tag` 表和 `task_tag` 关联表。
 
-### 预设标签
+### 分类与标签的统一（2026-11-29）
 
-- 每个工作区创建时必须铺 5 个预设标签：工作 / 生活 / 学习 / 重要 / 本周，id 为 `<prefix>-tag-<key>`；默认工作区 `prefix="me"`，新工作区 `prefix=workspace_id`。
-- `show_in_sidebar`：仅「重要」「本周」为 `true`，直接出现在侧栏标签区；其余 3 个标签通过任务详情「＋ 标签」下拉使用。
+- 任务分类不再是独立的第二种概念，而是标签体系里的**系统级分类**：投影 `tags` 里同时包含
+  `kind="category"`（由非 smart 清单派生的分类）与 `kind="tag"`（用户附加标签）。
+- 分类可多选、且每个任务**至少一个**分类；任务与分类的关联与标签一致走 `field="__tag"` OR-Set，
+  指向分类 id 的关联即分类关联。
+- `task.list_id` 保留为「主分类」写入（兼容旧客户端与旧数据）；投影时 `category_ids` = `__tag`
+  中属于本工作区分类的项，若为空则回退 `[list_id]`；`tag_ids` 只含非分类标签。
+- 标签编辑处（详情抽屉「＋ 标签」、标签管理）只能看到并操作 `kind="tag"`；分类的改名/配色/删除
+  只允许在系统级（清单管理）进行，改分类名会同步体现在所有任务上。
+- 侧栏保留「分类」「标签」两组：分类组即清单列表，标签组只列 `kind="tag"`。
+
+### 预设分类与预设标签
+
+- 每个工作区创建时铺 4 个预设分类（今天 / 工作 / 生活 / 学习）与 2 个预设标签（重要 / 本周）。
+- 「工作」「生活」「学习」历史上同时是清单与标签，2026-11-29 起只保留为分类：服务端启动时
+  自动把同名的旧标签合并进分类（任务关联从 `__tag tagId` 转为 `__tag listId`，旧标签写
+  `__deleted=true`），并对没有分类关联的旧任务补上其 `list_id`。迁移幂等，标记记录在
+  `label_migrations` 表。
+- `show_in_sidebar`：仅「重要」「本周」为 `true`；分类的侧栏可见性由清单本身决定。
 - 预设定义必须与 Windows `storage::seed_workspace_presets` 及前端 `presetTags()` 保持一致，禁止在多个位置重复写名称与色值字面量。
 - 新建工作区的预设标签与预设清单必须在同一事务内随工作区一起写入。
 
@@ -98,11 +114,14 @@ dsh_seen(msg_id PRIMARY KEY, seen_at INTEGER)   -- dsh 消息去重，7 天清�
 
 ### 投影
 
-- 任务的当前标签集合 = `OR-Set(__tag)` 状态 JOIN `tag` 实体状态，过滤 `tag.__deleted=true`。
+- 任务的当前标签集合 = `OR-Set(__tag)` 状态 JOIN `tag` 实体状态，过滤 `tag.__deleted=true`；
+  `kind="category"` 的项进入 `category_ids`，其余进入 `tag_ids`。
 - 投影函数 `resolveTags(taskId, tagOps, tagStates)` 必须是确定性纯函数，与 op 到达顺序无关。
 
 ### 测试向量必须覆盖
 
+- 分类与标签在同一任务上共存：`category_ids` 与 `tag_ids` 正确拆分（shared/testvectors/labels.json）。
+- 旧数据兼容：只有 `list_id` 的任务按 `[list_id]` 回退分类。
 - 并发 `add` 不同标签（都保留）。
 - 并发 `add` / `remove` 同一标签（add-wins）。
 - 标签删除与任务关联并发（关联 op 保留，投影过滤）。
