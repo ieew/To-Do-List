@@ -19,18 +19,51 @@ export function presetLists(prefix: string): TodoList[] {
   ];
 }
 
+/**
+ * 系统级分类：由预设清单派生，与 Rust 投影一致（kind=category，id 即清单 id）。
+ */
+export function presetCategoryTags(prefix: string): Tag[] {
+  return presetLists(prefix).map((list, index) => ({
+    id: list.id,
+    name: list.name,
+    kind: 'category' as const,
+    color: list.color,
+    bg: '#EFF6FF',
+    fg: list.color,
+    order: index
+  }));
+}
+
+/**
+ * 预设附加标签：工作 / 生活 / 学习 已是清单派生的分类，不再重复铺设。
+ */
 export function presetTags(prefix: string): Tag[] {
   return [
-    { id: `${prefix}-tag-work`, name: '工作', bg: '#EFF6FF', fg: '#2563EB' },
-    { id: `${prefix}-tag-life`, name: '生活', bg: '#ECFDF5', fg: '#059669' },
-    { id: `${prefix}-tag-study`, name: '学习', bg: '#F5F3FF', fg: '#7C3AED' },
-    { id: `${prefix}-tag-important`, name: '重要', bg: '#FEF2F2', fg: '#DC2626', showInSidebar: true },
-    { id: `${prefix}-tag-week`, name: '本周', bg: '#FEF3C7', fg: '#B45309', showInSidebar: true }
+    {
+      id: `${prefix}-tag-important`,
+      name: '重要',
+      kind: 'tag',
+      color: '#DC2626',
+      bg: '#FEF2F2',
+      fg: '#DC2626',
+      order: 1000,
+      showInSidebar: true
+    },
+    {
+      id: `${prefix}-tag-week`,
+      name: '本周',
+      kind: 'tag',
+      color: '#B45309',
+      bg: '#FEF3C7',
+      fg: '#B45309',
+      order: 1001,
+      showInSidebar: true
+    }
   ];
 }
 
 export const seedLists: TodoList[] = presetLists('me');
-export const seedTags: Tag[] = presetTags('me');
+export const seedTags: Tag[] = [...presetCategoryTags('me'), ...presetTags('me')];
 
 export const seedWorkspaces: Workspace[] = [{ id: 'ws-me', name: '我的空间' }];
 

@@ -29,7 +29,11 @@
   const doneSubtasks = $derived(draft ? draft.subtasks.filter((s) => s.done).length : 0);
 
   const unusedTags = $derived(
-    draft ? store.tags.filter((tag) => !draft?.tagIds.includes(tag.id)) : []
+    draft ? store.userTags.filter((tag) => !draft?.tagIds.includes(tag.id)) : []
+  );
+
+  const unusedCategories = $derived(
+    draft ? store.categoryTags.filter((tag) => !draft?.categoryIds.includes(tag.id)) : []
   );
 
   const priorities: { value: Priority; label: string }[] = [
@@ -101,6 +105,26 @@
     draft.remindAt = enabled ? draft.startAt ?? new Date().toISOString() : null;
   }
 
+  function addCategory(event: Event): void {
+    if (!draft) return;
+    const select = event.currentTarget as HTMLSelectElement;
+    if (select.value && !draft.categoryIds.includes(select.value)) {
+      draft.categoryIds.push(select.value);
+      draft.listId = draft.categoryIds[0];
+    }
+    select.value = '';
+  }
+
+  function removeCategory(categoryId: string): void {
+    if (!draft) return;
+    if (draft.categoryIds.length <= 1) {
+      store.showToast('任务至少需要一个分类', 'error');
+      return;
+    }
+    draft.categoryIds = draft.categoryIds.filter((id) => id !== categoryId);
+    draft.listId = draft.categoryIds[0];
+  }
+
   function addTag(event: Event): void {
     if (!draft) return;
     const select = event.currentTarget as HTMLSelectElement;
@@ -117,15 +141,6 @@
 
   function setPriority(value: Priority): void {
     if (draft) draft.priority = value;
-  }
-
-  function visibleTagIds(task: Task): string[] {
-    const listName = store.listName(task.listId);
-    return task.tagIds.filter((tagId) => store.tagName(tagId) !== listName);
-  }
-
-  function setList(event: Event): void {
-    if (draft) draft.listId = (event.currentTarget as HTMLSelectElement).value;
   }
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -190,11 +205,32 @@
           {#if draft.source === 'ai'}
             <span class="ai-badge"><Sparkles size="10" />由 AI 创建</span>
           {/if}
-          <span class="list-chip">
-            <span class="list-dot" style="background:{store.listById(draft.listId)?.color ?? '#3B82F6'}"></span>
-            {store.listName(draft.listId)}
-          </span>
-          {#each visibleTagIds(draft) as tagId (tagId)}
+          {#each draft.categoryIds as categoryId (categoryId)}
+            {@const category = store.tagById(categoryId)}
+            <span class="list-chip">
+              <span
+                class="list-dot"
+                style="background:{category?.color ?? store.listById(categoryId)?.color ?? '#3B82F6'}"
+              ></span>
+              {store.tagName(categoryId)}
+              <button
+                class="tag-remove"
+                aria-label="移除分类 {store.tagName(categoryId)}"
+                onclick={() => removeCategory(categoryId)}
+              >
+                <X size="9" />
+              </button>
+            </span>
+          {/each}
+          {#if unusedCategories.length}
+            <select class="tag-add-select" value="" onchange={addCategory} aria-label="添加分类">
+              <option value="">＋ 分类</option>
+              {#each unusedCategories as category (category.id)}
+                <option value={category.id}>{category.name}</option>
+              {/each}
+            </select>
+          {/if}
+          {#each draft.tagIds as tagId (tagId)}
             {@const tag = store.tagById(tagId)}
             {#if tag}
               <span class="tag-chip" style="--tag-bg:{tag.bg};--tag-fg:{tag.fg}">
@@ -265,16 +301,6 @@
             </div>
           </div>
 
-          {#if store.lists.some((list) => !list.smart)}
-            <label class="field-row">
-              <span class="field-label">清单</span>
-              <select class="field-select field-input-sm" value={draft.listId} onchange={setList}>
-                {#each store.lists.filter((list) => !list.smart) as list (list.id)}
-                  <option value={list.id}>{list.name}</option>
-                {/each}
-              </select>
-            </label>
-          {/if}
         </div>
 
         <div class="detail-section">

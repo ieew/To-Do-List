@@ -16,6 +16,7 @@
   let title = $state('');
   let notes = $state('');
   let listId = $state('');
+  let categories = $state<string[]>([]);
   let tagIds = $state<string[]>([]);
   let priority = $state<Priority>('mid');
   let start = $state<string | null>(null);
@@ -35,6 +36,7 @@
         store.activeListId === store.todayListId
           ? store.lists.find((list) => !list.smart)?.id ?? store.todayListId
           : store.activeListId;
+      categories = [listId];
       tagIds = [];
       priority = store.settings.defaultPriority;
       start = defaultStartAt();
@@ -88,7 +90,8 @@
       title,
       notes: notes.trim(),
       priority,
-      listId,
+      listId: categories[0] ?? listId,
+      categoryIds: categories,
       tagIds,
       startAt: start,
       dueAt: due,
@@ -110,6 +113,26 @@
 
   function removeTag(tagId: string): void {
     tagIds = tagIds.filter((id) => id !== tagId);
+  }
+
+  const unusedCategories = $derived(
+    store.categoryTags.filter((category) => !categories.includes(category.id))
+  );
+
+  function addCategory(event: Event): void {
+    const select = event.currentTarget as HTMLSelectElement;
+    if (select.value && !categories.includes(select.value)) {
+      categories = [...categories, select.value];
+    }
+    select.value = '';
+  }
+
+  function removeCategory(categoryId: string): void {
+    if (categories.length <= 1) {
+      store.showToast('任务至少需要一个分类', 'error');
+      return;
+    }
+    categories = categories.filter((id) => id !== categoryId);
   }
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -159,16 +182,36 @@
         </label>
 
         <div class="form-grid">
-          {#if store.lists.some((list) => !list.smart)}
-            <label class="form-row">
-              <span class="form-label">清单</span>
-              <select class="field-select" bind:value={listId}>
-                {#each store.lists.filter((list) => !list.smart) as list (list.id)}
-                  <option value={list.id}>{list.name}</option>
-                {/each}
-              </select>
-            </label>
-          {/if}
+          <div class="form-row category-row">
+            <span class="form-label">分类</span>
+            <div class="category-picker">
+              {#each categories as categoryId (categoryId)}
+                <span class="category-chip">
+                  <span
+                    class="category-dot"
+                    style="background:{store.tagById(categoryId)?.color ?? '#3B82F6'}"
+                  ></span>
+                  {store.tagName(categoryId)}
+                  <button
+                    class="chip-remove"
+                    type="button"
+                    aria-label="移除分类 {store.tagName(categoryId)}"
+                    onclick={() => removeCategory(categoryId)}
+                  >
+                    <X size="9" />
+                  </button>
+                </span>
+              {/each}
+              {#if unusedCategories.length}
+                <select class="chip-add" value="" onchange={addCategory} aria-label="添加分类">
+                  <option value="">＋ 分类</option>
+                  {#each unusedCategories as category (category.id)}
+                    <option value={category.id}>{category.name}</option>
+                  {/each}
+                </select>
+              {/if}
+            </div>
+          </div>
 
           <div class="form-row">
             <span class="form-label">开始</span>
@@ -378,6 +421,72 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: var(--space-3);
+  }
+
+  /* 分类：系统级分类标签（由清单派生），可多选但至少保留一个 */
+  .category-row {
+    grid-column: 1 / -1;
+  }
+
+  .category-picker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-height: 34px;
+    padding: 6px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-card);
+  }
+
+  .category-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: var(--radius-full);
+    background: var(--color-primary-50);
+    color: var(--color-primary);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .category-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+
+  .chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: currentColor;
+    opacity: 0.7;
+  }
+
+  .chip-remove:hover {
+    background: rgba(37, 99, 235, 0.14);
+    opacity: 1;
+  }
+
+  .chip-add {
+    height: 22px;
+    padding: 0 8px;
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-full);
+    background: transparent;
+    color: var(--color-text-3);
+    font-size: var(--text-sm);
+    cursor: pointer;
   }
 
   /* 提醒：时间框内右侧留出复选框的位置，勾选状态就是「是否提醒」 */

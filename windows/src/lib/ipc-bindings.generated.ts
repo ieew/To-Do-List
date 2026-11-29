@@ -298,6 +298,8 @@ export type CreateTaskInput_Deserialize = {
 	remindAt?: string | null,
 	priority?: string | null,
 	listId?: string | null,
+	/**  系统级分类（清单 id）：至少一个；为空时退化为 list_id。 */
+	categoryIds?: string[],
 	tagIds?: string[],
 	source?: string | null,
 	subtasks?: string[],
@@ -312,6 +314,8 @@ export type CreateTaskInput_Serialize = {
 	remindAt: string | null,
 	priority: string | null,
 	listId: string | null,
+	/**  系统级分类（清单 id）：至少一个；为空时退化为 list_id。 */
+	categoryIds: string[],
 	tagIds: string[],
 	source: string | null,
 	subtasks: string[],
@@ -572,16 +576,24 @@ export type Tag = Tag_Serialize | Tag_Deserialize;
 export type Tag_Deserialize = {
 	id: string,
 	name: string,
+	/**  `category` = 由清单派生的系统级分类；`tag` = 用户附加标签。 */
+	kind: string,
+	color?: string | null,
 	bg: string,
 	fg: string,
+	order: number | null,
 	showInSidebar?: boolean | null,
 };
 
 export type Tag_Serialize = {
 	id: string,
 	name: string,
+	/**  `category` = 由清单派生的系统级分类；`tag` = 用户附加标签。 */
+	kind: string,
+	color?: string,
 	bg: string,
 	fg: string,
+	order: number | null,
 	showInSidebar?: boolean,
 };
 
@@ -597,6 +609,7 @@ export type Task_Deserialize = {
 	priority: string,
 	status: string,
 	listId: string,
+	categoryIds: string[],
 	tagIds: string[],
 	subtasks: Subtask[],
 	source: string,
@@ -616,6 +629,7 @@ export type Task_Serialize = {
 	priority: string,
 	status: string,
 	listId: string,
+	categoryIds: string[],
 	tagIds: string[],
 	subtasks: Subtask[],
 	source: string,
