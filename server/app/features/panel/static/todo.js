@@ -8,6 +8,7 @@ const PRIORITY_LABEL = { high: '高', mid: '中', low: '低' };
 
 const ui = {
   filter: ALL,
+  search: '',
   lists: [],
   tags: [],
   tasks: [],
@@ -67,19 +68,28 @@ async function pushOps(ops) {
 
 function shellHtml() {
   return `
-    <div class="page-head">
-      <div>
-        <h1 class="page-title">待办</h1>
-        <p class="page-sub" id="todo-sub">—</p>
+    <div class="list-page" id="list-page">
+      <div class="list-main">
+        <div class="list-head">
+          <div>
+            <h1 class="page-title" id="list-title">全部任务</h1>
+            <p class="page-sub" id="todo-sub">—</p>
+          </div>
+          <div class="field-row">
+            <input
+              class="input search-input"
+              id="todo-search"
+              type="search"
+              placeholder="搜索任务…"
+              autocomplete="off"
+            />
+            <button class="btn btn-ghost" id="todo-refresh" type="button">刷新</button>
+            <button class="btn btn-primary" id="todo-new" type="button">＋ 新建任务</button>
+          </div>
+        </div>
+        <div class="progress-card" id="todo-progress"></div>
+        <div id="todo-main"><div class="empty">加载中…</div></div>
       </div>
-      <div class="field-row">
-        <button class="btn btn-ghost" id="todo-refresh" type="button">刷新</button>
-        <button class="btn btn-primary" id="todo-new" type="button">新建任务</button>
-      </div>
-    </div>
-    <div class="field-row" id="todo-filters"></div>
-    <div class="todo-layout">
-      <div class="todo-main" id="todo-main"><div class="empty">加载中…</div></div>
       <aside class="drawer" id="todo-drawer" hidden></aside>
     </div>`;
 }
@@ -87,8 +97,11 @@ function shellHtml() {
 export async function mount(container) {
   container.innerHTML = shellHtml();
   ui.refs = {
+    page: container.querySelector('#list-page'),
+    title: container.querySelector('#list-title'),
     sub: container.querySelector('#todo-sub'),
-    filters: container.querySelector('#todo-filters'),
+    search: container.querySelector('#todo-search'),
+    progress: container.querySelector('#todo-progress'),
     main: container.querySelector('#todo-main'),
     drawer: container.querySelector('#todo-drawer'),
     refresh: container.querySelector('#todo-refresh'),
@@ -97,13 +110,11 @@ export async function mount(container) {
   ui.refs.refresh.addEventListener('click', () => load());
   ui.refs.newTask.addEventListener('click', () => openCreate());
   ui.refs.main.addEventListener('click', onListClick);
-  ui.refs.filters.addEventListener('click', (event) => {
-    const btn = event.target.closest('[data-filter]');
-    if (!btn) return;
-    ui.filter = btn.dataset.filter;
-    renderFilters();
+  ui.refs.search.addEventListener('input', () => {
+    ui.search = ui.refs.search.value;
     renderList();
   });
+  ui.search = '';
 
   ui.channel = createChannel({
     onState: (value) => {
@@ -164,7 +175,7 @@ async function load({ silent = false } = {}) {
     if (!ui.lists.some((l) => l.id === ui.filter) && !ui.filter.startsWith('tag:')) {
       ui.filter = ALL;
     }
-    renderFilters();
+    renderSidebar();
     renderList();
     renderSub();
   } catch (err) {
@@ -178,27 +189,64 @@ async function load({ silent = false } = {}) {
 function renderSub() {
   if (!ui.refs) return;
   const workspace = state.workspaces.find((w) => w.workspace_id === state.workspaceId);
-  const parts = [workspace?.name || '工作区'];
+  const label =
+    ui.filter === ALL
+      ? '全部任务'
+      : ui.filter.startsWith('tag:')
+        ? `#${ui.tags.find((t) => `tag:${t.id}` === ui.filter)?.name ?? ''}`
+        : (ui.lists.find((l) => l.id === ui.filter)?.name ?? '清单');
+  if (ui.refs.title) ui.refs.title.textContent = label;
+  const parts = [];
+  if (workspace?.name) parts.push(workspace.name);
   if (ui.role) parts.push(`角色 ${ui.role}`);
   if (ui.statusNote) parts.push(ui.statusNote);
   ui.refs.sub.textContent = parts.join(' · ');
 }
 
-/* ------------------------------------------------------------ 渲染 */
+/* ------------------------------------------------------------ 侧栏（清单与标签） */
 
-function renderFilters() {
-  const items = [{ id: ALL, label: '全部' }, ...ui.lists.map((l) => ({ id: l.id, label: l.name }))];
-  const tags = ui.tags.map((t) => ({ id: `tag:${t.id}`, label: `#${t.name}` }));
-  const all = [...items, ...tags];
-  ui.refs.filters.innerHTML = all
-    .map((item) => {
-      const active = ui.filter === item.id;
-      const style = active
-        ? ' style="background:var(--color-primary);border-color:var(--color-primary);color:var(--color-card)"'
-        : '';
-      return `<button class="chip" type="button" data-filter="${escapeHtml(item.id)}"${style}>${escapeHtml(item.label)}</button>`;
-    })
-    .join('');
+function sideItem(filter, label, count, color) {
+  const active = ui.filter === filter ? ' active' : '';
+  const dot = color
+    ? `<span class="side-dot" style="background:${escapeHtml(color)}"></span>`
+    : '<span class="side-dot"></span>';
+  return `<button class="nav-item${active}" type="button" data-filter="${escapeHtml(filter)}">
+    ${dot}
+    <span class="side-label">${escapeHtml(label)}</span>
+    <span class="nav-count">${count}</span>
+  </button>`;
+}
+
+function renderSidebar() {
+  const sidebar = document.getElementById('sidebar');
+  if (!sidebar) return;
+  const openTasks = ui.tasks.filter((t) => t.status !== 'done');
+  const countList = (listId) =>
+    openTasks.filter((t) => (listId === ALL ? true : t.list_id === listId)).length;
+  const countTag = (tagId) => openTasks.filter((t) => (t.tag_ids ?? []).includes(tagId)).length;
+  const parts = [];
+  parts.push('<div class="nav-group"><div class="nav-title">清单</div>');
+  parts.push(sideItem(ALL, '全部', countList(ALL)));
+  for (const list of ui.lists) {
+    parts.push(sideItem(list.id, list.name, countList(list.id), list.color));
+  }
+  parts.push('</div>');
+  if (ui.tags.length) {
+    parts.push('<div class="nav-group"><div class="nav-title">标签</div>');
+    for (const tag of ui.tags) {
+      parts.push(sideItem(`tag:${tag.id}`, `#${tag.name}`, countTag(tag.id), tag.color));
+    }
+    parts.push('</div>');
+  }
+  sidebar.innerHTML = parts.join('');
+  sidebar.querySelectorAll('[data-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ui.filter = btn.dataset.filter;
+      renderSidebar();
+      renderList();
+      renderSub();
+    });
+  });
 }
 
 function hasStarted(task) {
@@ -209,6 +257,14 @@ function hasStarted(task) {
 
 function visibleTasks() {
   let tasks = ui.tasks;
+  const keyword = (ui.search || '').trim().toLowerCase();
+  if (keyword) {
+    tasks = tasks.filter(
+      (t) =>
+        (t.title || '').toLowerCase().includes(keyword) ||
+        (t.notes || '').toLowerCase().includes(keyword),
+    );
+  }
   if (ui.filter.startsWith('tag:')) {
     const tagId = ui.filter.slice(4);
     tasks = tasks.filter((t) => (t.tag_ids ?? []).includes(tagId));
@@ -225,15 +281,22 @@ function priorityLabel(priority) {
 function taskHtml(task) {
   const done = task.status === 'done';
   const meta = [];
-  if (task.due_at) meta.push(`截止 ${escapeHtml(fmtDate(task.due_at))}`);
-  if (task.priority !== 'mid') meta.push(`优先级 ${priorityLabel(task.priority)}`);
+  if (task.due_at) meta.push(`${escapeHtml(fmtDate(task.due_at))} 截止`);
+  if (task.remind_at) meta.push(`提醒 ${escapeHtml(fmtDate(task.remind_at))}`);
   if (task.notes) meta.push('有备注');
+  const listName = ui.lists.find((l) => l.id === task.list_id)?.name;
+  if (listName) meta.push(escapeHtml(listName));
+  const tags = (task.tag_ids ?? [])
+    .map((id) => ui.tags.find((t) => t.id === id))
+    .filter(Boolean)
+    .map((tag) => `<span class="task-tag">#${escapeHtml(tag.name)}</span>`)
+    .join('');
   return `
     <div class="task" data-task="${escapeHtml(task.id)}">
       <button class="task-check${done ? ' done' : ''}" type="button" data-toggle="${escapeHtml(task.id)}" aria-label="${done ? '取消完成' : '完成'}">${done ? '✓' : ''}</button>
       <div class="task-body">
         <div class="task-title${done ? ' done' : ''}">${escapeHtml(task.title || '未命名任务')}</div>
-        ${meta.length ? `<div class="task-meta">${meta.join(' · ')}</div>` : ''}
+        ${meta.length || tags ? `<div class="task-meta">${meta.join(' · ')}${tags}</div>` : ''}
       </div>
       ${task.priority && task.priority !== 'mid' ? `<span class="priority-dot ${escapeHtml(task.priority)}" title="优先级 ${priorityLabel(task.priority)}"></span>` : ''}
     </div>`;
@@ -244,12 +307,24 @@ function groupHtml(title, tasks) {
   return `<div class="group-head"><span class="group-title">${escapeHtml(title)}</span><span class="muted">${tasks.length}</span></div>${tasks.map(taskHtml).join('')}`;
 }
 
+function renderProgress(openCount, doneCount) {
+  if (!ui.refs.progress) return;
+  const total = openCount + doneCount;
+  const percent = total ? Math.round((doneCount / total) * 100) : 0;
+  ui.refs.progress.innerHTML = `
+    <div class="progress-main">
+      <div class="progress-label"><span>今日进度</span><span class="progress-value">${doneCount} / ${total} 完成 · ${percent}%</span></div>
+      <div class="progress-bar"><div class="progress-fill" style="width:${percent}%"></div></div>
+    </div>`;
+}
+
 function renderList() {
   const tasks = visibleTasks();
   const open = tasks.filter((t) => t.status !== 'done');
   const today = open.filter((t) => hasStarted(t));
   const later = open.filter((t) => !hasStarted(t));
   const done = tasks.filter((t) => t.status === 'done');
+  renderProgress(open.length, done.length);
   const parts = [
     groupHtml('今天', today),
     groupHtml('即将到来', later),
@@ -329,6 +404,7 @@ function priorityOptions(selected) {
 function closeDrawer() {
   ui.refs.drawer.hidden = true;
   ui.refs.drawer.innerHTML = '';
+  ui.refs.page?.classList.remove('has-drawer');
   ui.editing = null;
   ui.creating = false;
 }
@@ -342,6 +418,7 @@ function openCreate() {
   ui.editing = null;
   const drawer = ui.refs.drawer;
   drawer.hidden = false;
+  ui.refs.page?.classList.add('has-drawer');
   drawer.innerHTML = `
     <div class="drawer-head">
       <h2 class="card-title">新建任务</h2>
@@ -423,6 +500,7 @@ function openEdit(task) {
   ui.creating = false;
   const drawer = ui.refs.drawer;
   drawer.hidden = false;
+  ui.refs.page?.classList.add('has-drawer');
   drawer.innerHTML = `
     <div class="drawer-head">
       <h2 class="card-title">任务详情</h2>
@@ -441,15 +519,13 @@ function openEdit(task) {
         <label class="field-label" for="drawer-priority">优先级</label>
         <select class="select" id="drawer-priority">${priorityOptions(task.priority)}</select>
       </div>
-      <div class="field-row">
-        <div class="field grow">
-          <label class="field-label" for="drawer-start">开始时间</label>
-          <input class="input" id="drawer-start" type="datetime-local" value="${toLocalInput(task.start_at)}" />
-        </div>
-        <div class="field grow">
-          <label class="field-label" for="drawer-due">截止时间</label>
-          <input class="input" id="drawer-due" type="datetime-local" value="${toLocalInput(task.due_at)}" />
-        </div>
+      <div class="field">
+        <label class="field-label" for="drawer-start">开始时间</label>
+        <input class="input" id="drawer-start" type="datetime-local" value="${toLocalInput(task.start_at)}" />
+      </div>
+      <div class="field">
+        <label class="field-label" for="drawer-due">截止时间</label>
+        <input class="input" id="drawer-due" type="datetime-local" value="${toLocalInput(task.due_at)}" />
       </div>
       <div class="field">
         <label class="field-label" for="drawer-notes">备注</label>
