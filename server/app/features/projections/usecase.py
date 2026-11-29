@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.core_domain.projection import build_projection
 from app.core_domain.errors import AppError
+from app.core_domain.projection import build_projection
 from app.db import ops as ops_repo
 from app.features.auth.port import ServicesPort as Services
 from app.features.projections.schemas import (
