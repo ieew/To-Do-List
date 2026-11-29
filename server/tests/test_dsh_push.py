@@ -492,7 +492,8 @@ async def test_revoked_device_is_kicked_and_cannot_reconnect(client: AsyncClient
     assert again.json()["error"]["code"] == "device_revoked"
 
     listed = await client.get("/v1/dsh/devices", headers=auth(token))
-    assert listed.json()["devices"][0]["revoked"] is True
+    # 已吊销设备不再出现在设备列表里（吊销记录保留在库中用于拒绝重连）
+    assert listed.json()["devices"] == []
 
 
 # ---------------------------------------------------------------- 状态 / admin / 隔离

@@ -31,10 +31,12 @@ async def get_device(conn: aiosqlite.Connection, device_id: str) -> aiosqlite.Ro
 
 
 async def list_devices(conn: aiosqlite.Connection, user_id: str) -> list[aiosqlite.Row]:
+    # 已吊销的设备不再出现在任何列表里（吊销记录仍保留在库中，
+    # 供 broker 拒绝重连与凭证续期判定，只是不再展示、也不再作为投递目标）。
     cursor = await conn.execute(
         """
         SELECT * FROM dsh_devices
-        WHERE user_id = ?
+        WHERE user_id = ? AND revoked = 0
         ORDER BY created_at DESC
         """,
         (user_id,),
