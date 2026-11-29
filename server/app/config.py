@@ -36,7 +36,10 @@ class ServerSettings(BaseSettings):
     default_workspace_name: str = "我的空间"
 
     backup_dir: Path = Field(default=Path("./data/backups"))
-    auth_rate_limit: int = 10
+    # 鉴权接口（/v1/auth/*，含登录/注册/刷新令牌）按 IP 的滑动窗口限额：200 次/分钟。
+    # 2026-11-29 按用户要求从 10 放宽 20 倍——Web 面板每次操作都会刷新令牌，10 次/分钟
+    # 太紧，正常使用就会报「操作过于频繁」。仍保留兜底，防止暴力猜密码。
+    auth_rate_limit: int = 200
     log_level: str = "info"
 
     bind_host: str = "127.0.0.1"
