@@ -1,0 +1,522 @@
+/* Web 待办：在线模式。读服务端投影、写 op 直推，MQTT 推送触发刷新。 */
+import { state, api, escapeHtml, fmtDate, toast, setSyncState } from './core.js';
+import { createChannel } from './mqtt.js';
+
+const ALL = 'all';
+const COMPLETED_PAGE = 5;
+const PRIORITY_LABEL = { high: '高', mid: '中', low: '低' };
+
+const ui = {
+  filter: ALL,
+  lists: [],
+  tags: [],
+  tasks: [],
+  role: '',
+  completedTotal: 0,
+  completedShown: COMPLETED_PAGE,
+  loading: false,
+  channel: null,
+  syncTimer: null,
+  editing: null,
+  creating: false,
+  refs: null,
+  statusNote: '',
+};
+
+/* ------------------------------------------------------------ HLC 与 op */
+
+let hlc = { physical: 0, counter: 0 };
+
+function nextHlc() {
+  const now = Date.now();
+  if (now > hlc.physical) {
+    hlc = { physical: now, counter: 0 };
+  } else {
+    hlc = { physical: hlc.physical, counter: hlc.counter + 1 };
+  }
+  return { physical_ms: hlc.physical, counter: hlc.counter, node_id: state.deviceId };
+}
+
+function makeOp(entityType, entityId, operation, field, value) {
+  return {
+    op_id: crypto.randomUUID(),
+    workspace_id: state.workspaceId,
+    entity_type: entityType,
+    entity_id: entityId,
+    actor_id: state.user.user_id,
+    device_id: state.deviceId,
+    operation,
+    field,
+    value,
+    hlc: nextHlc(),
+    source: 'human',
+  };
+}
+
+async function pushOps(ops) {
+  const res = await api.post('/v1/sync/push', { device_id: state.deviceId, ops });
+  const rejected = (res?.results ?? []).find((r) => r.status === 'rejected');
+  if (rejected) {
+    const message = rejected.error?.message || rejected.error?.code || '服务端拒绝了本次修改';
+    throw new Error(message);
+  }
+  return res;
+}
+
+/* ------------------------------------------------------------ 页面骨架 */
+
+function shellHtml() {
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">待办</h1>
+        <p class="page-sub" id="todo-sub">—</p>
+      </div>
+      <div class="field-row">
+        <button class="btn btn-ghost" id="todo-refresh" type="button">刷新</button>
+        <button class="btn btn-primary" id="todo-new" type="button">新建任务</button>
+      </div>
+    </div>
+    <div class="field-row" id="todo-filters"></div>
+    <div class="todo-layout">
+      <div class="todo-main" id="todo-main"><div class="empty">加载中…</div></div>
+      <aside class="drawer" id="todo-drawer" hidden></aside>
+    </div>`;
+}
+
+export async function mount(container) {
+  container.innerHTML = shellHtml();
+  ui.refs = {
+    sub: container.querySelector('#todo-sub'),
+    filters: container.querySelector('#todo-filters'),
+    main: container.querySelector('#todo-main'),
+    drawer: container.querySelector('#todo-drawer'),
+    refresh: container.querySelector('#todo-refresh'),
+    newTask: container.querySelector('#todo-new'),
+  };
+  ui.refs.refresh.addEventListener('click', () => load());
+  ui.refs.newTask.addEventListener('click', () => openCreate());
+  ui.refs.main.addEventListener('click', onListClick);
+  ui.refs.filters.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-filter]');
+    if (!btn) return;
+    ui.filter = btn.dataset.filter;
+    renderFilters();
+    renderList();
+  });
+
+  ui.channel = createChannel({
+    onState: (value) => {
+      if (value === 'on') {
+        setSyncState('on');
+        ui.statusNote = '';
+      } else if (value === 'disabled') {
+        setSyncState(null);
+        ui.statusNote = '服务器未启用推送，刷新需手动点击';
+      } else {
+        setSyncState('off');
+        ui.statusNote = '推送通道重连中…';
+      }
+      renderSub();
+    },
+    onMessage: (message) => {
+      if (message?.t !== 'sync') return;
+      const workspaces = Array.isArray(message.ws) ? message.ws : [];
+      if (workspaces.length && !workspaces.includes(state.workspaceId)) return;
+      window.clearTimeout(ui.syncTimer);
+      ui.syncTimer = window.setTimeout(() => load({ silent: true }), 400);
+    },
+    onError: () => {
+      /* 状态由 onState 呈现，这里不重复弹提示 */
+    },
+  });
+
+  await load();
+  return () => {
+    ui.channel?.close();
+    ui.channel = null;
+    window.clearTimeout(ui.syncTimer);
+    setSyncState(null);
+  };
+}
+
+/* ------------------------------------------------------------ 数据加载 */
+
+async function load({ silent = false } = {}) {
+  if (!state.workspaceId) {
+    ui.refs.main.innerHTML = '<div class="empty">当前账号没有可用工作区</div>';
+    return;
+  }
+  if (ui.loading) return;
+  ui.loading = true;
+  if (!silent) ui.refs.main.innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const query = {
+      completed_limit: Math.min(ui.completedShown, 200),
+      completed_offset: 0,
+    };
+    const data = await api.get(`/v1/projections/${encodeURIComponent(state.workspaceId)}`, query);
+    ui.lists = data.lists ?? [];
+    ui.tags = data.tags ?? [];
+    ui.tasks = data.tasks ?? [];
+    ui.role = data.role ?? '';
+    ui.completedTotal = data.completed_total ?? 0;
+    if (!ui.lists.some((l) => l.id === ui.filter) && !ui.filter.startsWith('tag:')) {
+      ui.filter = ALL;
+    }
+    renderFilters();
+    renderList();
+    renderSub();
+  } catch (err) {
+    ui.refs.main.innerHTML = `<div class="empty">加载失败：${escapeHtml(err?.message || err)}</div>`;
+    if (!silent) toast(err?.message || '加载待办失败', 'error');
+  } finally {
+    ui.loading = false;
+  }
+}
+
+function renderSub() {
+  if (!ui.refs) return;
+  const workspace = state.workspaces.find((w) => w.workspace_id === state.workspaceId);
+  const parts = [workspace?.name || '工作区'];
+  if (ui.role) parts.push(`角色 ${ui.role}`);
+  if (ui.statusNote) parts.push(ui.statusNote);
+  ui.refs.sub.textContent = parts.join(' · ');
+}
+
+/* ------------------------------------------------------------ 渲染 */
+
+function renderFilters() {
+  const items = [{ id: ALL, label: '全部' }, ...ui.lists.map((l) => ({ id: l.id, label: l.name }))];
+  const tags = ui.tags.map((t) => ({ id: `tag:${t.id}`, label: `#${t.name}` }));
+  const all = [...items, ...tags];
+  ui.refs.filters.innerHTML = all
+    .map((item) => {
+      const active = ui.filter === item.id;
+      const style = active
+        ? ' style="background:var(--color-primary);border-color:var(--color-primary);color:var(--color-card)"'
+        : '';
+      return `<button class="chip" type="button" data-filter="${escapeHtml(item.id)}"${style}>${escapeHtml(item.label)}</button>`;
+    })
+    .join('');
+}
+
+function hasStarted(task) {
+  if (!task.start_at) return true;
+  const ms = Date.parse(task.start_at);
+  return Number.isNaN(ms) ? true : ms <= Date.now();
+}
+
+function visibleTasks() {
+  let tasks = ui.tasks;
+  if (ui.filter.startsWith('tag:')) {
+    const tagId = ui.filter.slice(4);
+    tasks = tasks.filter((t) => (t.tag_ids ?? []).includes(tagId));
+  } else if (ui.filter !== ALL) {
+    tasks = tasks.filter((t) => t.list_id === ui.filter);
+  }
+  return tasks;
+}
+
+function priorityLabel(priority) {
+  return PRIORITY_LABEL[priority] || '中';
+}
+
+function taskHtml(task) {
+  const done = task.status === 'done';
+  const meta = [];
+  if (task.due_at) meta.push(`截止 ${escapeHtml(fmtDate(task.due_at))}`);
+  if (task.priority !== 'mid') meta.push(`优先级 ${priorityLabel(task.priority)}`);
+  if (task.notes) meta.push('有备注');
+  return `
+    <div class="task" data-task="${escapeHtml(task.id)}">
+      <button class="task-check${done ? ' done' : ''}" type="button" data-toggle="${escapeHtml(task.id)}" aria-label="${done ? '取消完成' : '完成'}">${done ? '✓' : ''}</button>
+      <div class="task-body">
+        <div class="task-title${done ? ' done' : ''}">${escapeHtml(task.title || '未命名任务')}</div>
+        ${meta.length ? `<div class="task-meta">${meta.join(' · ')}</div>` : ''}
+      </div>
+      ${task.priority && task.priority !== 'mid' ? `<span class="priority-dot ${escapeHtml(task.priority)}" title="优先级 ${priorityLabel(task.priority)}"></span>` : ''}
+    </div>`;
+}
+
+function groupHtml(title, tasks) {
+  if (!tasks.length) return '';
+  return `<div class="group-head"><span class="group-title">${escapeHtml(title)}</span><span class="muted">${tasks.length}</span></div>${tasks.map(taskHtml).join('')}`;
+}
+
+function renderList() {
+  const tasks = visibleTasks();
+  const open = tasks.filter((t) => t.status !== 'done');
+  const today = open.filter((t) => hasStarted(t));
+  const later = open.filter((t) => !hasStarted(t));
+  const done = tasks.filter((t) => t.status === 'done');
+  const parts = [
+    groupHtml('今天', today),
+    groupHtml('即将到来', later),
+    groupHtml('已完成', done),
+  ].filter(Boolean);
+  const remaining = Math.max(0, ui.completedTotal - Math.min(done.length, ui.completedTotal));
+  const more =
+    ui.completedTotal > done.length
+      ? `<button class="btn btn-ghost btn-sm" id="todo-more" type="button">加载更多已完成（还有 ${remaining} 个）</button>`
+      : '';
+  ui.refs.main.innerHTML = parts.length
+    ? parts.join('') + more
+    : '<div class="empty">还没有任务。点击右上角「新建任务」开始。</div>';
+  const moreBtn = ui.refs.main.querySelector('#todo-more');
+  if (moreBtn) {
+    moreBtn.addEventListener('click', async () => {
+      ui.completedShown += COMPLETED_PAGE;
+      await load();
+    });
+  }
+}
+
+/* ------------------------------------------------------------ 交互 */
+
+function findTask(taskId) {
+  return ui.tasks.find((t) => t.id === taskId) || null;
+}
+
+async function onListClick(event) {
+  const toggle = event.target.closest('[data-toggle]');
+  if (toggle) {
+    event.stopPropagation();
+    const task = findTask(toggle.dataset.toggle);
+    if (!task) return;
+    toggle.disabled = true;
+    try {
+      const next = task.status === 'done' ? 'todo' : 'done';
+      await pushOps([makeOp('task', task.id, 'set', 'status', next)]);
+      await load({ silent: true });
+    } catch (err) {
+      toast(err?.message || '修改状态失败', 'error');
+    } finally {
+      toggle.disabled = false;
+    }
+    return;
+  }
+  const item = event.target.closest('[data-task]');
+  if (item) openEdit(findTask(item.dataset.task));
+}
+
+function toLocalInput(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fromLocalInput(value) {
+  if (!value) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function listOptions(selected) {
+  return ui.lists
+    .map((l) => `<option value="${escapeHtml(l.id)}"${l.id === selected ? ' selected' : ''}>${escapeHtml(l.name)}</option>`)
+    .join('');
+}
+
+function priorityOptions(selected) {
+  return ['high', 'mid', 'low']
+    .map((p) => `<option value="${p}"${p === selected ? ' selected' : ''}>${PRIORITY_LABEL[p]}</option>`)
+    .join('');
+}
+
+function closeDrawer() {
+  ui.refs.drawer.hidden = true;
+  ui.refs.drawer.innerHTML = '';
+  ui.editing = null;
+  ui.creating = false;
+}
+
+function openCreate() {
+  if (!ui.lists.length) {
+    toast('当前工作区还没有清单', 'error');
+    return;
+  }
+  ui.creating = true;
+  ui.editing = null;
+  const drawer = ui.refs.drawer;
+  drawer.hidden = false;
+  drawer.innerHTML = `
+    <div class="drawer-head">
+      <h2 class="card-title">新建任务</h2>
+      <button class="btn btn-ghost btn-sm" id="drawer-close" type="button">关闭</button>
+    </div>
+    <div class="drawer-body">
+      <div class="field">
+        <label class="field-label" for="drawer-title">标题</label>
+        <input class="input" id="drawer-title" maxlength="500" autocomplete="off" />
+      </div>
+      <div class="field">
+        <label class="field-label" for="drawer-list">清单</label>
+        <select class="select" id="drawer-list">${listOptions(ui.lists[0].id)}</select>
+      </div>
+      <div class="field">
+        <label class="field-label" for="drawer-priority">优先级</label>
+        <select class="select" id="drawer-priority">${priorityOptions('mid')}</select>
+      </div>
+      <div class="field">
+        <label class="field-label" for="drawer-notes">备注</label>
+        <textarea class="textarea" id="drawer-notes" maxlength="20000"></textarea>
+      </div>
+      <button class="btn btn-primary btn-block" id="drawer-save" type="button">创建</button>
+    </div>`;
+  drawer.querySelector('#drawer-close').addEventListener('click', closeDrawer);
+  drawer.querySelector('#drawer-save').addEventListener('click', submitCreate);
+  const input = drawer.querySelector('#drawer-title');
+  input.focus();
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      submitCreate();
+    }
+  });
+}
+
+async function submitCreate() {
+  const drawer = ui.refs.drawer;
+  const title = drawer.querySelector('#drawer-title').value.trim();
+  if (!title) {
+    toast('请填写任务标题', 'error');
+    return;
+  }
+  const listId = drawer.querySelector('#drawer-list').value;
+  const priority = drawer.querySelector('#drawer-priority').value;
+  const notes = drawer.querySelector('#drawer-notes').value;
+  const now = new Date().toISOString();
+  const order = Math.max(0, ...ui.tasks.map((t) => Number(t.order) || 0)) + 1;
+  const taskId = `task-${crypto.randomUUID().slice(0, 8)}`;
+  const ops = [
+    makeOp('task', taskId, 'set', '__created', now),
+    makeOp('task', taskId, 'set', 'title', title),
+    makeOp('task', taskId, 'set', 'notes', notes),
+    makeOp('task', taskId, 'set', 'start_at', now),
+    makeOp('task', taskId, 'set', 'due_at', null),
+    makeOp('task', taskId, 'set', 'remind_at', null),
+    makeOp('task', taskId, 'set', 'priority', priority),
+    makeOp('task', taskId, 'set', 'status', 'todo'),
+    makeOp('task', taskId, 'set', 'list_id', listId),
+    makeOp('task', taskId, 'set', 'order', order),
+  ];
+  const save = drawer.querySelector('#drawer-save');
+  save.disabled = true;
+  try {
+    await pushOps(ops);
+    closeDrawer();
+    await load({ silent: true });
+    toast('任务已创建');
+  } catch (err) {
+    toast(err?.message || '创建失败', 'error');
+  } finally {
+    save.disabled = false;
+  }
+}
+
+function openEdit(task) {
+  if (!task) return;
+  ui.editing = task;
+  ui.creating = false;
+  const drawer = ui.refs.drawer;
+  drawer.hidden = false;
+  drawer.innerHTML = `
+    <div class="drawer-head">
+      <h2 class="card-title">任务详情</h2>
+      <button class="btn btn-ghost btn-sm" id="drawer-close" type="button">关闭</button>
+    </div>
+    <div class="drawer-body">
+      <div class="field">
+        <label class="field-label" for="drawer-title">标题</label>
+        <input class="input" id="drawer-title" maxlength="500" value="${escapeHtml(task.title || '')}" autocomplete="off" />
+      </div>
+      <div class="field">
+        <label class="field-label" for="drawer-list">清单</label>
+        <select class="select" id="drawer-list">${listOptions(task.list_id)}</select>
+      </div>
+      <div class="field">
+        <label class="field-label" for="drawer-priority">优先级</label>
+        <select class="select" id="drawer-priority">${priorityOptions(task.priority)}</select>
+      </div>
+      <div class="field-row">
+        <div class="field grow">
+          <label class="field-label" for="drawer-start">开始时间</label>
+          <input class="input" id="drawer-start" type="datetime-local" value="${toLocalInput(task.start_at)}" />
+        </div>
+        <div class="field grow">
+          <label class="field-label" for="drawer-due">截止时间</label>
+          <input class="input" id="drawer-due" type="datetime-local" value="${toLocalInput(task.due_at)}" />
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="drawer-notes">备注</label>
+        <textarea class="textarea" id="drawer-notes" maxlength="20000">${escapeHtml(task.notes || '')}</textarea>
+      </div>
+      <div class="field-row">
+        <button class="btn btn-primary" id="drawer-save" type="button">保存</button>
+        <button class="btn btn-danger" id="drawer-delete" type="button">删除</button>
+      </div>
+    </div>`;
+  drawer.querySelector('#drawer-close').addEventListener('click', closeDrawer);
+  drawer.querySelector('#drawer-save').addEventListener('click', submitEdit);
+  drawer.querySelector('#drawer-delete').addEventListener('click', deleteTask);
+}
+
+async function submitEdit() {
+  const task = ui.editing;
+  if (!task) return;
+  const drawer = ui.refs.drawer;
+  const title = drawer.querySelector('#drawer-title').value.trim();
+  if (!title) {
+    toast('请填写任务标题', 'error');
+    return;
+  }
+  const listId = drawer.querySelector('#drawer-list').value;
+  const priority = drawer.querySelector('#drawer-priority').value;
+  const notes = drawer.querySelector('#drawer-notes').value;
+  const startAt = fromLocalInput(drawer.querySelector('#drawer-start').value);
+  const dueAt = fromLocalInput(drawer.querySelector('#drawer-due').value);
+  const ops = [];
+  const maybe = (field, value, current) => {
+    if (value !== current) ops.push(makeOp('task', task.id, 'set', field, value));
+  };
+  maybe('title', title, task.title || '');
+  maybe('list_id', listId, task.list_id);
+  maybe('priority', priority, task.priority);
+  maybe('notes', notes, task.notes || '');
+  maybe('start_at', startAt, task.start_at || null);
+  maybe('due_at', dueAt, task.due_at || null);
+  if (!ops.length) {
+    toast('没有需要保存的修改');
+    return;
+  }
+  const save = drawer.querySelector('#drawer-save');
+  save.disabled = true;
+  try {
+    await pushOps(ops);
+    closeDrawer();
+    await load({ silent: true });
+    toast('已保存');
+  } catch (err) {
+    toast(err?.message || '保存失败', 'error');
+  } finally {
+    save.disabled = false;
+  }
+}
+
+async function deleteTask() {
+  const task = ui.editing;
+  if (!task) return;
+  if (!window.confirm('删除后该任务会从所有设备上消失，确认删除？')) return;
+  try {
+    await pushOps([makeOp('task', task.id, 'set', '__deleted', true)]);
+    closeDrawer();
+    await load({ silent: true });
+    toast('任务已删除');
+  } catch (err) {
+    toast(err?.message || '删除失败', 'error');
+  }
+}

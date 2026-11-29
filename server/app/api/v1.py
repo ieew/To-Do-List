@@ -10,11 +10,13 @@ from fastapi.responses import JSONResponse
 from app.api.deps import get_services
 from app.core_domain.errors import error_payload
 from app.db import ops as ops_repo
+from app.features.admin.handler import router as admin_router
 from app.features.auth.handler import router as auth_router
 from app.features.auth.handler import workspaces_router
 from app.features.backup.handler import router as backup_router
 from app.features.dsh.handler import router as dsh_router
 from app.features.history.handler import router as history_router
+from app.features.projections.handler import router as projections_router
 from app.features.sync_pull.handler import router as pull_router
 from app.features.sync_push.handler import router as push_router
 from app.features.workspace_member.handler import router as workspace_router
@@ -54,7 +56,9 @@ router.include_router(push_router)
 router.include_router(pull_router)
 router.include_router(workspace_router)
 router.include_router(history_router)
+router.include_router(projections_router)
 router.include_router(backup_router)
 router.include_router(dsh_router)
+router.include_router(admin_router)
 
 __all__ = ["router", "error_payload"]

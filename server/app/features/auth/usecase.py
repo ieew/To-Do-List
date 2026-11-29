@@ -19,6 +19,7 @@ from app.infra.security import (
     hash_password,
     new_id,
     new_opaque_token,
+    normalize_invite_code,
     sha256_hex,
     verify_password,
 )
@@ -184,7 +185,34 @@ def _clean_register(payload: RegisterRequest, services: Services) -> dict[str, A
         "workspace_name": workspace_name,
         "device_id": device_id,
         "password": payload.password,
+        "invite_code": payload.invite_code,
     }
+
+
+async def _consume_invite(
+    conn: aiosqlite.Connection, raw_code: str, user_id: str, at_ms: int
+) -> None:
+    """在注册事务内校验并占用邀请码；失败抛 AppError，注册整体回滚。"""
+    code = normalize_invite_code(raw_code)
+    if not code:
+        raise AppError("invite_required")
+    cursor = await conn.execute("SELECT * FROM invite_codes WHERE code = ?", (code,))
+    row = await cursor.fetchone()
+    await cursor.close()
+    if row is None or row["revoked_at"] is not None:
+        raise AppError("invalid_invite_code")
+    if row["used_at"] is not None:
+        raise AppError("invite_already_used")
+    if row["expires_at"] is not None and int(row["expires_at"]) <= at_ms:
+        raise AppError("invite_expired")
+    cursor = await conn.execute(
+        "UPDATE invite_codes SET used_by = ?, used_at = ? "
+        "WHERE code_id = ? AND used_at IS NULL",
+        (user_id, at_ms, row["code_id"]),
+    )
+    if cursor.rowcount == 0:
+        raise AppError("invite_already_used")
+    await cursor.close()
 
 
 async def register(services: Services, payload: RegisterRequest) -> dict[str, Any]:
@@ -198,12 +226,25 @@ async def register(services: Services, payload: RegisterRequest) -> dict[str, An
         if clean["email"] and await _fetch_user_by_email(conn, clean["email"]) is not None:
             raise AppError("email_taken")
 
+        cursor = await conn.execute("SELECT COUNT(*) FROM users")
+        row = await cursor.fetchone()
+        await cursor.close()
+        users_total = int(row[0]) if row else 0
+
         user_id = await _unique_id(conn, "users", "user_id", "u")
+        is_admin = 0
+        if users_total == 0:
+            # 空库：首个注册者免邀请码，并直接成为管理员。
+            is_admin = 1
+        else:
+            await _consume_invite(conn, clean["invite_code"] or "", user_id, at_ms)
+
         workspace_id = await _unique_id(conn, "workspaces", "workspace_id", "ws")
         await conn.execute(
             """
-            INSERT INTO users (user_id, username, email, display_name, password_hash, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO users (
+                user_id, username, email, display_name, password_hash, created_at, is_admin
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user_id,
@@ -212,6 +253,7 @@ async def register(services: Services, payload: RegisterRequest) -> dict[str, An
                 clean["display_name"],
                 password_hash,
                 at_ms,
+                is_admin,
             ),
         )
         await seed_new_workspace(
@@ -243,6 +285,8 @@ async def login(services: Services, payload: LoginRequest) -> dict[str, Any]:
         row = await _fetch_user_by_username(conn, username)
     if row is None:
         raise AppError("invalid_credentials")
+    if int(row["disabled"]) != 0:
+        raise AppError("account_disabled")
     verified = await asyncio.to_thread(verify_password, payload.password, row["password_hash"])
     if not verified:
         raise AppError("invalid_credentials")
@@ -339,3 +383,111 @@ async def workspaces(services: Services, user_id: str) -> dict[str, Any]:
     async with services.read.acquire() as conn:
         items = await list_workspaces(conn, user_id)
     return {"workspaces": items}
+
+
+async def capabilities(services: Services, user_id: str) -> dict[str, Any]:
+    async with services.read.acquire() as conn:
+        row = await fetch_user(conn, user_id)
+    if row is None:
+        raise AppError("unauthorized")
+    return {
+        "user_id": row["user_id"],
+        "username": row["username"],
+        "is_admin": int(row["is_admin"]) != 0,
+        "disabled": int(row["disabled"]) != 0,
+    }
+
+
+async def sessions(services: Services, user_id: str) -> dict[str, Any]:
+    """按刷新令牌家族聚合的登录会话（最近 50 个）。"""
+    at_ms = now_ms()
+    async with services.read.acquire() as conn:
+        cursor = await conn.execute(
+            """
+            SELECT family_id,
+                   MAX(device_id) AS device_id,
+                   MIN(issued_at) AS created_at,
+                   MAX(issued_at) AS last_used_at,
+                   MAX(expires_at) AS expires_at,
+                   SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? THEN 1 ELSE 0 END) AS active
+            FROM refresh_tokens
+            WHERE user_id = ?
+            GROUP BY family_id
+            ORDER BY MAX(issued_at) DESC
+            LIMIT 50
+            """,
+            (at_ms, user_id),
+        )
+        rows = await cursor.fetchall()
+        await cursor.close()
+    return {
+        "sessions": [
+            {
+                "family_id": row["family_id"],
+                "device_id": row["device_id"],
+                "created_at": _iso_from_ms(int(row["created_at"])),
+                "last_used_at": _iso_from_ms(int(row["last_used_at"])),
+                "expires_at": _iso_from_ms(int(row["expires_at"])),
+                "active": int(row["active"]) > 0,
+            }
+            for row in rows
+        ]
+    }
+
+
+async def revoke_session(services: Services, user_id: str, family_id: str) -> None:
+    at_ms = now_ms()
+
+    async def txn(conn: aiosqlite.Connection) -> None:
+        cursor = await conn.execute(
+            "UPDATE refresh_tokens SET revoked_at = ? "
+            "WHERE user_id = ? AND family_id = ? AND revoked_at IS NULL",
+            (at_ms, user_id, family_id),
+        )
+        affected = cursor.rowcount
+        await cursor.close()
+        if affected == 0:
+            raise AppError("session_not_found")
+
+    await services.writer.submit(txn)
+
+
+async def ensure_bootstrap_admin(services: Services) -> str | None:
+    """启动时保证至少有一个管理员；返回被提升的 user_id（无需变更时 None）。"""
+    preferred = (services.settings.bootstrap_admin or "").strip()
+
+    async def txn(conn: aiosqlite.Connection) -> str | None:
+        cursor = await conn.execute("SELECT COUNT(*) FROM users")
+        row = await cursor.fetchone()
+        await cursor.close()
+        if not row or int(row[0]) == 0:
+            return None
+
+        cursor = await conn.execute("SELECT user_id FROM users WHERE is_admin = 1 LIMIT 1")
+        row = await cursor.fetchone()
+        await cursor.close()
+        if row is not None:
+            return None
+
+        target: str | None = None
+        if preferred:
+            cursor = await conn.execute(
+                "SELECT user_id FROM users WHERE username = ? COLLATE NOCASE", (preferred,)
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+            if row is not None:
+                target = str(row["user_id"])
+        if target is None:
+            cursor = await conn.execute(
+                "SELECT user_id FROM users ORDER BY created_at ASC, user_id ASC LIMIT 1"
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+            target = str(row["user_id"]) if row is not None else None
+        if target is None:
+            return None
+        await conn.execute("UPDATE users SET is_admin = 1 WHERE user_id = ?", (target,))
+        return target
+
+    return await services.writer.submit(txn)

@@ -7,9 +7,11 @@ from httpx import AsyncClient
 from .conftest import auth, register_user
 
 
-async def create_app(client: AsyncClient, token: str, name: str = "nas-脚本") -> dict:
+async def create_app(
+    client: AsyncClient, token: str, name: str = "nas-脚本", scope: str = "both"
+) -> dict:
     response = await client.post(
-        "/v1/dsh/apps", json={"name": name}, headers=auth(token)
+        "/v1/dsh/apps", json={"name": name, "scope": scope}, headers=auth(token)
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -86,3 +88,30 @@ async def test_revoked_app_cannot_push(client: AsyncClient) -> None:
         client, app["token"], {"kind": "notify", "payload": {"title": "应该被拒"}}
     )
     assert rejected.status_code == 401
+
+
+async def test_app_scope_limits_notify_and_clip(client: AsyncClient) -> None:
+    user = await register_user(client, username="appscope")
+    token = user["tokens"]["access_token"]
+
+    notify_app = await create_app(client, token, name="只通知", scope="notify")
+    assert notify_app["scope"] == "notify"
+    clipped = await push_with_app(
+        client, notify_app["token"], {"kind": "clip", "payload": {"text": "hi"}}
+    )
+    assert clipped.status_code == 403
+
+    clip_app = await create_app(client, token, name="只剪贴板", scope="clipboard")
+    assert clip_app["scope"] == "clipboard"
+    denied = await push_with_app(
+        client, clip_app["token"], {"kind": "notify", "payload": {"title": "x"}}
+    )
+    assert denied.status_code == 403
+
+    # 剪贴板接口本身也接受应用令牌，并按 scope 校验。
+    denied_clip = await client.post(
+        "/v1/dsh/clip",
+        json={"text": "hi"},
+        headers={"Authorization": f"Bearer {notify_app['token']}"},
+    )
+    assert denied_clip.status_code == 403

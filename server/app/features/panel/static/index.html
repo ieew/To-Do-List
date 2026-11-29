@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>待办 · Web 面板</title>
+    <link rel="stylesheet" href="/panel/static/tokens.css" />
+    <link rel="stylesheet" href="/panel/static/app.css" />
+  </head>
+  <body>
+    <div id="app" hidden>
+      <header class="topbar">
+        <div class="brand">待办<span> · Web 面板</span></div>
+        <div class="topbar-right">
+          <span id="sync-dot" class="sync-dot" title="推送通道未连接"></span>
+          <span id="topbar-user" class="topbar-user"></span>
+          <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">退出</button>
+        </div>
+      </header>
+      <div class="shell">
+        <nav id="sidebar" class="sidebar"></nav>
+        <main id="content" class="content"></main>
+      </div>
+    </div>
+
+    <div id="login-layer" class="login-layer">
+      <form id="login-form" class="login-card" novalidate>
+        <div>
+          <h1 class="login-title">待办</h1>
+          <p class="login-sub">登录后管理待办、设备与推送。</p>
+        </div>
+        <div class="field">
+          <label class="field-label" for="login-username">用户名</label>
+          <input
+            id="login-username"
+            class="input"
+            name="username"
+            autocomplete="username"
+            autocapitalize="off"
+            spellcheck="false"
+            required
+          />
+        </div>
+        <div class="field">
+          <label class="field-label" for="login-password">密码</label>
+          <input
+            id="login-password"
+            class="input"
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <div id="login-invite-field" class="field" hidden>
+          <label class="field-label" for="login-invite">邀请码</label>
+          <input
+            id="login-invite"
+            class="input"
+            name="invite"
+            placeholder="INV-XXXX-XXXX-XXXX-XXXX"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+          />
+        </div>
+        <div id="login-error" class="login-error" hidden></div>
+        <button id="login-submit" class="btn btn-primary btn-block" type="submit">登录</button>
+        <button id="login-toggle" class="login-toggle" type="button">
+          还没有账号？用邀请码注册
+        </button>
+      </form>
+    </div>
+
+    <div id="toast-layer" class="toast-layer"></div>
+    <script type="module" src="/panel/static/core.js"></script>
+  </body>
+</html>

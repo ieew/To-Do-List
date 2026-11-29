@@ -19,6 +19,7 @@ from app.features.dsh import usecase
 from app.features.dsh.schemas import (
     AckRequest,
     AppCreateRequest,
+    AppRenameRequest,
     ClipRequest,
     CredentialRefreshRequest,
     PushRequest,
@@ -36,7 +37,8 @@ router = APIRouter(prefix="/dsh", tags=["dsh"])
 class _Identity:
     user_id: str
     device_id: str | None
-    scope: Literal["user", "device"]
+    scope: Literal["user", "device", "app"]
+    app_scope: str | None = None
 
 
 async def get_dsh_identity(
@@ -67,6 +69,12 @@ async def get_dsh_identity(
                 )
             except AppError:
                 pass
+            # 长期应用令牌（dshapp_*）也可以发剪贴板，但只能按自身的 scope 使用。
+            found = await dsh_apps.resolve_scoped(services, token)
+            if found is not None:
+                return _Identity(
+                    user_id=found[0], device_id=None, scope="app", app_scope=found[1]
+                )
     raise AppError("unauthorized")
 
 
@@ -137,11 +145,14 @@ async def push(
             raise AppError("unauthorized")
         # 应用长期凭证（§13 Q4）：持 token 即可代表所属用户推送。
         # 先于 JWT 解析尝试，因为 dshapp_* 不是 JWT；不设配额，即推即达。
-        app_user = await dsh_apps.resolve(services, token)
-        if app_user is not None:
+        app_found = await dsh_apps.resolve_scoped(services, token)
+        if app_found is not None:
             app_authed = True
             await dsh_apps.touch(services, token)
-            user_id = app_user
+            user_id, app_scope = app_found
+            needed = "clipboard" if payload.kind == "clip" else "notify"
+            if app_scope not in {"both", needed}:
+                raise AppError("forbidden", message="该令牌没有执行此操作的权限")
         else:
             user_id = decode_access_token(services.settings.jwt_secret, token)
         if payload.user_id and payload.user_id != user_id:
@@ -159,6 +170,9 @@ async def clip(
 ) -> dict:
     # 设备票据：来源就是票据里的设备，显式 device_id 只是它的副本。
     # 登录用户：device_id 是**目标**设备（对端 CLI/网页要发给某台手机），不是来源。
+    # 应用令牌：只能按 scope 发剪贴板，没有来源设备。
+    if identity.scope == "app" and identity.app_scope not in {"both", "clipboard"}:
+        raise AppError("forbidden", message="该令牌没有执行此操作的权限")
     source = identity.device_id
     if source:
         if payload.device_id and payload.device_id != source:
@@ -229,12 +243,24 @@ async def create_app(
     payload: AppCreateRequest, services: Container, user_id: CurrentUser
 ) -> dict:
     """创建长期推送凭证。明文 token **只在这一次响应里出现**，之后只能撤销重建。"""
-    return await dsh_apps.create(services, user_id=user_id, name=payload.name)
+    return await dsh_apps.create(
+        services, user_id=user_id, name=payload.name, scope=payload.scope
+    )
 
 
 @router.get("/apps")
 async def list_apps(services: Container, user_id: CurrentUser) -> dict:
     return {"apps": await dsh_apps.list_for_user(services, user_id)}
+
+
+@router.patch("/apps/{app_id}")
+async def rename_app(
+    app_id: str, payload: AppRenameRequest, services: Container, user_id: CurrentUser
+) -> dict:
+    result = await dsh_apps.rename(services, user_id=user_id, app_id=app_id, name=payload.name)
+    if result is None:
+        raise AppError("not_found", message="应用不存在或已撤销")
+    return result
 
 
 @router.delete("/apps/{app_id}")

@@ -168,6 +168,7 @@ class DshRuntime:
         self._reminder_task: asyncio.Task | None = None
         self._last_reminder_sweep: int | None = None
         self._reminders_fired = 0
+        self._ws_connections = 0
 
     # ------------------------------------------------------------ 生命周期
 
@@ -181,6 +182,30 @@ class DshRuntime:
 
     def mark_failed(self, exc: BaseException) -> None:
         self._error = f"{type(exc).__name__}: {exc}"[:200]
+
+    # Web 面板每条 MQTT over WS 连接占用一个 broker 会话；上限防误用。
+    _MAX_WS_CONNECTIONS = 4
+
+    @property
+    def ws_connections(self) -> int:
+        return self._ws_connections
+
+    @property
+    def can_accept_ws(self) -> bool:
+        return self.online and self._ws_connections < self._MAX_WS_CONNECTIONS
+
+    async def attach_external(self, reader: Any, writer: Any) -> None:
+        """把一条已建立的 WS 连接交给 broker（阻塞直到该会话结束）。"""
+        broker = self._broker
+        if not self.online or broker is None:
+            raise RuntimeError("dsh broker 未启用")
+        if self._ws_connections >= self._MAX_WS_CONNECTIONS:
+            raise RuntimeError("dsh broker WS 连接数已满")
+        self._ws_connections += 1
+        try:
+            await broker.external_connected(reader, writer, "external")
+        finally:
+            self._ws_connections -= 1
 
     @property
     def bound_port(self) -> int:
@@ -332,6 +357,11 @@ class DshRuntime:
             config.listeners["ipv4"] = BrokerConfig.from_dict(
                 {"listeners": {"default": self._listener_config(ipv4_bind)}}
             ).listeners["default"]
+        # Web 面板的 MQTT over WebSocket：FastAPI 侧建立连接后交给 broker 处理，
+        # 这里只登记 external listener，不额外监听端口（bind 仅用于满足 amqtt 校验）。
+        config.listeners["external"] = BrokerConfig.from_dict(
+            {"listeners": {"default": {"type": "external", "bind": "127.0.0.1:0"}}}
+        ).listeners["default"]
         return config
 
     # ------------------------------------------------------------ 鉴权 / ACL 回调
@@ -616,6 +646,7 @@ class DshRuntime:
             "error": self._error,
             "bound_port": self.bound_port,
             "devices_online": len({b.device_id for b in self._bindings.values()}),
+            "ws_connections": self._ws_connections,
             "publish_queue_depth": self._nudge_queue.qsize(),
             "publish_ms": self._publish_ms,
             "nudges_sent": self._nudges_sent,
