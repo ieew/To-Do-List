@@ -1,5 +1,5 @@
 /* Web 待办：在线模式。读服务端投影、写 op 直推，MQTT 推送触发刷新。 */
-import { state, api, escapeHtml, fmtDate, toast, setSyncState } from './core.js';
+import { state, api, escapeHtml, fmtDate, toast, setSyncState, randomId } from './core.js';
 import { createChannel } from './mqtt.js';
 
 const ALL = 'all';
@@ -39,7 +39,7 @@ function nextHlc() {
 
 function makeOp(entityType, entityId, operation, field, value) {
   return {
-    op_id: crypto.randomUUID(),
+    op_id: randomId(),
     workspace_id: state.workspaceId,
     entity_type: entityType,
     entity_id: entityId,
@@ -390,7 +390,7 @@ async function submitCreate() {
   const notes = drawer.querySelector('#drawer-notes').value;
   const now = new Date().toISOString();
   const order = Math.max(0, ...ui.tasks.map((t) => Number(t.order) || 0)) + 1;
-  const taskId = `task-${crypto.randomUUID().slice(0, 8)}`;
+  const taskId = `task-${randomId().slice(0, 8)}`;
   const ops = [
     makeOp('task', taskId, 'set', '__created', now),
     makeOp('task', taskId, 'set', 'title', title),
