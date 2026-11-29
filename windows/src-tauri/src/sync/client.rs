@@ -86,6 +86,8 @@ pub struct RegisterBody {
     pub device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite_code: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

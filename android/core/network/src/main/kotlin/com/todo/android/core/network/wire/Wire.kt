@@ -127,6 +127,7 @@ data class RegisterRequest(
     @SerialName("display_name") val displayName: String? = null,
     @SerialName("device_id") val deviceId: String? = null,
     @SerialName("workspace_name") val workspaceName: String? = null,
+    @SerialName("invite_code") val inviteCode: String? = null,
 )
 
 @Serializable

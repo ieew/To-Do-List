@@ -309,4 +309,5 @@ export interface AuthRegisterInput {
   email?: string;
   displayName?: string;
   workspaceName?: string;
+  inviteCode?: string;
 }

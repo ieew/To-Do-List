@@ -86,6 +86,7 @@ class AccountManager @Inject constructor(
         password: String,
         displayName: String?,
         serverUrl: String,
+        inviteCode: String? = null,
     ): LoginOutcome {
         serverConfig.update(serverUrl)
         val deviceId = repository.deviceId()
@@ -94,6 +95,7 @@ class AccountManager @Inject constructor(
             password = password,
             displayName = displayName?.takeIf { it.isNotBlank() },
             deviceId = deviceId,
+            inviteCode = inviteCode?.takeIf { it.isNotBlank() },
         )
         return when (val result = apiCall(json) { authApi.register(request) }) {
             is ApiResult.Success -> {

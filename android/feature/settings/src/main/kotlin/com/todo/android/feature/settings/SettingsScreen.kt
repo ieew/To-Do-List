@@ -193,8 +193,8 @@ fun SettingsScreen(
         LoginDialog(
             defaultServer = state.settings.serverUrl,
             onDismiss = { loginOpen = false },
-            onSubmit = { server, username, password, register ->
-                viewModel.login(server, username, password, register)
+            onSubmit = { server, username, password, inviteCode, register ->
+                viewModel.login(server, username, password, inviteCode, register)
                 loginOpen = false
             },
         )
@@ -447,12 +447,13 @@ private fun SyncSettings(state: SettingsUiState, viewModel: SettingsViewModel, n
 private fun LoginDialog(
     defaultServer: String,
     onDismiss: () -> Unit,
-    onSubmit: (String, String, String, Boolean) -> Unit,
+    onSubmit: (String, String, String, String?, Boolean) -> Unit,
 ) {
     val colors = TodoTheme.colors
     var server by remember { mutableStateOf(defaultServer) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var inviteCode by remember { mutableStateOf("") }
     var register by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -501,13 +502,24 @@ private fun LoginDialog(
                     Spacer(Modifier.width(8.dp))
                     Text("注册新账号并创建工作区", style = Tokens.Type.chip, color = colors.text2)
                 }
+                if (register) {
+                    OutlinedTextField(
+                        value = inviteCode,
+                        onValueChange = { inviteCode = it },
+                        label = { Text("邀请码（首次初始化可留空）") },
+                        singleLine = true,
+                        textStyle = Tokens.Type.body.copy(color = colors.text),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = dialogFieldColors(colors),
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
                     if (server.isNotBlank() && username.isNotBlank() && password.isNotBlank()) {
-                        onSubmit(server, username, password, register)
+                        onSubmit(server, username, password, inviteCode.ifBlank { null }, register)
                     }
                 },
             ) {
