@@ -171,6 +171,62 @@ def task_create_ops(
     ]
 
 
+async def _services(client: AsyncClient):
+    app = getattr(client, "app", None)
+    if app is None:
+        transport = getattr(client, "_transport", None)
+        app = getattr(transport, "app", None)
+    return app.state.services
+
+
+async def count_users(client: AsyncClient) -> int:
+    services = await _services(client)
+
+    async def txn(conn):
+        cursor = await conn.execute("SELECT COUNT(*) FROM users")
+        row = await cursor.fetchone()
+        await cursor.close()
+        return int(row[0]) if row else 0
+
+    return await services.writer.submit(txn)
+
+
+async def seed_invite(
+    client: AsyncClient,
+    *,
+    kind: str = "long",
+    expires_at: int | None = None,
+    revoked: bool = False,
+) -> str:
+    """测试用：直接落一条邀请码（绕过管理员 API）。"""
+    import secrets
+
+    services = await _services(client)
+    code = "INV-TEST-" + secrets.token_hex(6).upper()
+    at = now_ms()
+
+    async def txn(conn):
+        await conn.execute(
+            """
+            INSERT INTO invite_codes
+              (code_id, code, kind, created_by, created_at, expires_at, revoked_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "inv-" + secrets.token_hex(4),
+                code,
+                kind,
+                "test-admin",
+                at,
+                expires_at,
+                at if revoked else None,
+            ),
+        )
+        return code
+
+    return await services.writer.submit(txn)
+
+
 async def register_user(
     client: AsyncClient,
     *,
@@ -178,16 +234,20 @@ async def register_user(
     password: str = "password123",
     email: str | None = None,
     display_name: str | None = None,
+    invite_code: str | None = None,
 ) -> dict[str, Any]:
-    response = await client.post(
-        "/v1/auth/register",
-        json={
-            "username": username,
-            "password": password,
-            "email": email,
-            "display_name": display_name,
-        },
-    )
+    payload: dict[str, Any] = {
+        "username": username,
+        "password": password,
+        "email": email,
+        "display_name": display_name,
+    }
+    if invite_code is not None:
+        payload["invite_code"] = invite_code
+    elif await count_users(client) > 0:
+        # 邀请制：库内已有用户时，后续注册必须带码；测试里自动补一条长期码。
+        payload["invite_code"] = await seed_invite(client)
+    response = await client.post("/v1/auth/register", json=payload)
     assert response.status_code == 201, response.text
     return response.json()
 

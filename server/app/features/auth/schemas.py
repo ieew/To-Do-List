@@ -18,6 +18,8 @@ class RegisterRequest(_StrictModel):
     display_name: str | None = None
     device_id: str | None = None
     workspace_name: str | None = None
+    # 邀请制注册：空库（无任何用户）时免码，其余情况必须提供。
+    invite_code: str | None = None
 
 
 class LoginRequest(_StrictModel):
@@ -81,6 +83,26 @@ class MeResponse(_StrictModel):
 
 class WorkspaceListResponse(_StrictModel):
     workspaces: list[WorkspaceSummaryOut]
+
+
+class CapabilitiesResponse(_StrictModel):
+    user_id: str
+    username: str
+    is_admin: bool
+    disabled: bool
+
+
+class SessionOut(_StrictModel):
+    family_id: str
+    device_id: str | None
+    created_at: str
+    last_used_at: str
+    expires_at: str
+    active: bool
+
+
+class SessionListResponse(_StrictModel):
+    sessions: list[SessionOut]
 
 
 def as_dict(model: BaseModel) -> dict[str, Any]:

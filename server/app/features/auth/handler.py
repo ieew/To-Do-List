@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Response, status
 from app.api.deps import get_current_user, get_services
 from app.features.auth import usecase
 from app.features.auth.schemas import (
+    CapabilitiesResponse,
     LoginRequest,
     LoginResponse,
     LogoutRequest,
@@ -17,6 +18,7 @@ from app.features.auth.schemas import (
     RefreshResponse,
     RegisterRequest,
     RegisterResponse,
+    SessionListResponse,
     WorkspaceListResponse,
 )
 from app.services import Services
@@ -72,3 +74,29 @@ async def list_workspaces(
     user_id: Annotated[str, Depends(get_current_user)],
 ) -> dict:
     return await usecase.workspaces(services, user_id)
+
+
+@router.get("/capabilities", response_model=CapabilitiesResponse)
+async def capabilities(
+    services: Annotated[Services, Depends(get_services)],
+    user_id: Annotated[str, Depends(get_current_user)],
+) -> dict:
+    return await usecase.capabilities(services, user_id)
+
+
+@router.get("/sessions", response_model=SessionListResponse)
+async def sessions(
+    services: Annotated[Services, Depends(get_services)],
+    user_id: Annotated[str, Depends(get_current_user)],
+) -> dict:
+    return await usecase.sessions(services, user_id)
+
+
+@router.delete("/sessions/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_session(
+    family_id: str,
+    services: Annotated[Services, Depends(get_services)],
+    user_id: Annotated[str, Depends(get_current_user)],
+) -> Response:
+    await usecase.revoke_session(services, user_id, family_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

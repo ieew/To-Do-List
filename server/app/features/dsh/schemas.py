@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -32,6 +32,12 @@ class RegisterDeviceRequest(_StrictModel):
 class AppCreateRequest(_StrictModel):
     """创建推送凭证：应用名只用于界面区分，可以随便改（撤销后重建）。"""
 
+    name: str
+    # 权限范围：只能发通知 / 只能发剪贴板 / 两者都行。
+    scope: Literal["notify", "clipboard", "both"] = "both"
+
+
+class AppRenameRequest(_StrictModel):
     name: str
 
 

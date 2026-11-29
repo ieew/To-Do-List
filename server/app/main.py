@@ -17,7 +17,9 @@ from app.config import ServerSettings
 from app.core_domain.errors import AppError, error_payload
 from app.db.read_pool import ReadPool
 from app.db.writer import WriterWorker
-from app.features.dsh.page import router as dsh_page_router
+from app.features.panel.page import mount_static as mount_panel_static
+from app.features.panel.page import router as panel_page_router
+from app.features.panel.ws import router as panel_ws_router
 from app.infra.clock import now_ms
 from app.infra.locking import ProcessLock
 from app.infra.rate_limit import SlidingWindowLimiter
@@ -87,6 +89,15 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         app.state.services = services
 
         runtime = await _start_dsh_runtime(server_settings, services)
+        # 管理员引导：空库由首个注册者自动成为管理员；已有数据时保证至少一个管理员。
+        try:
+            from app.features.auth import usecase as auth_usecase
+
+            promoted = await auth_usecase.ensure_bootstrap_admin(services)
+            if promoted:
+                logger.warning("已自动提升管理员：%s（可用 TODO_SERVER_BOOTSTRAP_ADMIN 指定用户名）", promoted)
+        except Exception:  # noqa: BLE001 - 引导失败不应拖垮启动
+            logger.exception("管理员引导失败")
         # §4.1：首次升级后从 op_log 回填一次提醒索引（索引非空则跳过，重启幂等）。
         # 放在 runtime 之后：回填失败不应该阻止推送服务起来。
         try:
@@ -179,8 +190,11 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         return JSONResponse(status_code=500, content={"error": error_payload("internal_error")})
 
     app.include_router(v1_router)
-    # dsh-kit 的网页对端（/dsh/），静态 HTML，同源、无 CORS 依赖
-    app.include_router(dsh_page_router)
+    # Web 面板（/panel/）：静态页面 + 旧 /dsh/ 跳转
+    app.include_router(panel_page_router)
+    mount_panel_static(app)
+    # Web 面板的 MQTT over WebSocket 桥（/panel/mqtt），同源、同端口
+    app.include_router(panel_ws_router)
     return app
 
 

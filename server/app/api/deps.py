@@ -25,4 +25,14 @@ async def get_current_user(
     token = authorization.split(" ", 1)[1].strip()
     if not token:
         raise AppError("unauthorized")
-    return decode_access_token(services.settings.jwt_secret, token)
+    user_id = decode_access_token(services.settings.jwt_secret, token)
+    # 禁用是即时生效的：access token 最长 30 分钟，不能等它自然过期。
+    async with services.read.acquire() as conn:
+        cursor = await conn.execute("SELECT disabled FROM users WHERE user_id = ?", (user_id,))
+        row = await cursor.fetchone()
+        await cursor.close()
+    if row is None:
+        raise AppError("invalid_access_token")
+    if int(row["disabled"]) != 0:
+        raise AppError("account_disabled")
+    return user_id

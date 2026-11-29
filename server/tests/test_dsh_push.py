@@ -754,13 +754,12 @@ async def test_clip_persisted_when_enabled(tmp_path: Path) -> None:
 async def test_web_page_served(client: AsyncClient) -> None:
     redirect = await client.get("/dsh", follow_redirects=False)
     assert redirect.status_code in (301, 302, 307, 308)
-    assert redirect.headers["location"] == "/dsh/"
+    assert redirect.headers["location"] == "/panel/"
 
-    page = await client.get("/dsh/")
+    page = await client.get("/panel/")
     assert page.status_code == 200
     assert page.headers["content-type"].startswith("text/html")
-    assert "dsh-kit 对端" in page.text
-    assert "/v1/dsh/push" in page.text  # 页面用的是同一套接口
+    assert "static/core.js" in page.text
 
 
 # ---------------------------------------------------------------- 数据变更信号
