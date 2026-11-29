@@ -85,7 +85,7 @@ fun TaskDetailScreen(
 
     var priorityOpen by remember { mutableStateOf(false) }
     var dateField by remember { mutableStateOf<String?>(null) }
-    var listOpen by remember { mutableStateOf(false) }
+    var categoriesOpen by remember { mutableStateOf(false) }
     var tagsOpen by remember { mutableStateOf(false) }
     var subtaskOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -137,7 +137,7 @@ fun TaskDetailScreen(
                         onDue = { dateField = "due_at" },
                         onRemind = { dateField = "remind_at" },
                         onToggleRemind = viewModel::toggleRemind,
-                        onList = { listOpen = true },
+                        onCategories = { categoriesOpen = true },
                         onTags = { tagsOpen = true },
                     )
                 }
@@ -261,19 +261,13 @@ fun TaskDetailScreen(
         )
     }
 
-    if (listOpen) {
-        ChoiceDialog(
-            title = "选择清单",
-            options = state.lists.map { it.id to it.name },
-            selected = state.listId.orEmpty(),
-            onDismiss = { listOpen = false },
-            onSelect = {
-                viewModel.setList(it)
-                listOpen = false
-            },
+    if (categoriesOpen) {
+        CategoriesDialog(
+            state = state,
+            onToggle = viewModel::toggleCategory,
+            onDismiss = { categoriesOpen = false },
         )
     }
-
     if (tagsOpen) {
         TagsDialog(
             state = state,
@@ -373,7 +367,7 @@ private fun FieldCard(
     onDue: () -> Unit,
     onRemind: () -> Unit,
     onToggleRemind: (Boolean) -> Unit,
-    onList: () -> Unit,
+    onCategories: () -> Unit,
     onTags: () -> Unit,
 ) {
     val colors = TodoTheme.colors
@@ -381,7 +375,11 @@ private fun FieldCard(
         Triple("优先级", priorityLabel(state.priority), onPriority),
         Triple("开始", TimeText.fullLabel(state.startAt) ?: "未设置", onStart),
         Triple("截止", TimeText.fullLabel(state.dueAt) ?: "未设置", onDue),
-        Triple("清单", state.listName ?: "未选择", onList),
+        Triple(
+            "分类",
+            state.selectedCategories.joinToString("、") { it.name }.ifEmpty { state.listName ?: "未选择" },
+            onCategories,
+        ),
         Triple("标签", if (state.selectedTags.isEmpty()) "未添加标签" else state.selectedTags.joinToString("、") { it.name }, onTags),
     )
     Column(
@@ -625,6 +623,50 @@ private fun ChoiceDialog(
 }
 
 @Composable
+private fun CategoriesDialog(
+    state: TaskDetailUiState,
+    onToggle: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = { Text("分类（系统级）", style = Tokens.Type.pageTitle, color = colors.text) },
+        text = {
+            Column {
+                Text(
+                    "任务至少需要一个分类，可多选。",
+                    style = Tokens.Type.body,
+                    color = colors.text3,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                state.categories.forEach { category ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggle(category.id) }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TodoCheckbox(
+                            checked = state.categoryIds.contains(category.id),
+                            onCheckedChange = { onToggle(category.id) },
+                            size = Tokens.Size.miniCheckbox,
+                            contentDescription = null,
+                        )
+                        TagChip(category.name, category.bg, category.fg)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成", color = colors.primary) }
+        },
+    )
+}
+
+@Composable
 private fun TagsDialog(
     state: TaskDetailUiState,
     onToggle: (String) -> Unit,
@@ -637,10 +679,10 @@ private fun TagsDialog(
         title = { Text("标签", style = Tokens.Type.pageTitle, color = colors.text) },
         text = {
             Column {
-                if (state.tags.isEmpty()) {
-                    Text("当前工作区还没有标签", style = Tokens.Type.body, color = colors.text3)
+                if (state.userTags.isEmpty()) {
+                    Text("当前工作区还没有附加标签", style = Tokens.Type.body, color = colors.text3)
                 }
-                state.tags.forEach { tag ->
+                state.userTags.forEach { tag ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

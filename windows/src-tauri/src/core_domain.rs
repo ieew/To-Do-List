@@ -72,6 +72,7 @@ pub struct Task {
     pub priority: String,
     pub status: String,
     pub list_id: String,
+    pub category_ids: Vec<String>,
     pub tag_ids: Vec<String>,
     pub subtasks: Vec<Subtask>,
     pub source: String,
@@ -96,8 +97,13 @@ pub struct TodoList {
 pub struct Tag {
     pub id: String,
     pub name: String,
+    /// `category` = 由清单派生的系统级分类；`tag` = 用户附加标签。
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub bg: String,
     pub fg: String,
+    pub order: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_in_sidebar: Option<bool>,
 }
@@ -816,8 +822,23 @@ impl Projection {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        // 标签：按 workspace_id 过滤。
+        // 分类：每个非智能清单都是一类系统级分类，与标签同构呈现。
+        // 「今天」是智能视图，不作为分类。
         let mut tags: Vec<Tag> = Vec::new();
+        for list in lists.iter().filter(|list| list.smart != Some(true)) {
+            tags.push(Tag {
+                id: list.id.clone(),
+                name: list.name.clone(),
+                kind: "category".into(),
+                color: Some(list.color.clone()),
+                bg: "#EFF6FF".into(),
+                fg: list.color.clone(),
+                order: state.number("list", &list.id, "order", 0.0),
+                show_in_sidebar: None,
+            });
+        }
+
+        // 附加标签：按 workspace_id 过滤；与分类同 id 的旧标签跳过（分类优先）。
         for (entity_type, id) in state.meta.keys() {
             if entity_type != "tag" || state.deleted("tag", id) {
                 continue;
@@ -828,15 +849,33 @@ impl Projection {
             if workspace != active_workspace {
                 continue;
             }
+            if tags.iter().any(|tag| tag.id == *id) {
+                continue;
+            }
             tags.push(Tag {
                 id: id.clone(),
                 name: state.text("tag", id, "name").unwrap_or_else(|| "标签".into()),
+                kind: "tag".into(),
+                color: state.text("tag", id, "fg"),
                 bg: state.text("tag", id, "bg").unwrap_or_else(|| "#EFF6FF".into()),
                 fg: state.text("tag", id, "fg").unwrap_or_else(|| "#2563EB".into()),
+                order: 1000.0,
                 show_in_sidebar: state.raw("tag", id, "show_in_sidebar").and_then(|v| v.as_bool()),
             });
         }
-        tags.sort_by(|a, b| a.name.cmp(&b.name));
+        tags.sort_by(|a, b| {
+            let a_kind = if a.kind == "category" { 0 } else { 1 };
+            let b_kind = if b.kind == "category" { 0 } else { 1 };
+            a_kind
+                .cmp(&b_kind)
+                .then_with(|| {
+                    a.order
+                        .partial_cmp(&b.order)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
 
         // 成员：membership 投影 + user 资料。
         let mut members: Vec<Member> = Vec::new();
@@ -907,9 +946,29 @@ impl Projection {
                 continue;
             }
             let list_id = state.text("task", id, "list_id").unwrap_or_default();
-            if list_workspace.get(&list_id).map(|w| w.as_str()) != Some(active_workspace.as_str()) {
+            let link_ids: Vec<String> = state.elements("task", id, "__tag");
+            let mut category_ids: Vec<String> = link_ids
+                .iter()
+                .filter(|tag_id| {
+                    list_workspace.get(*tag_id).map(|w| w.as_str())
+                        == Some(active_workspace.as_str())
+                })
+                .cloned()
+                .collect();
+            if category_ids.is_empty()
+                && list_workspace.get(&list_id).map(|w| w.as_str())
+                    == Some(active_workspace.as_str())
+            {
+                // 兼容旧数据：没有分类关联时按 list_id 归属。
+                category_ids.push(list_id.clone());
+            }
+            if category_ids.is_empty() {
                 continue;
             }
+            let tag_ids: Vec<String> = link_ids
+                .into_iter()
+                .filter(|tag_id| !list_workspace.contains_key(tag_id))
+                .collect();
 
             let meta = state.meta("task", id);
             let status = state
@@ -956,7 +1015,8 @@ impl Projection {
                     .unwrap_or_else(|| "mid".into()),
                 status: status.clone(),
                 list_id,
-                tag_ids: state.elements("task", id, "__tag"),
+                category_ids,
+                tag_ids,
                 subtasks,
                 source: meta.map(|m| m.source.clone()).unwrap_or_else(|| "human".into()),
                 created_at,
@@ -1250,7 +1310,17 @@ mod testvectors {
             .get("tags_empty")
             .and_then(Json::as_bool)
             .unwrap_or(false);
-        assert_eq!(projection.tags.is_empty(), tags_empty, "已删除标签不应出现在投影 tags 中");
+        // 分类由清单派生，所以 tags 不会整体为空；这里断言的是「没有附加标签」。
+        let attached_tags = projection
+            .tags
+            .iter()
+            .filter(|tag| tag.kind == "tag")
+            .count();
+        assert_eq!(
+            attached_tags == 0,
+            tags_empty,
+            "已删除标签不应出现在投影 tags 中"
+        );
 
         let expected_task_tags: Vec<String> = expected
             .get("task_tag_ids")
@@ -1269,5 +1339,85 @@ mod testvectors {
             .find(|task| task.id == "task-1")
             .expect("task-1 应出现在投影中");
         assert_eq!(task.tag_ids, expected_task_tags, "标签关联不应随标签删除而消失");
+    }
+
+    #[test]
+    fn labels_split_categories_and_tags() {
+        let vector = load("labels.json");
+        let mut ops = ops_of(&vector);
+        // 与 tag_association 相同：投影需要可用工作区与成员角色。
+        ops.push(synthetic_op(
+            "test-workspace",
+            "workspace",
+            "ws-t",
+            "name",
+            Json::String("测试空间".into()),
+        ));
+        ops.push(synthetic_op(
+            "test-membership",
+            "membership",
+            "ws-t:u-1",
+            "__role",
+            Json::String("owner".into()),
+        ));
+        let state = state_of(&ops);
+        let projection = Projection::from_state(
+            &state,
+            Some("ws-t"),
+            "u-1",
+            Settings::default(),
+            false,
+        );
+        let expected = vector
+            .expect
+            .get("projection")
+            .expect("缺少 projection 期望");
+
+        let kinds = expected
+            .get("kinds")
+            .and_then(Json::as_object)
+            .expect("缺少 kinds 期望");
+        for (id, kind) in kinds {
+            let tag = projection
+                .tags
+                .iter()
+                .find(|tag| tag.id == *id)
+                .unwrap_or_else(|| panic!("投影缺少标签 {id}"));
+            assert_eq!(
+                tag.kind.as_str(),
+                kind.as_str().unwrap_or_default(),
+                "标签 {id} 的 kind 不符"
+            );
+        }
+
+        for (key, is_category) in [("category_ids", true), ("tag_ids", false)] {
+            let map = expected
+                .get(key)
+                .and_then(Json::as_object)
+                .expect("缺少任务分类/标签期望");
+            for (task_id, ids) in map {
+                let want: Vec<String> = ids
+                    .as_array()
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Json::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let task = projection
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == *task_id)
+                    .unwrap_or_else(|| panic!("投影缺少任务 {task_id}"));
+                let got = if is_category {
+                    &task.category_ids
+                } else {
+                    &task.tag_ids
+                };
+                assert_eq!(got, &want, "{task_id} 的 {key} 不符");
+            }
+        }
     }
 }

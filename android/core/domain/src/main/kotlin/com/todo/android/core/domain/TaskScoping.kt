@@ -47,8 +47,8 @@ object TaskScoping {
         when (scope.type) {
             TaskScopeType.TODAY -> hasStarted(task.startAtMs, nowMs)
             TaskScopeType.ALL -> true
-            TaskScopeType.LIST -> task.listId == scope.listId
-            TaskScopeType.TAG -> task.tagIds.contains(scope.tagId)
+            TaskScopeType.LIST -> task.listId == scope.listId || task.categoryIds.contains(scope.listId)
+            TaskScopeType.TAG -> task.tagIds.contains(scope.tagId) || task.categoryIds.contains(scope.tagId)
             TaskScopeType.SEARCH -> {
                 val query = scope.query.trim()
                 query.isEmpty() || task.title.contains(query, ignoreCase = true) ||
