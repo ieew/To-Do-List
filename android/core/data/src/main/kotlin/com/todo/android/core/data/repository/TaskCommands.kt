@@ -32,6 +32,7 @@ class TaskCommands @Inject constructor(
         source: OpSource = OpSource.HUMAN,
         model: String? = null,
         remindAtIso: String? = null,
+        categoryIds: List<String> = emptyList(),
     ): String = createTaskWithOps(
         workspaceId = workspaceId,
         listId = listId,
@@ -42,6 +43,7 @@ class TaskCommands @Inject constructor(
         source = source,
         model = model,
         remindAtIso = remindAtIso,
+        categoryIds = categoryIds,
     ).first
 
     /**
@@ -58,12 +60,14 @@ class TaskCommands @Inject constructor(
         source: OpSource = OpSource.HUMAN,
         model: String? = null,
         remindAtIso: String? = null,
+        categoryIds: List<String> = emptyList(),
     ): Pair<String, List<String>> {
         val taskId = newId("task")
         val now = wallClock.nowMs()
         // 与服务端约束（|order| <= 1e9）和 Windows 端 next_task_order 保持一致：
         // 用「当前最大 order + 1」，不能拿 epoch 毫秒当 order。
         val order = nextTaskOrder(workspaceId)
+        val categories = categoryIds.filter { it.isNotBlank() }.ifEmpty { listOf(listId) }
         val ops = append(workspaceId, source, model) { context ->
             listOfNotNull(
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.CREATED, JsonPrimitive(IsoTime.nowIso(now))),
@@ -77,7 +81,10 @@ class TaskCommands @Inject constructor(
                 remindAtIso?.let {
                     context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.REMIND_AT, JsonPrimitive(it))
                 },
-            )
+            ) + categories.map { categoryId ->
+                // 分类与附加标签共用 __tag OR-Set：分类 id 即清单 id。
+                context.op(taskId, EntityType.TASK, OpOperation.ADD, Fields.TAG, JsonPrimitive(categoryId))
+            }
         }
         return taskId to ops.map { it.opId }
     }

@@ -868,10 +868,9 @@ const DEFAULT_LISTS: [(&str, &str, &str, f64); 4] = [
 ];
 
 /// 预设标签：key、名称、背景色、前景色、是否显示在侧栏。
-const DEFAULT_TAGS: [(&str, &str, &str, &str, bool); 5] = [
-    ("work", "工作", "#EFF6FF", "#2563EB", false),
-    ("life", "生活", "#ECFDF5", "#059669", false),
-    ("study", "学习", "#F5F3FF", "#7C3AED", false),
+///
+/// 工作 / 生活 / 学习 自 2026-11-29 起是清单派生的系统级分类，不再作为独立标签铺设。
+const DEFAULT_TAGS: [(&str, &str, &str, &str, bool); 2] = [
     ("important", "重要", "#FEF2F2", "#DC2626", true),
     ("week", "本周", "#FEF3C7", "#B45309", true),
 ];
@@ -1286,7 +1285,24 @@ mod tests {
                 .count(),
             1
         );
+        // 3 个非智能清单派生分类（「今天」是智能视图）+ 2 个附加标签。
         assert_eq!(projection.tags.len(), 5);
+        assert_eq!(
+            projection
+                .tags
+                .iter()
+                .filter(|tag| tag.kind == "category")
+                .count(),
+            3
+        );
+        assert_eq!(
+            projection
+                .tags
+                .iter()
+                .filter(|tag| tag.kind == "tag")
+                .count(),
+            2
+        );
         let mut sidebar: Vec<&str> = projection
             .tags
             .iter()

@@ -24,3 +24,9 @@ android/dist/
 
 # 本机构建工具链与签名库（私钥，绝不入库）
 .toolchain/
+
+# Android 测试用的共享向量副本（由 Gradle syncTestVectors 从 shared/testvectors 复制）
+android/core/domain/src/test/resources/testvectors/
+
+# 记忆插件数据
+.dsh-meow/

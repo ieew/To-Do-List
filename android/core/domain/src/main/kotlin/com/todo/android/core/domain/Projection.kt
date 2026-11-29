@@ -24,6 +24,7 @@ data class TaskItem(
     val priority: String,
     val status: String,
     val listId: String,
+    val categoryIds: List<String> = emptyList(),
     val tagIds: List<String>,
     val subtasks: List<SubtaskItem>,
     val source: OpSource,
@@ -50,6 +51,10 @@ data class TagItem(
     val bg: String,
     val fg: String,
     val showInSidebar: Boolean?,
+    /** category = 系统级分类（由清单派生）；tag = 附加分类标记。 */
+    val kind: String = "tag",
+    val color: String? = null,
+    val order: Double = 0.0,
 )
 
 data class WorkspaceItem(
@@ -135,7 +140,7 @@ object Projection {
 
         val lists = buildLists(state, activeWorkspaceId)
         val listWorkspace = buildListWorkspaceIndex(state)
-        val tags = buildTags(state, activeWorkspaceId)
+        val tags = buildTags(state, activeWorkspaceId, lists)
         val members = buildMembers(state, activeWorkspaceId, currentUserId)
         val tasks = buildTasks(state, activeWorkspaceId, listWorkspace)
 
@@ -191,10 +196,29 @@ object Projection {
             }
             .sortedWith(compareBy({ it.order }, { it.id }))
 
-    private fun buildTags(state: MergeState, activeWorkspaceId: String): List<TagItem> =
-        state.entitiesOf(EntityType.TAG)
+    private fun buildTags(
+        state: MergeState,
+        activeWorkspaceId: String,
+        lists: List<TodoList>,
+    ): List<TagItem> {
+        // 分类只由非智能清单派生（「今天」是智能视图）。
+        val categories = lists.filterNot { it.smart }.map { list ->
+            TagItem(
+                id = list.id,
+                name = list.name,
+                bg = "#EFF6FF",
+                fg = list.color,
+                showInSidebar = null,
+                kind = "category",
+                color = list.color,
+                order = list.order,
+            )
+        }
+        val categoryIds = categories.mapTo(HashSet()) { it.id }
+        val tags = state.entitiesOf(EntityType.TAG)
             .filterNot { state.deleted(EntityType.TAG, it) }
             .filter { state.text(EntityType.TAG, it, Fields.WORKSPACE_ID).orEmpty() == activeWorkspaceId }
+            .filterNot { it in categoryIds }
             .map { id ->
                 TagItem(
                     id = id,
@@ -203,9 +227,15 @@ object Projection {
                     fg = state.text(EntityType.TAG, id, Fields.FG) ?: "#2563EB",
                     showInSidebar = state.raw(EntityType.TAG, id, Fields.SHOW_IN_SIDEBAR)
                         ?.let(OpValues::boolOrNull),
+                    kind = "tag",
+                    color = state.text(EntityType.TAG, id, Fields.FG),
+                    order = 1000.0,
                 )
             }
-            .sortedWith(compareBy({ it.name }, { it.id }))
+        return (categories + tags).sortedWith(
+            compareBy({ if (it.kind == "category") 0 else 1 }, { it.order }, { it.name }, { it.id }),
+        )
+    }
 
     private fun buildMembers(
         state: MergeState,
@@ -248,7 +278,13 @@ object Projection {
             .filterNot { state.deleted(EntityType.TASK, it) }
             .mapNotNull { id ->
                 val listId = state.text(EntityType.TASK, id, Fields.LIST_ID).orEmpty()
-                if (listWorkspace[listId] != activeWorkspaceId) return@mapNotNull null
+                val linkIds = state.elements(EntityType.TASK, id, Fields.TAG)
+                val categoryIds = linkIds.filter { listWorkspace[it] == activeWorkspaceId }
+                val effectiveCategories = categoryIds.ifEmpty {
+                    listOfNotNull(listId.takeIf { it.isNotEmpty() && listWorkspace[it] == activeWorkspaceId })
+                }
+                if (effectiveCategories.isEmpty()) return@mapNotNull null
+                val tagIds = linkIds.filter { it !in listWorkspace }
 
                 val meta = state.metaOf(EntityType.TASK, id)
                 val status = state.text(EntityType.TASK, id, Fields.STATUS) ?: "todo"
@@ -275,8 +311,9 @@ object Projection {
                     remindAt = state.text(EntityType.TASK, id, Fields.REMIND_AT),
                     priority = state.text(EntityType.TASK, id, Fields.PRIORITY) ?: "mid",
                     status = status,
-                    listId = listId,
-                    tagIds = state.elements(EntityType.TASK, id, Fields.TAG),
+                    listId = listId.ifEmpty { effectiveCategories.first() },
+                    categoryIds = effectiveCategories,
+                    tagIds = tagIds,
                     subtasks = subtasks,
                     source = meta?.source ?: OpSource.HUMAN,
                     createdAt = state.text(EntityType.TASK, id, Fields.CREATED),

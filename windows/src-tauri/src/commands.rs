@@ -62,6 +62,9 @@ pub struct CreateTaskInput {
     pub priority: Option<String>,
     #[serde(default)]
     pub list_id: Option<String>,
+    /// 系统级分类（清单 id）：至少一个；为空时退化为 list_id。
+    #[serde(default)]
+    pub category_ids: Vec<String>,
     #[serde(default)]
     pub tag_ids: Vec<String>,
     #[serde(default)]
@@ -541,6 +544,16 @@ pub fn create_task(
             Some(id) if !id.is_empty() => id,
             _ => default_list_id(conn, &workspace_id)?,
         };
+        // 分类必填：至少一个系统级分类；未显式给出时退化为清单（旧客户端兼容）。
+        let mut category_ids: Vec<String> = input
+            .category_ids
+            .iter()
+            .filter(|id| !id.is_empty())
+            .cloned()
+            .collect();
+        if category_ids.is_empty() {
+            category_ids.push(list_id.clone());
+        }
         let order = next_task_order(conn, &workspace_id)?;
         // 未显式指定开始时间时，默认取创建任务的当天时间（即当前时刻）。
         let start_at = input
@@ -591,6 +604,21 @@ pub fn create_task(
             )?;
         }
 
+        for category_id in &category_ids {
+            append(
+                conn,
+                &device,
+                &actor,
+                &workspace_id,
+                "task",
+                &task_id,
+                "add",
+                "__tag",
+                json!(category_id),
+                source,
+                input.model.as_deref(),
+            )?;
+        }
         for tag_id in &input.tag_ids {
             append(
                 conn,
@@ -687,6 +715,75 @@ pub fn update_task_field(
             .iter()
             .find(|item| item.id == task_id)
             .ok_or_else(|| anyhow!("任务不存在或不属于当前工作区"))?;
+
+        if field == "categoryIds" {
+            let next: Vec<String> = value
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if next.is_empty() {
+                return Err(anyhow!("任务至少需要一个分类"));
+            }
+            for category_id in next
+                .iter()
+                .filter(|id| !task.category_ids.contains(id))
+            {
+                append(
+                    conn,
+                    &device,
+                    &actor,
+                    &workspace_id,
+                    "task",
+                    &task_id,
+                    "add",
+                    "__tag",
+                    json!(category_id),
+                    "human",
+                    None,
+                )?;
+            }
+            for category_id in task
+                .category_ids
+                .iter()
+                .filter(|id| !next.contains(id))
+            {
+                append(
+                    conn,
+                    &device,
+                    &actor,
+                    &workspace_id,
+                    "task",
+                    &task_id,
+                    "remove",
+                    "__tag",
+                    json!(category_id),
+                    "human",
+                    None,
+                )?;
+            }
+            // 主分类随第一个分类走，保持 list_id 与分类一致。
+            if task.list_id != next[0] {
+                append(
+                    conn,
+                    &device,
+                    &actor,
+                    &workspace_id,
+                    "task",
+                    &task_id,
+                    "set",
+                    "list_id",
+                    json!(next[0]),
+                    "human",
+                    None,
+                )?;
+            }
+            return Ok(());
+        }
 
         if field == "tagIds" {
             let next: Vec<String> = value

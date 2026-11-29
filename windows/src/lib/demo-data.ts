@@ -23,15 +23,18 @@ export function presetLists(prefix: string): TodoList[] {
  * 系统级分类：由预设清单派生，与 Rust 投影一致（kind=category，id 即清单 id）。
  */
 export function presetCategoryTags(prefix: string): Tag[] {
-  return presetLists(prefix).map((list, index) => ({
-    id: list.id,
-    name: list.name,
-    kind: 'category' as const,
-    color: list.color,
-    bg: '#EFF6FF',
-    fg: list.color,
-    order: index
-  }));
+  // 「今天」是智能视图，不作为分类；只有非智能清单派生分类。
+  return presetLists(prefix)
+    .filter((list) => !list.smart)
+    .map((list, index) => ({
+      id: list.id,
+      name: list.name,
+      kind: 'category' as const,
+      color: list.color,
+      bg: '#EFF6FF',
+      fg: list.color,
+      order: index
+    }));
 }
 
 /**

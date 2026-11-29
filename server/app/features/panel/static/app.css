@@ -453,6 +453,28 @@ button {
   color: #fff;
 }
 
+/* 分类 / 标签多选 chips（抽屉） */
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-card);
+}
+
+.chip-group .chip.is-on {
+  border-color: var(--color-primary);
+  background: var(--color-primary-50);
+  color: var(--color-primary);
+}
+
+.task-tag[data-kind='category'] {
+  background: #eef2ff;
+  color: #4f46e5;
+}
+
 .muted {
   color: var(--color-text-3);
   font-size: var(--text-sm);
