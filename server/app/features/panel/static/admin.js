@@ -254,7 +254,7 @@ function bindAdmin(container) {
             <div class="mono" style="word-break:break-all;color:var(--color-text)">${escapeHtml(invite.code)}</div>
           </div>`;
         await loadInvites();
-        render(container);
+        await render(container);
         const again = container.querySelector('#admin-invite-secret');
         if (again) {
           again.hidden = false;
@@ -280,7 +280,7 @@ function bindAdmin(container) {
         await api.del(`/v1/admin/invites/${encodeURIComponent(btn.dataset.inviteRevoke)}`);
         toast('已撤销');
         await loadInvites();
-        render(container);
+        await render(container);
       } catch (err) {
         btn.disabled = false;
         toast(err?.message || '撤销失败', 'error');

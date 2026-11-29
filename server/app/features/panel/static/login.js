@@ -65,10 +65,6 @@ export function bindLoginForm() {
       showError('请填写用户名和密码。');
       return;
     }
-    if (registering && !code) {
-      showError('注册需要邀请码。');
-      return;
-    }
     showError('');
     submit.disabled = true;
     submit.textContent = registering ? '注册中…' : '登录中…';

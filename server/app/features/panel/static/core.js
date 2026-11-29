@@ -271,10 +271,17 @@ export function selectWorkspace(workspaceId) {
 
 /* ------------------------------------------------------------ 导航与路由 */
 
-const NAV_GROUPS = [
-  { title: '待办', items: [{ view: 'todo', label: '清单' }] },
+/* 设置页分区：清单页有自己的侧栏，由 todo.js 渲染。 */
+const SETTINGS_GROUPS = [
   {
-    title: '推送',
+    title: '账号',
+    items: [
+      { view: 'account', label: '账户信息' },
+      { view: 'sessions', label: '登录会话' },
+    ],
+  },
+  {
+    title: '推送与设备',
     items: [
       { view: 'notify', label: '发送通知' },
       { view: 'clipboard', label: '发送剪贴板' },
@@ -284,13 +291,11 @@ const NAV_GROUPS = [
     ],
   },
   {
-    title: '账户',
-    items: [
-      { view: 'account', label: '账户信息' },
-      { view: 'sessions', label: '登录会话' },
-    ],
+    // 仅管理员可见：普通用户连入口都不渲染
+    title: '管理',
+    adminOnly: true,
+    items: [{ view: 'admin', label: '服务器管理' }],
   },
-  { title: '管理', adminOnly: true, items: [{ view: 'admin', label: '服务器管理' }] },
 ];
 
 const VIEWS = {
@@ -314,11 +319,11 @@ const MODULES = {
 
 let teardown = null;
 
-function renderNav() {
-  const sidebar = document.getElementById('sidebar');
-  if (!sidebar) return;
+function renderSettingsNav() {
+  const nav = document.getElementById('settings-nav');
+  if (!nav) return;
   const parts = [];
-  for (const group of NAV_GROUPS) {
+  for (const group of SETTINGS_GROUPS) {
     if (group.adminOnly && !isAdmin()) continue;
     parts.push('<div class="nav-group">');
     parts.push(`<div class="nav-title">${escapeHtml(group.title)}</div>`);
@@ -326,33 +331,27 @@ function renderNav() {
       const active = state.view === item.view ? ' active' : '';
       parts.push(
         `<button class="nav-item${active}" type="button" data-view="${item.view}">` +
-          `<span>${escapeHtml(item.label)}</span>` +
-          (state.view === item.view ? '<span class="nav-count">·</span>' : '') +
+          `<span class="side-label">${escapeHtml(item.label)}</span>` +
           '</button>',
       );
     }
     parts.push('</div>');
   }
-  if (state.workspaces.length > 1) {
-    const options = state.workspaces
-      .map((w) => {
-        const selected = w.workspace_id === state.workspaceId ? ' selected' : '';
-        return `<option value="${escapeHtml(w.workspace_id)}"${selected}>${escapeHtml(w.name)}</option>`;
-      })
-      .join('');
-    parts.push(
-      '<div class="nav-group" style="margin-top:auto">' +
-        '<div class="nav-title">当前工作区</div>' +
-        `<select class="select" id="workspace-select">${options}</select>` +
-        '</div>',
-    );
-  }
-  sidebar.innerHTML = parts.join('');
-  sidebar.querySelectorAll('[data-view]').forEach((btn) => {
+  nav.innerHTML = parts.join('');
+  nav.querySelectorAll('[data-view]').forEach((btn) => {
     btn.addEventListener('click', () => navigate(btn.dataset.view));
   });
-  const select = document.getElementById('workspace-select');
-  if (select) select.addEventListener('change', () => selectWorkspace(select.value));
+}
+
+function renderSettingsHeader() {
+  const el = document.getElementById('settings-user');
+  if (el) el.textContent = displayName();
+}
+
+function displayName() {
+  const user = state.user;
+  const name = user?.display_name || user?.username || '';
+  return isAdmin() ? `${name} · 管理员` : name;
 }
 
 export function navigate(view) {
@@ -364,14 +363,34 @@ export function navigate(view) {
   }
 }
 
+function showPage(page) {
+  const app = document.getElementById('app');
+  const settings = document.getElementById('settings-page');
+  const isSettings = page === 'settings';
+  if (app) app.hidden = isSettings;
+  if (settings) settings.hidden = !isSettings;
+}
+
 async function route() {
   if (!state.tokens?.access_token) return;
   const raw = location.hash.replace(/^#\/?/, '') || DEFAULT_VIEW;
   const view = VIEWS[raw] ? raw : DEFAULT_VIEW;
-  if (view !== raw) location.hash = `#/${view}`;
+  if (view !== raw) {
+    location.hash = `#/${view}`;
+    return;
+  }
   state.view = view;
-  renderNav();
-  const content = document.getElementById('content');
+  const onSettings = view !== 'todo';
+  showPage(onSettings ? 'settings' : 'app');
+  if (onSettings) {
+    renderSettingsNav();
+    renderSettingsHeader();
+  } else {
+    renderTopbar();
+  }
+  const content = onSettings
+    ? document.getElementById('settings-content')
+    : document.getElementById('content');
   content.innerHTML = '<div class="empty">加载中…</div>';
   if (teardown) {
     try {
@@ -391,23 +410,35 @@ async function route() {
 }
 
 function renderTopbar() {
-  const user = state.user;
+  const select = document.getElementById('workspace-select');
+  if (select) {
+    if (state.workspaces.length <= 1) {
+      select.hidden = true;
+    } else {
+      select.hidden = false;
+      select.innerHTML = state.workspaces
+        .map((w) => {
+          const selected = w.workspace_id === state.workspaceId ? ' selected' : '';
+          return `<option value="${escapeHtml(w.workspace_id)}"${selected}>${escapeHtml(w.name)}</option>`;
+        })
+        .join('');
+    }
+  }
   const el = document.getElementById('topbar-user');
   if (el) {
-    const name = user?.display_name || user?.username || '';
-    el.textContent = isAdmin() ? `${name} · 管理员` : name;
-    el.title = user?.username ? `@${user.username}` : '';
+    el.textContent = displayName();
+    el.title = state.user?.username ? `@${state.user.username}` : '';
   }
 }
 
 function showLogin() {
   document.getElementById('app').hidden = true;
+  document.getElementById('settings-page').hidden = true;
   document.getElementById('login-layer').hidden = false;
 }
 
 export async function enterApp() {
   document.getElementById('login-layer').hidden = true;
-  document.getElementById('app').hidden = false;
   renderTopbar();
   if (!location.hash) location.hash = `#/${DEFAULT_VIEW}`;
   await route();
@@ -421,6 +452,11 @@ export async function start() {
     await signOut();
     setSyncState(null);
     showLogin();
+  });
+  document.getElementById('settings-btn')?.addEventListener('click', () => navigate('account'));
+  document.getElementById('settings-back')?.addEventListener('click', () => navigate('todo'));
+  document.getElementById('workspace-select')?.addEventListener('change', (event) => {
+    selectWorkspace(event.target.value);
   });
   const refresh = localStorage.getItem(REFRESH_KEY);
   if (refresh) {

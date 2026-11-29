@@ -3,31 +3,20 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>待办 · Web 面板</title>
+    <title>待办清单</title>
     <link rel="stylesheet" href="/panel/static/tokens.css" />
     <link rel="stylesheet" href="/panel/static/app.css" />
   </head>
   <body>
-    <div id="app" hidden>
-      <header class="topbar">
-        <div class="brand">待办<span> · Web 面板</span></div>
-        <div class="topbar-right">
-          <span id="sync-dot" class="sync-dot" title="推送通道未连接"></span>
-          <span id="topbar-user" class="topbar-user"></span>
-          <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">退出</button>
-        </div>
-      </header>
-      <div class="shell">
-        <nav id="sidebar" class="sidebar"></nav>
-        <main id="content" class="content"></main>
-      </div>
-    </div>
-
+    <!-- 登录页 -->
     <div id="login-layer" class="login-layer">
       <form id="login-form" class="login-card" novalidate>
-        <div>
-          <h1 class="login-title">待办</h1>
-          <p class="login-sub">登录后管理待办、设备与推送。</p>
+        <div class="login-brand">
+          <span class="brand-mark">✓</span>
+          <div>
+            <h1 class="login-title">待办清单</h1>
+            <p class="login-sub">登录后即可跨设备同步任务</p>
+          </div>
         </div>
         <div class="field">
           <label class="field-label" for="login-username">用户名</label>
@@ -70,6 +59,53 @@
           还没有账号？用邀请码注册
         </button>
       </form>
+    </div>
+
+    <!-- 清单页 -->
+    <div id="app" hidden>
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="brand-mark brand-mark-sm">✓</span>
+          <span class="topbar-title">待办清单</span>
+          <span id="sync-dot" class="sync-dot" title="推送通道未连接"></span>
+        </div>
+        <div class="topbar-right">
+          <select id="workspace-select" class="ws-select" title="切换工作区"></select>
+          <button id="settings-btn" class="icon-btn" type="button" title="设置" aria-label="打开设置">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+              <circle cx="12" cy="12" r="3.2" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z" />
+            </svg>
+          </button>
+          <span id="topbar-user" class="topbar-user"></span>
+          <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">退出</button>
+        </div>
+      </header>
+      <div class="shell">
+        <aside id="sidebar" class="sidebar"></aside>
+        <main id="content" class="content"></main>
+      </div>
+    </div>
+
+    <!-- 设置页 -->
+    <div id="settings-page" hidden>
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="settings-back" class="icon-btn" type="button" title="返回清单" aria-label="返回清单">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
+          </button>
+          <span class="topbar-title">设置</span>
+        </div>
+        <div class="topbar-right">
+          <span id="settings-user" class="topbar-user"></span>
+        </div>
+      </header>
+      <div class="shell">
+        <nav id="settings-nav" class="sidebar"></nav>
+        <main id="settings-content" class="content"></main>
+      </div>
     </div>
 
     <div id="toast-layer" class="toast-layer"></div>
