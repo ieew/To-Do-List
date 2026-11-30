@@ -616,9 +616,9 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(theme::SPACE_2))
-                    .child(Button::new("sticky").label("便利贴").ghost())
-                    .child(Button::new("new-sticky").label("+ 新便利贴").ghost())
-                    .child(Button::new("settings").label("设置").ghost())
+                    .child(header_button("sticky", "便利贴"))
+                    .child(header_button("new-sticky", "+ 新便利贴"))
+                    .child(header_button("settings", "设置"))
                     .child(
                         div()
                             .text_size(px(theme::TEXT_SM))
@@ -871,9 +871,9 @@ impl MainView {
                                     .items_center()
                                     .gap(px(theme::SPACE_2))
                                     .flex_1()
-                                    .h(px(theme::SIZE_34))
+                                    .h(px(29.0))
                                     .px(px(theme::SPACE_3))
-                                    .rounded(px(theme::RADIUS_8))
+                                    .rounded(px(theme::RADIUS_6))
                                     .border_1()
                                     .border_color(rgb(theme::BORDER))
                                     .bg(rgb(theme::CARD))
@@ -895,6 +895,10 @@ impl MainView {
                                 Button::new("new-task")
                                     .label("＋ 新建")
                                     .primary()
+                                    .h(px(29.0))
+                                    .px(px(12.0))
+                                    .rounded(px(theme::RADIUS_6))
+                                    .text_size(px(theme::TEXT_BASE))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_quick_add(window, cx);
                                     })),
@@ -1067,6 +1071,26 @@ fn task_group(title: &str, cards: Vec<AnyElement>) -> Div {
 }
 
 /// 顶部视图切换的分段按钮（今天/日历/统计）。
+/// 标题栏右侧的普通按钮（便利贴 / 新便利贴 / 设置）。
+fn header_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(24.0))
+        .px(px(8.0))
+        .rounded(px(theme::RADIUS_6))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .bg(rgb(theme::CARD))
+        .text_size(px(theme::TEXT_XS))
+        .text_color(rgb(theme::TEXT))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(theme::HOVER)))
+        .child(label)
+}
+
 fn view_tab(
     id: &'static str,
     label: &'static str,
@@ -1079,9 +1103,9 @@ fn view_tab(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(theme::SIZE_34))
+        .h(px(29.0))
         .px(px(theme::SPACE_3))
-        .rounded(px(theme::RADIUS_8))
+        .rounded(px(theme::RADIUS_6))
         .text_size(px(theme::TEXT_BASE))
         .cursor_pointer()
         .child(label);
@@ -1226,6 +1250,16 @@ fn apply_theme(cx: &mut App) {
         theme.colors.foreground = rgba(theme::TEXT).into();
         theme.colors.border = rgba(theme::BORDER).into();
         theme.colors.sidebar = rgba(theme::SIDEBAR).into();
+        theme.colors.secondary = white;
+        theme.colors.secondary_hover = rgba(theme::HOVER).into();
+        theme.colors.secondary_active = rgba(0xF1F5F9).into();
+        theme.colors.secondary_foreground = rgba(theme::TEXT).into();
+        theme.colors.button_secondary = white;
+        theme.colors.button_secondary_hover = rgba(theme::HOVER).into();
+        theme.colors.button_secondary_active = rgba(0xF1F5F9).into();
+        theme.colors.button_secondary_foreground = rgba(theme::TEXT).into();
+        theme.colors.muted = rgba(theme::HOVER).into();
+        theme.colors.muted_foreground = rgba(theme::TEXT_2).into();
         theme.radius = px(theme::RADIUS_8);
         theme.radius_lg = px(theme::RADIUS_12);
         theme.font_size = px(theme::TEXT_BASE);
