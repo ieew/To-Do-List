@@ -903,15 +903,24 @@ impl MainView {
                                         this.open_quick_add(window, cx);
                                     })),
                             )
-                            .child(view_tab(
-                                "view-today",
-                                "今天",
-                                self.filter != "all",
-                                Some("today"),
-                                cx,
-                            ))
-                            .child(view_tab("view-calendar", "日历", false, None, cx))
-                            .child(view_tab("view-stats", "统计", false, None, cx)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .p(px(2.0))
+                                    .rounded(px(theme::RADIUS_8))
+                                    .bg(rgb(0xF1F5F9))
+                                    .child(view_tab(
+                                        "view-today",
+                                        "今天",
+                                        self.filter != "all",
+                                        Some("today"),
+                                        cx,
+                                    ))
+                                    .child(view_tab("view-calendar", "日历", false, None, cx))
+                                    .child(view_tab("view-stats", "统计", false, None, cx)),
+                            ),
                     )
                     .child(progress_card(total - open, total, percent))
                     .child(task_group(
@@ -1103,7 +1112,7 @@ fn view_tab(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(29.0))
+        .h(px(25.0))
         .px(px(theme::SPACE_3))
         .rounded(px(theme::RADIUS_6))
         .text_size(px(theme::TEXT_BASE))
@@ -1112,11 +1121,10 @@ fn view_tab(
     let base = if active {
         base.bg(rgb(theme::CARD))
             .text_color(rgb(theme::TEXT))
-            .border_1()
-            .border_color(rgb(theme::BORDER))
+            .shadow_sm()
     } else {
         base.text_color(rgb(theme::TEXT_2))
-            .hover(|style| style.bg(rgb(theme::HOVER)))
+            .hover(|style| style.text_color(rgb(theme::TEXT)))
     };
     match filter {
         Some(filter) => base.on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
