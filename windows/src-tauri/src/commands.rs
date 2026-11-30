@@ -1,12 +1,12 @@
 //! Tauri 命令层：只做参数转换与事件广播，业务实现在 `services`。
 //! 合并与投影逻辑全部在 core_domain；SQLite 访问全部在 storage。
 
-use crate::core_domain::{HistoryOp, Op, Projection, ProjectionCache, Settings, Workspace};
+use crate::core_domain::{HistoryOp, Projection, ProjectionCache, Settings, Workspace};
 use crate::services::common::{
     active_workspace, ai_key_configured, append, build_projection, keyring_entry,
 };
 use crate::services::tasks;
-use crate::services::{lists, settings, tags, workspaces};
+use crate::services::{history, lists, reminders, settings, tags, workspaces};
 use crate::storage;
 use crate::sync::{
     self,
@@ -337,129 +337,16 @@ pub fn get_history(
     task_id: Option<String>,
 ) -> Result<Vec<HistoryOp>, String> {
     with_db(&state, |conn| {
-        let workspace = workspace_id.unwrap_or_else(|| active_workspace(conn));
-        let projection = build_projection(conn, &workspace)?;
-        Ok(match task_id {
-            Some(id) => projection
-                .history
-                .into_iter()
-                .filter(|op| op.task_id == id)
-                .collect(),
-            None => projection.history,
-        })
+        history::get_history(conn, workspace_id.as_deref(), task_id.as_deref())
     })
 }
 
-/// 生成一条反向 op 并标记 `__undo_of`。`ops` 是调用前加载的完整 op 列表。
-fn reverse_op(
-    conn: &Connection,
-    device: &str,
-    actor: &str,
-    workspace_id: &str,
-    ops: &[Op],
-    target: &Op,
-) -> AnyResult<()> {
-    if target.operation == "add" {
-        append(
-            conn,
-            device,
-            actor,
-            workspace_id,
-            &target.entity_type,
-            &target.entity_id,
-            "remove",
-            &target.field,
-            target.value.clone(),
-            "human",
-            None,
-        )?;
-    } else if target.operation == "remove" {
-        append(
-            conn,
-            device,
-            actor,
-            workspace_id,
-            &target.entity_type,
-            &target.entity_id,
-            "add",
-            &target.field,
-            target.value.clone(),
-            "human",
-            None,
-        )?;
-    } else if target.field == "__created" {
-        append(
-            conn,
-            device,
-            actor,
-            workspace_id,
-            &target.entity_type,
-            &target.entity_id,
-            "set",
-            "__deleted",
-            json!(true),
-            "human",
-            None,
-        )?;
-    } else {
-        let previous = ops
-            .iter()
-            .filter(|op| {
-                op.entity_type == target.entity_type
-                    && op.entity_id == target.entity_id
-                    && op.field == target.field
-                    && op.operation == "set"
-                    && op.hlc() < target.hlc()
-            })
-            .max_by(|a, b| a.hlc().cmp(&b.hlc()))
-            .map(|op| op.value.clone())
-            .unwrap_or(Value::Null);
-        append(
-            conn,
-            device,
-            actor,
-            workspace_id,
-            &target.entity_type,
-            &target.entity_id,
-            "set",
-            &target.field,
-            previous,
-            "human",
-            None,
-        )?;
-    }
-
-    append(
-        conn,
-        device,
-        actor,
-        workspace_id,
-        &target.entity_type,
-        &target.entity_id,
-        "set",
-        "__undo_of",
-        json!(target.op_id),
-        "human",
-        None,
-    )?;
-    Ok(())
-}
-
+/// 撤销单条 op：生成反向 op 并标记 `__undo_of`。
 #[tauri::command]
 #[specta::specta]
 pub fn undo_op(app: AppHandle, state: State<'_, AppState>, op_id: String) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let ops = storage::load_ops(conn)?;
-        let target = ops
-            .iter()
-            .find(|op| op.op_id == op_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("op 不存在"))?;
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        reverse_op(conn, &device, &actor, &workspace_id, &ops, &target)
-    })?;
+    with_db_tx(&state, |conn| history::undo_op(conn, &op_id))?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
@@ -476,19 +363,7 @@ pub fn undo_ops(
         return Ok(0);
     }
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    let count = with_db(&state, |conn| {
-        let ops = storage::load_ops(conn)?;
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        let mut count = 0usize;
-        for op_id in &op_ids {
-            if let Some(target) = ops.iter().find(|op| &op.op_id == op_id).cloned() {
-                reverse_op(conn, &device, &actor, &workspace_id, &ops, &target)?;
-                count += 1;
-            }
-        }
-        Ok(count)
-    })?;
+    let count = with_db_tx(&state, |conn| history::undo_ops(conn, &op_ids))?;
     emit_projection(&app, &workspace_id);
     Ok(count)
 }
@@ -1061,13 +936,7 @@ pub fn snooze_reminder(
     task_id: String,
     minutes: i64,
 ) -> Result<(), String> {
-    if !(1..=24 * 60).contains(&minutes) {
-        return Err("稍后提醒需在 1 分钟到 24 小时之间".to_string());
-    }
-    let until = storage::now_ms() + minutes * 60_000;
-    with_db(&state, |conn| {
-        storage::set_reminder_snooze(conn, &task_id, until)
-    })?;
+    with_db(&state, |conn| reminders::snooze(conn, &task_id, minutes))?;
     crate::reminder::wake(&app);
     Ok(())
 }
