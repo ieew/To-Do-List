@@ -29,10 +29,46 @@ pub struct TaskView {
     pub title: String,
     pub notes: String,
     pub meta: String,
+    pub priority_text: String,
+    pub due_label: String,
     pub category_ids: Vec<String>,
     pub started: bool,
     pub done: bool,
     pub priority: u32,
+}
+
+/// 与 Tauri 版一致：今天 / 明天 / 本周内周X / 更远显示月日，后跟 HH:MM。
+fn due_label(iso: &str) -> String {
+    use chrono::Datelike;
+
+    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(iso) else {
+        return String::new();
+    };
+    let local = dt.with_timezone(&Local);
+    let today = Local::now().date_naive();
+    let day = local.date_naive();
+    let days = (day - today).num_days();
+    let day_text = if days == 0 {
+        "今天".to_string()
+    } else if days == 1 {
+        "明天".to_string()
+    } else if days == -1 {
+        "昨天".to_string()
+    } else if (0..=6).contains(&days) {
+        const WEEK: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+        WEEK[day.weekday().num_days_from_monday() as usize].to_string()
+    } else {
+        format!("{}月{}日", day.month(), day.day())
+    };
+    format!("{} {}", day_text, local.format("%H:%M"))
+}
+
+fn priority_text(priority: &str) -> String {
+    match priority {
+        "high" => "高".into(),
+        "low" => "低".into(),
+        _ => "中".into(),
+    }
 }
 
 pub fn priority_color(priority: &str) -> u32 {
@@ -203,6 +239,8 @@ pub fn load() -> Option<Snapshot> {
                     title: task.title.clone(),
                     notes: task.notes.clone(),
                     meta: task_meta(&projection, task),
+                    priority_text: priority_text(&task.priority),
+                    due_label: task.due_at.as_deref().map(due_label).unwrap_or_default(),
                     category_ids: task.category_ids.clone(),
                     started: true,
                     done: true,
@@ -215,6 +253,8 @@ pub fn load() -> Option<Snapshot> {
                 title: task.title.clone(),
                 notes: task.notes.clone(),
                 meta: task_meta(&projection, task),
+                priority_text: priority_text(&task.priority),
+                due_label: task.due_at.as_deref().map(due_label).unwrap_or_default(),
                 category_ids: task.category_ids.clone(),
                 started: started(task, &now),
                 done: false,
