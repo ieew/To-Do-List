@@ -405,9 +405,39 @@ fn task_card(task: &TaskRow) -> impl IntoElement {
         )
 }
 
+fn apply_theme(cx: &mut App) {
+    use gpui_kit::component::theme::Theme;
+
+    let primary: Hsla = rgba(theme::PRIMARY).into();
+    let primary_hover: Hsla = rgba(theme::PRIMARY_HOVER).into();
+    let primary_active: Hsla = rgba(theme::PRIMARY_ACTIVE).into();
+    let primary_50: Hsla = rgba(theme::PRIMARY_50).into();
+    let white: Hsla = rgba(0xFFFFFF).into();
+
+    Theme::update(cx, |theme| {
+        theme.colors.primary = primary;
+        theme.colors.primary_foreground = white;
+        theme.colors.ring = primary;
+        theme.colors.accent = primary_50;
+        theme.colors.accent_foreground = primary;
+        theme.colors.button_primary = primary;
+        theme.colors.button_primary_hover = primary_hover;
+        theme.colors.button_primary_active = primary_active;
+        theme.colors.button_primary_foreground = white;
+        theme.colors.background = rgba(theme::BG).into();
+        theme.colors.foreground = rgba(theme::TEXT).into();
+        theme.colors.border = rgba(theme::BORDER).into();
+        theme.colors.sidebar = rgba(theme::SIDEBAR).into();
+        theme.radius = px(theme::RADIUS_8);
+        theme.radius_lg = px(theme::RADIUS_12);
+        theme.font_size = px(theme::TEXT_BASE);
+    });
+}
+
 fn main() {
     application().run(|cx| {
         init(cx);
+        apply_theme(cx);
         open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
