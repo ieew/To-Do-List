@@ -13,8 +13,6 @@ use crate::AppState;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::Mutex;
-#[cfg(feature = "desktop")]
-use tauri::{AppHandle, Emitter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -163,17 +161,16 @@ pub fn snapshot_for(state: &AppState) -> SyncStateDto {
 
 /// 把本轮同步结果广播给所有窗口：投影、同步状态、一次性通知。
 #[cfg(feature = "desktop")]
-pub fn publish(app: &AppHandle, state: &AppState, outcome: &engine::RoundOutcome) {
+pub fn publish(state: &AppState, outcome: &engine::RoundOutcome) {
     if outcome.changed {
-        let _ = app.emit(
-            "projection-updated",
-            serde_json::json!({ "workspaceId": null }),
-        );
+        crate::events::emit(crate::events::KernelEvent::ProjectionUpdated {
+            workspace_id: None,
+        });
         // 远端可能改了 remind_at / 删了任务；立即重算提醒，不必等 30s tick。
-        crate::reminder::wake(app);
+        crate::events::emit(crate::events::KernelEvent::ReminderWake);
     }
     let dto = snapshot_for(state);
-    let _ = app.emit("sync-status-changed", &dto);
+    crate::events::emit(crate::events::KernelEvent::SyncStatus(dto));
 
     for notice in &outcome.notices {
         let key = format!("{}:{}", notice.kind, notice.code);
@@ -190,12 +187,12 @@ pub fn publish(app: &AppHandle, state: &AppState, outcome: &engine::RoundOutcome
             Err(_) => false,
         };
         if fresh {
-            let _ = app.emit("sync-notice", notice);
+            crate::events::emit(crate::events::KernelEvent::SyncNotice(notice.clone()));
         }
     }
 }
 
 #[cfg(feature = "desktop")]
-pub fn emit_state(app: &AppHandle, state: &AppState) {
-    let _ = app.emit("sync-status-changed", snapshot_for(state));
+pub fn emit_state(state: &AppState) {
+    crate::events::emit(crate::events::KernelEvent::SyncStatus(snapshot_for(state)));
 }

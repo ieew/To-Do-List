@@ -20,7 +20,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 
 pub use crate::services::CreateTaskInput;
@@ -70,24 +70,17 @@ fn with_db_tx<T>(
     storage::with_transaction(&guard, f).map_err(|error| error.to_string())
 }
 
-pub(crate) fn emit_projection(app: &AppHandle, workspace_id: &str) {
-    wake_sync(app);
-    // 任务或提醒时间变化后立即重算提醒，不必等 30 秒 tick。
-    crate::reminder::wake(app);
-    let _ = app.emit("projection-updated", json!({ "workspaceId": workspace_id }));
+pub(crate) fn emit_projection(workspace_id: &str) {
+    // 事件总线监听者会同步唤醒后台同步与提醒调度，并通知界面刷新。
+    crate::events::emit(crate::events::KernelEvent::ProjectionUpdated {
+        workspace_id: Some(workspace_id.to_string()),
+    });
 }
 
 /// 工作区列表本身发生变化时使用全局事件：`workspaceId = null` 让所有窗口刷新。
-fn emit_workspaces_changed(app: &AppHandle) {
-    wake_sync(app);
-    let _ = app.emit("projection-updated", json!({ "workspaceId": null }));
-}
-
-/// 本地写入后立即唤醒后台同步；未登录时 worker 会在 Notify 上等待。
-fn wake_sync(app: &AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
-        state.sync.wake();
-    }
+pub(crate) fn emit_workspaces_changed() {
+    crate::events::emit(crate::events::KernelEvent::WorkspacesChanged);
+    crate::events::emit(crate::events::KernelEvent::ProjectionUpdated { workspace_id: None });
 }
 
 /* ------------------------------- 启动 ------------------------------- */
@@ -169,14 +162,14 @@ pub fn bootstrap(
 #[tauri::command]
 #[specta::specta]
 pub fn set_active_workspace(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
 ) -> Result<(), String> {
     with_db(&state, |conn| {
         workspaces::set_active_workspace(conn, &workspace_id)
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
@@ -185,19 +178,19 @@ pub fn set_active_workspace(
 #[tauri::command]
 #[specta::specta]
 pub fn create_workspace(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Workspace, String> {
     let created = with_db_tx(&state, |conn| workspaces::create_workspace(conn, &name))?;
-    emit_workspaces_changed(&app);
+    emit_workspaces_changed();
     Ok(created)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn rename_workspace(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
     name: String,
@@ -205,7 +198,7 @@ pub fn rename_workspace(
     with_db_tx(&state, |conn| {
         workspaces::rename_workspace(conn, &workspace_id, &name)
     })?;
-    emit_workspaces_changed(&app);
+    emit_workspaces_changed();
     Ok(())
 }
 
@@ -215,12 +208,12 @@ pub fn rename_workspace(
 #[tauri::command]
 #[specta::specta]
 pub fn delete_workspace(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
 ) -> Result<String, String> {
     let next_active = with_db_tx(&state, |conn| workspaces::delete_workspace(conn, &workspace_id))?;
-    emit_workspaces_changed(&app);
+    emit_workspaces_changed();
     Ok(next_active)
 }
 
@@ -229,19 +222,19 @@ pub fn delete_workspace(
 #[tauri::command]
 #[specta::specta]
 pub fn create_task(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     input: CreateTaskInput,
 ) -> Result<String, String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
     let task_id = with_db_tx(&state, |conn| tasks::create_task(conn, &workspace_id, &input))?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(task_id)
 }
 #[tauri::command]
 #[specta::specta]
 pub fn update_task_field(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     field: String,
@@ -251,25 +244,25 @@ pub fn update_task_field(
     with_db_tx(&state, |conn| {
         tasks::update_task_field(conn, &workspace_id, &task_id, &field, value)
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 #[tauri::command]
 #[specta::specta]
 pub fn delete_task(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
     with_db_tx(&state, |conn| tasks::delete_task(conn, &workspace_id, &task_id))?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 #[tauri::command]
 #[specta::specta]
 pub fn reorder_task(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     target_id: String,
@@ -278,7 +271,7 @@ pub fn reorder_task(
     with_db_tx(&state, |conn| {
         tasks::reorder_task(conn, &workspace_id, &task_id, &target_id)
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 /* ------------------------------- 子任务 ------------------------------- */
@@ -286,7 +279,7 @@ pub fn reorder_task(
 #[tauri::command]
 #[specta::specta]
 pub fn add_subtask(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     text: String,
@@ -294,13 +287,13 @@ pub fn add_subtask(
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
     let subtask_id =
         with_db_tx(&state, |conn| tasks::add_subtask(conn, &workspace_id, &task_id, &text))?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(subtask_id)
 }
 #[tauri::command]
 #[specta::specta]
 pub fn toggle_subtask(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     subtask_id: String,
@@ -309,13 +302,13 @@ pub fn toggle_subtask(
     with_db_tx(&state, |conn| {
         tasks::toggle_subtask(conn, &workspace_id, &task_id, &subtask_id)
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 #[tauri::command]
 #[specta::specta]
 pub fn remove_subtask(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     task_id: String,
     subtask_id: String,
@@ -324,7 +317,7 @@ pub fn remove_subtask(
     with_db_tx(&state, |conn| {
         tasks::remove_subtask(conn, &workspace_id, &task_id, &subtask_id)
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 /* ------------------------------- 历史 ------------------------------- */
@@ -344,10 +337,10 @@ pub fn get_history(
 /// 撤销单条 op：生成反向 op 并标记 `__undo_of`。
 #[tauri::command]
 #[specta::specta]
-pub fn undo_op(app: AppHandle, state: State<'_, AppState>, op_id: String) -> Result<(), String> {
+pub fn undo_op(_app: AppHandle, state: State<'_, AppState>, op_id: String) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
     with_db_tx(&state, |conn| history::undo_op(conn, &op_id))?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
@@ -355,7 +348,7 @@ pub fn undo_op(app: AppHandle, state: State<'_, AppState>, op_id: String) -> Res
 #[tauri::command]
 #[specta::specta]
 pub fn undo_ops(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     op_ids: Vec<String>,
 ) -> Result<usize, String> {
@@ -364,24 +357,24 @@ pub fn undo_ops(
     }
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
     let count = with_db_tx(&state, |conn| history::undo_ops(conn, &op_ids))?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(count)
 }
 
 /* ------------------------------- 成员 ------------------------------- */
 
 /// 成员变更成功后立即拉取服务端生成的 op；失败时保留同步状态提示，后台循环会重试。
-async fn refresh_after_remote(app: &AppHandle, state: &AppState) {
+async fn refresh_after_remote(state: &AppState) {
     match engine::pull_initial(state).await {
-        Ok(outcome) => sync::publish(app, state, &outcome),
-        Err(_) => sync::emit_state(app, state),
+        Ok(outcome) => sync::publish(state, &outcome),
+        Err(_) => sync::emit_state(state),
     }
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn update_member_role(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
     user_id: String,
@@ -397,7 +390,7 @@ pub async fn update_member_role(
         api.set_role(&session.tokens.access_token, &workspace_id, &user_id, &role)
             .await
             .map_err(|error| error.message)?;
-        refresh_after_remote(&app, &state).await;
+        refresh_after_remote(&state).await;
         return Ok(());
     }
 
@@ -419,14 +412,14 @@ pub async fn update_member_role(
             None,
         )
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn remove_member(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
     user_id: String,
@@ -438,7 +431,7 @@ pub async fn remove_member(
         api.remove_member(&session.tokens.access_token, &workspace_id, &user_id)
             .await
             .map_err(|error| error.message)?;
-        refresh_after_remote(&app, &state).await;
+        refresh_after_remote(&state).await;
         return Ok(());
     }
 
@@ -463,14 +456,14 @@ pub async fn remove_member(
             None,
         )
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn invite_member(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
     name: String,
@@ -502,7 +495,7 @@ pub async fn invite_member(
             .invite(&session.tokens.access_token, &workspace_id, &account, &role)
             .await
             .map_err(|error| error.message)?;
-        refresh_after_remote(&app, &state).await;
+        refresh_after_remote(&state).await;
         return Ok(response
             .get("user_id")
             .and_then(|value| value.as_str())
@@ -558,7 +551,7 @@ pub async fn invite_member(
         )?;
         Ok(())
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(user_id)
 }
 
@@ -626,7 +619,6 @@ fn prepare_account(
 }
 
 async fn finish_login(
-    app: &AppHandle,
     state: &AppState,
     account: AccountRecord,
     backup_path: Option<String>,
@@ -635,7 +627,7 @@ async fn finish_login(
     state.dsh.reset();
     state.dsh.wake();
     match engine::run_once(state).await {
-        Ok(outcome) => sync::publish(app, state, &outcome),
+        Ok(outcome) => sync::publish(state, &outcome),
         Err(error) => {
             if let Ok(mut runtime) = state.sync.runtime.lock() {
                 runtime.last_error = Some(error.message.clone());
@@ -647,7 +639,7 @@ async fn finish_login(
                     sync::SyncStatus::Offline
                 };
             }
-            sync::emit_state(app, state);
+            sync::emit_state(state);
         }
     }
     AuthResult {
@@ -666,7 +658,6 @@ fn normalize_optional(value: Option<String>) -> Option<String> {
 #[tauri::command]
 #[specta::specta]
 pub async fn auth_register(
-    app: AppHandle,
     state: State<'_, AppState>,
     server_url: String,
     username: String,
@@ -711,13 +702,12 @@ pub async fn auth_register(
         save_server_url(&conn, &api.base_url)?;
         path
     };
-    Ok(finish_login(&app, &state, account, backup_path).await)
+    Ok(finish_login(&state, account, backup_path).await)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn auth_login(
-    app: AppHandle,
     state: State<'_, AppState>,
     server_url: String,
     username: String,
@@ -751,12 +741,12 @@ pub async fn auth_login(
         save_server_url(&conn, &api.base_url)?;
         path
     };
-    Ok(finish_login(&app, &state, account, backup_path).await)
+    Ok(finish_login(&state, account, backup_path).await)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn auth_logout(state: State<'_, AppState>) -> Result<(), String> {
     let session = {
         let conn = lock_db(&state)?;
         session::load_session(&conn)?
@@ -770,34 +760,28 @@ pub async fn auth_logout(app: AppHandle, state: State<'_, AppState>) -> Result<(
     // 保留本地数据与 sync_account：同账户再次登录时不会重复清库。
     state.sync.set_signed_in(false);
     state.dsh.reset();
-    sync::emit_state(&app, &state);
+    sync::emit_state(&state);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn sync_now(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<sync::SyncStateDto, String> {
+pub async fn sync_now(state: State<'_, AppState>) -> Result<sync::SyncStateDto, String> {
     let outcome = engine::run_once(&state)
         .await
         .map_err(|error| error.message)?;
-    sync::publish(&app, &state, &outcome);
+    sync::publish(&state, &outcome);
     Ok(sync::snapshot_for(&state))
 }
 
 /// A19：把被拒的 op 放回待推送队列并立刻重试一次；返回重新排队的条数。
 #[tauri::command]
 #[specta::specta]
-pub async fn retry_rejected(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<usize, String> {
+pub async fn retry_rejected(state: State<'_, AppState>) -> Result<usize, String> {
     let count = with_db(&state, |conn| Ok(storage::retry_rejected(conn)?))?;
     if count > 0 {
         if let Ok(outcome) = engine::run_once(&state).await {
-            sync::publish(&app, &state, &outcome);
+            sync::publish(&state, &outcome);
         }
     }
     Ok(count as usize)
@@ -818,7 +802,7 @@ pub fn sync_preflight(state: State<'_, AppState>) -> Result<SyncPreflight, Strin
 #[tauri::command]
 #[specta::specta]
 pub fn create_list(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     color: Option<String>,
@@ -827,14 +811,14 @@ pub fn create_list(
     let list_id = with_db_tx(&state, |conn| {
         lists::create_list(conn, &name, color.as_deref())
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(list_id)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn update_list_field(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     list_id: String,
     field: String,
@@ -844,27 +828,27 @@ pub fn update_list_field(
     with_db_tx(&state, |conn| {
         lists::update_list_field(conn, &list_id, &field, &value)
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn delete_list(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     list_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
     with_db_tx(&state, |conn| lists::delete_list(conn, &list_id))?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn create_tag(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     bg: Option<String>,
@@ -874,14 +858,14 @@ pub fn create_tag(
     let tag_id = with_db_tx(&state, |conn| {
         tags::create_tag(conn, &name, bg.as_deref(), fg.as_deref())
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(tag_id)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn update_tag_field(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     tag_id: String,
     field: String,
@@ -891,20 +875,20 @@ pub fn update_tag_field(
     with_db_tx(&state, |conn| {
         tags::update_tag_field(conn, &tag_id, &field, &value)
     })?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn delete_tag(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     tag_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
     with_db_tx(&state, |conn| tags::delete_tag(conn, &tag_id))?;
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(())
 }
 
