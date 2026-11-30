@@ -165,6 +165,10 @@ impl Render for MainView {
             .flex_col()
             .size_full()
             .bg(rgb(theme::BG))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .rounded(px(theme::RADIUS_12))
+            .overflow_hidden()
             .text_size(px(theme::TEXT_BASE))
             .text_color(rgb(theme::TEXT))
             .child(self.title_bar())
@@ -181,7 +185,7 @@ impl Render for MainView {
 }
 
 impl MainView {
-    fn title_bar(&self) -> impl IntoElement {
+    fn title_bar(&self) -> Div {
         div()
             .flex()
             .items_center()
@@ -191,6 +195,7 @@ impl MainView {
             .bg(rgb(theme::CARD))
             .border_b_1()
             .border_color(rgb(theme::BORDER))
+            .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
                     .flex()
@@ -234,7 +239,20 @@ impl MainView {
                             .text_size(px(theme::TEXT_SM))
                             .text_color(rgb(theme::TEXT_3))
                             .child(self.user.clone()),
-                    ),
+                    )
+                    .child(window_control(
+                        "win-min",
+                        WindowControlArea::Min,
+                        "—",
+                        false,
+                    ))
+                    .child(window_control(
+                        "win-max",
+                        WindowControlArea::Max,
+                        "▢",
+                        false,
+                    ))
+                    .child(window_control("win-close", WindowControlArea::Close, "×", true)),
             )
     }
 
@@ -375,6 +393,32 @@ impl MainView {
                     .child(task_group("已完成", done_cards)),
             )
     }
+}
+
+fn window_control(
+    id: &'static str,
+    area: WindowControlArea,
+    label: &'static str,
+    danger: bool,
+) -> impl IntoElement {
+    let hover = if danger {
+        rgba(0xDC2626)
+    } else {
+        rgba(theme::HOVER)
+    };
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(theme::SIZE_34))
+        .h(px(theme::TITLEBAR_H))
+        .text_size(px(theme::TEXT_SM))
+        .text_color(rgb(theme::TEXT_2))
+        .cursor_pointer()
+        .window_control_area(area)
+        .hover(move |style| style.bg(hover).text_color(rgb(0xFFFFFF)))
+        .child(label)
 }
 
 fn sidebar_section(title: &'static str) -> Div {
@@ -571,6 +615,12 @@ fn main() {
         apply_theme(cx);
         open_window(
             WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("待办清单".into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                window_decorations: Some(WindowDecorations::Client),
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(80.0), px(80.0)),
                     size(px(1120.0), px(760.0)),
