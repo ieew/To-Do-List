@@ -1,7 +1,12 @@
-//! Tauri 命令层：只做参数校验、op 追加与投影读取，不实现合并裁决。
+//! Tauri 命令层：只做参数转换与事件广播，业务实现在 `services`。
 //! 合并与投影逻辑全部在 core_domain；SQLite 访问全部在 storage。
 
 use crate::core_domain::{HistoryOp, Op, Projection, ProjectionCache, Settings, Workspace};
+use crate::services::common::{
+    active_workspace, ai_key_configured, append, build_projection, clean_color, clean_text,
+    ensure_workspace_owner, keyring_entry, require_role, validate_order, workspace_name,
+};
+use crate::services::tasks;
 use crate::storage;
 use crate::sync::{
     self,
@@ -12,14 +17,13 @@ use crate::sync::{
 use crate::AppState;
 use anyhow::{anyhow, Result as AnyResult};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
-const KEYRING_SERVICE: &str = "com.todo.windows.ai";
-const KEYRING_USER: &str = "default";
+pub use crate::services::CreateTaskInput;
 
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -44,35 +48,6 @@ pub struct AuthResult {
 pub struct SyncPreflight {
     pub local_op_count: i64,
     pub backup_dir: String,
-}
-
-#[derive(Debug, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateTaskInput {
-    pub title: String,
-    #[serde(default)]
-    pub notes: String,
-    #[serde(default)]
-    pub start_at: Option<String>,
-    #[serde(default)]
-    pub due_at: Option<String>,
-    #[serde(default)]
-    pub remind_at: Option<String>,
-    #[serde(default)]
-    pub priority: Option<String>,
-    #[serde(default)]
-    pub list_id: Option<String>,
-    /// 系统级分类（清单 id）：至少一个；为空时退化为 list_id。
-    #[serde(default)]
-    pub category_ids: Vec<String>,
-    #[serde(default)]
-    pub tag_ids: Vec<String>,
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    pub subtasks: Vec<String>,
-    #[serde(default)]
-    pub model: Option<String>,
 }
 
 fn with_db<T>(state: &AppState, f: impl FnOnce(&Connection) -> AnyResult<T>) -> Result<T, String> {
@@ -112,147 +87,6 @@ fn emit_workspaces_changed(app: &AppHandle) {
 fn wake_sync(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         state.sync.wake();
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append(
-    conn: &Connection,
-    device: &str,
-    actor: &str,
-    workspace: &str,
-    entity_type: &str,
-    entity_id: &str,
-    operation: &str,
-    field: &str,
-    value: Value,
-    source: &str,
-    model: Option<&str>,
-) -> AnyResult<()> {
-    append_op(
-        conn,
-        device,
-        actor,
-        workspace,
-        entity_type,
-        entity_id,
-        operation,
-        field,
-        value,
-        source,
-        model,
-    )
-    .map(|_| ())
-}
-
-/// 与 `append` 相同，但返回新生成的 `op_id`，供需要批量撤销的调用方使用。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn append_op(
-    conn: &Connection,
-    device: &str,
-    actor: &str,
-    workspace: &str,
-    entity_type: &str,
-    entity_id: &str,
-    operation: &str,
-    field: &str,
-    value: Value,
-    source: &str,
-    model: Option<&str>,
-) -> AnyResult<String> {
-    let hlc = storage::next_hlc(conn)?;
-    let op_id = Uuid::new_v4().to_string();
-    storage::insert_op(
-        conn,
-        &Op {
-            op_id: op_id.clone(),
-            workspace_id: workspace.to_string(),
-            entity_type: entity_type.to_string(),
-            entity_id: entity_id.to_string(),
-            actor_id: actor.to_string(),
-            device_id: device.to_string(),
-            operation: operation.to_string(),
-            field: field.to_string(),
-            value,
-            physical_ms: hlc.physical_ms,
-            counter: hlc.counter,
-            node_id: hlc.node_id,
-            source: source.to_string(),
-            model: model.map(|m| m.to_string()),
-        },
-    )?;
-    Ok(op_id)
-}
-
-pub(crate) fn active_workspace(conn: &Connection) -> String {
-    storage::active_workspace_id(conn).unwrap_or_else(|| "ws-me".to_string())
-}
-
-pub(crate) fn build_projection(conn: &Connection, workspace_id: &str) -> AnyResult<Projection> {
-    let ops = storage::load_ops(conn)?;
-    let settings = storage::load_settings(conn);
-    Ok(Projection::build(
-        ops,
-        Some(workspace_id),
-        &storage::current_user_id(conn),
-        settings,
-        ai_key_configured(),
-    ))
-}
-
-pub(crate) fn default_list_id(conn: &Connection, workspace_id: &str) -> AnyResult<String> {
-    let projection = build_projection(conn, workspace_id)?;
-    projection
-        .lists
-        .iter()
-        .find(|list| list.smart == Some(true))
-        .or_else(|| projection.lists.first())
-        .map(|list| list.id.clone())
-        .ok_or_else(|| anyhow!("当前工作区还没有可用清单"))
-}
-
-pub(crate) fn next_task_order(conn: &Connection, workspace_id: &str) -> AnyResult<f64> {
-    let projection = build_projection(conn, workspace_id)?;
-    let max = projection
-        .tasks
-        .iter()
-        .map(|task| task.order)
-        .fold(-1.0_f64, f64::max);
-    Ok(max + 1.0)
-}
-
-pub(crate) fn map_field(field: &str) -> &str {
-    match field {
-        "startAt" => "start_at",
-        "dueAt" => "due_at",
-        "remindAt" => "remind_at",
-        "listId" => "list_id",
-        "workspaceId" => "workspace_id",
-        other => other,
-    }
-}
-
-fn workspace_name(raw: &str) -> AnyResult<String> {
-    let clean = raw.trim();
-    let count = clean.chars().count();
-    if count == 0 || count > 24 {
-        return Err(anyhow!("工作区名称需为 1–24 个字符"));
-    }
-    Ok(clean.to_string())
-}
-
-/// 本地命令层的前置校验；未来服务端 Writer Worker 仍是唯一授权入口。
-fn ensure_workspace_owner(projection: &Projection, current_user: &str) -> AnyResult<()> {
-    let is_owner = projection
-        .members
-        .iter()
-        .any(|member| member.id == current_user && member.role == "owner");
-    if is_owner {
-        Ok(())
-    } else {
-        Err(anyhow!(
-            "workspace_forbidden: 只有所有者可以重命名或删除工作区"
-        ))
     }
 }
 
@@ -529,173 +363,11 @@ pub fn create_task(
     state: State<'_, AppState>,
     input: CreateTaskInput,
 ) -> Result<String, String> {
-    let title = input.title.trim().to_string();
-    if title.is_empty() {
-        return Err("任务标题不能为空".to_string());
-    }
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    let task_id = format!("task-{}", &Uuid::new_v4().to_string()[..8]);
-
-    with_db(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        let source = input.source.as_deref().unwrap_or("human");
-        let list_id = match input.list_id.clone() {
-            Some(id) if !id.is_empty() => id,
-            _ => default_list_id(conn, &workspace_id)?,
-        };
-        // 分类必填：至少一个系统级分类；未显式给出时退化为清单（旧客户端兼容）。
-        let mut category_ids: Vec<String> = input
-            .category_ids
-            .iter()
-            .filter(|id| !id.is_empty())
-            .cloned()
-            .collect();
-        if category_ids.is_empty() {
-            category_ids.push(list_id.clone());
-        }
-        let order = next_task_order(conn, &workspace_id)?;
-        // 未显式指定开始时间时，默认取创建任务的当天时间（即当前时刻）。
-        let start_at = input
-            .start_at
-            .clone()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| chrono::Local::now().to_rfc3339());
-
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "set",
-            "__created",
-            json!(chrono::Local::now().to_rfc3339()),
-            source,
-            input.model.as_deref(),
-        )?;
-        for (field, value) in [
-            ("title", json!(title)),
-            ("notes", json!(input.notes.clone())),
-            ("start_at", json!(start_at)),
-            ("due_at", json!(input.due_at.clone())),
-            ("remind_at", json!(input.remind_at.clone())),
-            (
-                "priority",
-                json!(input.priority.clone().unwrap_or_else(|| "mid".to_string())),
-            ),
-            ("status", json!("todo")),
-            ("list_id", json!(list_id)),
-            ("order", json!(order)),
-        ] {
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task_id,
-                "set",
-                field,
-                value,
-                source,
-                input.model.as_deref(),
-            )?;
-        }
-
-        for category_id in &category_ids {
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task_id,
-                "add",
-                "__tag",
-                json!(category_id),
-                source,
-                input.model.as_deref(),
-            )?;
-        }
-        for tag_id in &input.tag_ids {
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task_id,
-                "add",
-                "__tag",
-                json!(tag_id),
-                source,
-                input.model.as_deref(),
-            )?;
-        }
-        for (index, text) in input.subtasks.iter().enumerate() {
-            let sub_id = format!("sub-{}", &Uuid::new_v4().to_string()[..8]);
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task_id,
-                "add",
-                "__subtask",
-                json!(sub_id),
-                source,
-                input.model.as_deref(),
-            )?;
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task_id,
-                "set",
-                &format!("__subtask:{sub_id}:text"),
-                json!(text),
-                source,
-                input.model.as_deref(),
-            )?;
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task_id,
-                "set",
-                &format!("__subtask:{sub_id}:done"),
-                json!(false),
-                source,
-                input.model.as_deref(),
-            )?;
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task_id,
-                "set",
-                &format!("__subtask:{sub_id}:order"),
-                json!(index as f64),
-                source,
-                input.model.as_deref(),
-            )?;
-        }
-        Ok(())
-    })?;
-
+    let task_id = with_db_tx(&state, |conn| tasks::create_task(conn, &workspace_id, &input))?;
     emit_projection(&app, &workspace_id);
     Ok(task_id)
 }
-
 #[tauri::command]
 #[specta::specta]
 pub fn update_task_field(
@@ -706,151 +378,12 @@ pub fn update_task_field(
     value: Value,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        let projection = build_projection(conn, &workspace_id)?;
-        let task = projection
-            .tasks
-            .iter()
-            .find(|item| item.id == task_id)
-            .ok_or_else(|| anyhow!("任务不存在或不属于当前工作区"))?;
-
-        if field == "categoryIds" {
-            let next: Vec<String> = value
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if next.is_empty() {
-                return Err(anyhow!("任务至少需要一个分类"));
-            }
-            for category_id in next
-                .iter()
-                .filter(|id| !task.category_ids.contains(id))
-            {
-                append(
-                    conn,
-                    &device,
-                    &actor,
-                    &workspace_id,
-                    "task",
-                    &task_id,
-                    "add",
-                    "__tag",
-                    json!(category_id),
-                    "human",
-                    None,
-                )?;
-            }
-            for category_id in task
-                .category_ids
-                .iter()
-                .filter(|id| !next.contains(id))
-            {
-                append(
-                    conn,
-                    &device,
-                    &actor,
-                    &workspace_id,
-                    "task",
-                    &task_id,
-                    "remove",
-                    "__tag",
-                    json!(category_id),
-                    "human",
-                    None,
-                )?;
-            }
-            // 主分类随第一个分类走，保持 list_id 与分类一致。
-            if task.list_id != next[0] {
-                append(
-                    conn,
-                    &device,
-                    &actor,
-                    &workspace_id,
-                    "task",
-                    &task_id,
-                    "set",
-                    "list_id",
-                    json!(next[0]),
-                    "human",
-                    None,
-                )?;
-            }
-            return Ok(());
-        }
-
-        if field == "tagIds" {
-            let next: Vec<String> = value
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            for tag_id in next.iter().filter(|id| !task.tag_ids.contains(id)) {
-                append(
-                    conn,
-                    &device,
-                    &actor,
-                    &workspace_id,
-                    "task",
-                    &task_id,
-                    "add",
-                    "__tag",
-                    json!(tag_id),
-                    "human",
-                    None,
-                )?;
-            }
-            for tag_id in task.tag_ids.iter().filter(|id| !next.contains(id)) {
-                append(
-                    conn,
-                    &device,
-                    &actor,
-                    &workspace_id,
-                    "task",
-                    &task_id,
-                    "remove",
-                    "__tag",
-                    json!(tag_id),
-                    "human",
-                    None,
-                )?;
-            }
-            return Ok(());
-        }
-
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "set",
-            map_field(&field),
-            value,
-            "human",
-            None,
-        )?;
-        // 提醒时间变化后清空本地触发记录，避免旧记录压制新提醒。
-        if map_field(&field) == "remind_at" {
-            storage::clear_task_local(conn, &task_id)?;
-        }
-        Ok(())
+    with_db_tx(&state, |conn| {
+        tasks::update_task_field(conn, &workspace_id, &task_id, &field, value)
     })?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
-
 #[tauri::command]
 #[specta::specta]
 pub fn delete_task(
@@ -859,30 +392,10 @@ pub fn delete_task(
     task_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "set",
-            "__deleted",
-            json!(true),
-            "human",
-            None,
-        )?;
-        // 删除任务时一并清掉本地提醒态，避免遗留 deferred 记录。
-        storage::clear_task_local(conn, &task_id)?;
-        Ok(())
-    })?;
+    with_db_tx(&state, |conn| tasks::delete_task(conn, &workspace_id, &task_id))?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
-
 #[tauri::command]
 #[specta::specta]
 pub fn reorder_task(
@@ -891,50 +404,13 @@ pub fn reorder_task(
     task_id: String,
     target_id: String,
 ) -> Result<(), String> {
-    if task_id == target_id {
-        return Ok(());
-    }
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        let mut tasks = projection.tasks;
-        let from = tasks
-            .iter()
-            .position(|task| task.id == task_id)
-            .ok_or_else(|| anyhow!("未找到被拖拽任务"))?;
-        let to = tasks
-            .iter()
-            .position(|task| task.id == target_id)
-            .ok_or_else(|| anyhow!("未找到目标任务"))?;
-        let moved = tasks.remove(from);
-        let insert_at = to.min(tasks.len());
-        tasks.insert(insert_at, moved);
-
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        for (index, task) in tasks.iter().enumerate() {
-            if (task.order - index as f64).abs() > f64::EPSILON {
-                append(
-                    conn,
-                    &device,
-                    &actor,
-                    &workspace_id,
-                    "task",
-                    &task.id,
-                    "set",
-                    "order",
-                    json!(index as f64),
-                    "human",
-                    None,
-                )?;
-            }
-        }
-        Ok(())
+    with_db_tx(&state, |conn| {
+        tasks::reorder_task(conn, &workspace_id, &task_id, &target_id)
     })?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
-
 /* ------------------------------- 子任务 ------------------------------- */
 
 #[tauri::command]
@@ -945,79 +421,12 @@ pub fn add_subtask(
     task_id: String,
     text: String,
 ) -> Result<String, String> {
-    let clean = text.trim().to_string();
-    if clean.is_empty() {
-        return Err("子任务内容不能为空".to_string());
-    }
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    let subtask_id = format!("sub-{}", &Uuid::new_v4().to_string()[..8]);
-    with_db(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        let projection = build_projection(conn, &workspace_id)?;
-        let task = projection
-            .tasks
-            .iter()
-            .find(|item| item.id == task_id)
-            .ok_or_else(|| anyhow!("任务不存在"))?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "add",
-            "__subtask",
-            json!(subtask_id),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "set",
-            &format!("__subtask:{subtask_id}:text"),
-            json!(clean),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "set",
-            &format!("__subtask:{subtask_id}:done"),
-            json!(false),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "set",
-            &format!("__subtask:{subtask_id}:order"),
-            json!(task.subtasks.len() as f64),
-            "human",
-            None,
-        )?;
-        Ok(())
-    })?;
+    let subtask_id =
+        with_db_tx(&state, |conn| tasks::add_subtask(conn, &workspace_id, &task_id, &text))?;
     emit_projection(&app, &workspace_id);
     Ok(subtask_id)
 }
-
 #[tauri::command]
 #[specta::specta]
 pub fn toggle_subtask(
@@ -1027,38 +436,12 @@ pub fn toggle_subtask(
     subtask_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        let task = projection
-            .tasks
-            .iter()
-            .find(|item| item.id == task_id)
-            .ok_or_else(|| anyhow!("任务不存在"))?;
-        let subtask = task
-            .subtasks
-            .iter()
-            .find(|item| item.id == subtask_id)
-            .ok_or_else(|| anyhow!("子任务不存在"))?;
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "set",
-            &format!("__subtask:{subtask_id}:done"),
-            json!(!subtask.done),
-            "human",
-            None,
-        )
+    with_db_tx(&state, |conn| {
+        tasks::toggle_subtask(conn, &workspace_id, &task_id, &subtask_id)
     })?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
-
 #[tauri::command]
 #[specta::specta]
 pub fn remove_subtask(
@@ -1068,27 +451,12 @@ pub fn remove_subtask(
     subtask_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "task",
-            &task_id,
-            "remove",
-            "__subtask",
-            json!(subtask_id),
-            "human",
-            None,
-        )
+    with_db_tx(&state, |conn| {
+        tasks::remove_subtask(conn, &workspace_id, &task_id, &subtask_id)
     })?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
-
 /* ------------------------------- 历史 ------------------------------- */
 
 #[tauri::command]
@@ -1702,50 +1070,6 @@ pub fn sync_preflight(state: State<'_, AppState>) -> Result<SyncPreflight, Strin
 
 /* --------------------------- 清单与标签 --------------------------- */
 
-fn clean_text(raw: &str, max: usize, label: &str) -> AnyResult<String> {
-    let clean = raw.trim();
-    let count = clean.chars().count();
-    if count == 0 || count > max {
-        return Err(anyhow!("{label}需为 1–{max} 个字符"));
-    }
-    Ok(clean.to_string())
-}
-
-fn clean_color(raw: &str, label: &str) -> AnyResult<String> {
-    let clean = raw.trim();
-    if clean.is_empty() || clean.len() > 32 {
-        return Err(anyhow!("{label}需为 1–32 个字符"));
-    }
-    Ok(clean.to_string())
-}
-
-fn require_role(
-    conn: &Connection,
-    workspace_id: &str,
-    user_id: &str,
-    allowed: &[&str],
-) -> AnyResult<()> {
-    let projection = build_projection(conn, workspace_id)?;
-    let role = projection
-        .members
-        .iter()
-        .find(|member| member.id == user_id)
-        .map(|member| member.role.as_str());
-    match role {
-        Some(role) if allowed.contains(&role) => Ok(()),
-        Some(_) => Err(anyhow!("workspace_forbidden: 当前角色没有该操作权限")),
-        None => Err(anyhow!("workspace_forbidden: 不是该工作区成员")),
-    }
-}
-
-fn validate_order(value: &Value) -> AnyResult<Value> {
-    let number = value.as_f64().ok_or_else(|| anyhow!("排序值必须是数字"))?;
-    if !number.is_finite() || number.abs() > 1e9 {
-        return Err(anyhow!("排序值超出范围"));
-    }
-    Ok(json!(number))
-}
-
 #[tauri::command]
 #[specta::specta]
 pub fn create_list(
@@ -2275,18 +1599,6 @@ pub fn open_logs_folder(app: AppHandle, state: State<'_, AppState>) -> Result<()
 }
 
 /* ----------------------------- AI 密钥 ----------------------------- */
-
-pub(crate) fn keyring_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|error| format!("无法访问系统凭据管理器: {error}"))
-}
-
-fn ai_key_configured() -> bool {
-    keyring_entry()
-        .and_then(|entry| entry.get_password().map_err(|error| error.to_string()))
-        .map(|key| !key.is_empty())
-        .unwrap_or(false)
-}
 
 #[tauri::command]
 #[specta::specta]
