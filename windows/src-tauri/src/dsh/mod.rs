@@ -103,10 +103,7 @@ impl DshState {
             .unwrap_or_default()
     }
 
-    #[cfg(feature = "desktop")]
-    pub fn emit(&self, app: &tauri::AppHandle) {
-        use tauri::Emitter;
-
+    pub fn emit(&self) {
         let status = self.snapshot();
         let Ok(raw) = serde_json::to_string(&status) else {
             return;
@@ -123,7 +120,7 @@ impl DshState {
             Err(_) => false,
         };
         if fresh {
-            let _ = app.emit("dsh-status-changed", &status);
+            crate::events::emit(crate::events::KernelEvent::DshStatus(status));
         }
     }
 }
