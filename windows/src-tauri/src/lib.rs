@@ -361,9 +361,10 @@ pub fn run() {
                                 serde_json::json!({ "workspaceId": workspace_id }),
                             )
                         }
-                        events::KernelEvent::WorkspacesChanged => {
-                            bus_handle.emit("workspaces-changed", ())
-                        }
+                        events::KernelEvent::WorkspacesChanged => bus_handle.emit(
+                            "projection-updated",
+                            serde_json::json!({ "workspaceId": null }),
+                        ),
                         events::KernelEvent::SettingsUpdated(settings) => {
                             bus_handle.emit("settings-updated", settings)
                         }
@@ -374,7 +375,7 @@ pub fn run() {
                             bus_handle.emit("sync-notice", notice)
                         }
                         events::KernelEvent::DshStatus(status) => {
-                            bus_handle.emit("dsh-status", status)
+                            bus_handle.emit("dsh-status-changed", status)
                         }
                         events::KernelEvent::OpenTask {
                             task_id,
@@ -386,9 +387,8 @@ pub fn run() {
                                 "workspaceId": workspace_id,
                             }),
                         ),
-                        events::KernelEvent::TrayCommand(command) => {
-                            bus_handle.emit("tray-command", command)
-                        }
+                        events::KernelEvent::TrayCommand(command) => bus_handle
+                            .emit("tray-command", serde_json::json!({ "command": command })),
                         events::KernelEvent::ReminderWake => {
                             crate::reminder::wake(&bus_handle);
                             Ok(())
