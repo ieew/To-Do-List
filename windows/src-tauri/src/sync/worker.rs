@@ -66,7 +66,7 @@ pub fn start(app: AppHandle) {
             match engine::run_once(&state).await {
                 Ok(outcome) => {
                     backoff = 1;
-                    publish(&app, &state, &outcome);
+                    publish(&state, &outcome);
                 }
                 Err(error) => {
                     if let Ok(mut runtime) = state.sync.runtime.lock() {
@@ -79,7 +79,7 @@ pub fn start(app: AppHandle) {
                             SyncStatus::Offline
                         };
                     }
-                    emit_state(&app, &state);
+                    emit_state(&state);
 
                     if error.code == "auth_required" {
                         // 等用户重新登录，不做无意义的重试。
