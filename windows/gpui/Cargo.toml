@@ -1,0 +1,22 @@
+[package]
+name = "todo-gpui"
+version = "0.1.0"
+description = "待办清单 Windows 桌面端（GPUI）"
+edition = "2024"
+
+# 独立 workspace：与 ../src-tauri 的构建互不影响（各自的 Cargo.lock）。
+[workspace]
+
+[dependencies]
+gpui-kit = "=0.11.0"
+# 包名是 todo-windows，lib 名是 todo_windows_lib；关掉 desktop feature 以复用
+# 领域层（core_domain/storage/services/sync/dsh/reminder 的纯 Rust 部分）。
+todo-windows = { path = "../src-tauri", default-features = false }
+serde_json = "1"
+
+[profile.dev]
+debug = "limited"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
