@@ -5,7 +5,9 @@
 //! 事件广播（`projection-updated` 等）由调用方负责。
 
 pub mod common;
+pub mod history;
 pub mod lists;
+pub mod reminders;
 pub mod settings;
 pub mod tags;
 pub mod tasks;
