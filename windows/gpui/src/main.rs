@@ -544,7 +544,7 @@ impl Render for MainView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(theme::BG))
+            .bg(rgb(0xF1F5F9))
             .rounded(px(theme::RADIUS_12))
             .overflow_hidden()
             .text_size(px(theme::TEXT_BASE))
@@ -856,6 +856,7 @@ impl MainView {
             .flex_col()
             .flex_1()
             .h_full()
+            .bg(rgb(0xFFFFFF))
             .overflow_y_scrollbar()
             .child(
                 div()
@@ -881,7 +882,12 @@ impl MainView {
                                     .rounded(px(theme::RADIUS_6))
                                     .border_1()
                                     .border_color(rgb(theme::BORDER))
-                                    .bg(rgb(theme::CARD))
+                                    .bg(rgb(0xF1F5F9))
+                                    .child(
+                                        Icon::new(IconName::Search)
+                                            .size(px(14.0))
+                                            .text_color(rgb(theme::TEXT_3)),
+                                    )
                                     .child(
                                         div()
                                             .text_size(px(theme::TEXT_BASE))
@@ -891,6 +897,11 @@ impl MainView {
                                     .child(div().flex_1())
                                     .child(
                                         div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(rgb(theme::BORDER))
                                             .text_size(px(theme::TEXT_XS))
                                             .text_color(rgb(theme::TEXT_3))
                                             .child("Ctrl F"),
@@ -954,7 +965,7 @@ fn window_control(
         .flex()
         .items_center()
         .justify_center()
-        .w(px(theme::SIZE_34))
+        .w(px(46.0))
         .h(px(theme::TITLEBAR_H))
         .text_size(px(theme::TEXT_SM))
         .text_color(rgb(theme::TEXT_2))
@@ -1015,10 +1026,14 @@ fn progress_card(done: usize, total: usize, percent: f32) -> Div {
         .flex_col()
         .gap(px(theme::SPACE_2))
         .p(px(theme::SPACE_3))
-        .bg(rgb(0xF0FDF4))
+        .bg(linear_gradient(
+            90.0,
+            linear_color_stop(rgb(0xEFF6FF), 0.0),
+            linear_color_stop(rgb(0xF0FDF4), 1.0),
+        ))
         .rounded(px(theme::RADIUS_10))
         .border_1()
-        .border_color(rgb(0xDCFCE7))
+        .border_color(rgb(0xE2E8F0))
         .child(
             div()
                 .flex()
@@ -1032,13 +1047,18 @@ fn progress_card(done: usize, total: usize, percent: f32) -> Div {
                         .child(
                             div()
                                 .text_size(px(theme::TEXT_MD))
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme::TEXT))
                                 .child("今日进度"),
                         )
                         .child(
                             div()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(theme::RADIUS_FULL))
+                                .bg(rgba(0xFFFFFFB3))
                                 .text_size(px(theme::TEXT_XS))
-                                .text_color(rgb(theme::TEXT_3))
+                                .text_color(rgb(theme::TEXT_2))
                                 .child("今天"),
                         ),
                 )
@@ -1305,6 +1325,7 @@ fn main() {
                     traffic_light_position: None,
                 }),
                 window_decorations: Some(WindowDecorations::Client),
+                window_background: WindowBackgroundAppearance::Transparent,
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(80.0), px(80.0)),
                     size(px(1120.0), px(760.0)),
