@@ -1,11 +1,14 @@
 //! 待办清单 Windows 桌面端（GPUI 版）。
 //!
-//! 第一阶段：复刻现有 Tauri 版主窗口的视觉骨架（标题栏 + 侧栏 + 清单页），
-//! 数据先用内置演示数据，后续接入 `todo_windows_lib` 的投影与服务层。
+//! 复刻现有 Tauri 版主窗口：标题栏 + 侧栏 + 清单页；数据来自真实 op_log 投影，
+//! 勾选完成与切换清单通过 `todo_windows_lib::services` 写 op。
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::*;
+
+// `on_click` 等交互方法来自 InteractiveElement，需显式引入。
+use gpui_kit::InteractiveElement;
 
 mod data;
 mod theme;
@@ -14,78 +17,148 @@ use data::{SideItem, TaskView};
 
 struct MainView {
     workspace: String,
+    workspace_id: String,
     user: String,
     lists: Vec<SideItem>,
     tags: Vec<SideItem>,
-    today: Vec<TaskView>,
-    completed: Vec<TaskView>,
-    open_count: usize,
-    done_count: usize,
+    open: Vec<TaskView>,
+    done: Vec<TaskView>,
+    filter: String,
 }
 
 impl MainView {
     fn new() -> Self {
         match data::load() {
-            Some(snapshot) => Self {
-                workspace: snapshot.workspace,
-                user: snapshot.user,
-                lists: snapshot.lists,
-                tags: snapshot.tags,
-                today: snapshot.today,
-                completed: snapshot.completed,
-                open_count: snapshot.open_count,
-                done_count: snapshot.done_count,
-            },
+            Some(snapshot) => Self::from_snapshot(snapshot),
             None => Self::demo(),
+        }
+    }
+
+    fn from_snapshot(snapshot: data::Snapshot) -> Self {
+        Self {
+            workspace: snapshot.workspace,
+            workspace_id: snapshot.workspace_id,
+            user: snapshot.user,
+            lists: snapshot.lists,
+            tags: snapshot.tags,
+            open: snapshot.open,
+            done: snapshot.done,
+            filter: "today".into(),
         }
     }
 
     fn demo() -> Self {
         Self {
             workspace: "我的空间".into(),
+            workspace_id: "ws-demo".into(),
             user: "ieew".into(),
             lists: vec![
                 SideItem { id: "today".into(), name: "今天".into(), color: 0x3B82F6, count: 1 },
                 SideItem { id: "work".into(), name: "工作".into(), color: 0xF59E0B, count: 3 },
                 SideItem { id: "life".into(), name: "生活".into(), color: 0x10B981, count: 2 },
                 SideItem { id: "study".into(), name: "学习".into(), color: 0x8B5CF6, count: 0 },
+                SideItem { id: "all".into(), name: "全部".into(), color: 0x64748B, count: 3 },
             ],
             tags: vec![
                 SideItem { id: "tag-important".into(), name: "重要".into(), color: 0xEF4444, count: 2 },
                 SideItem { id: "tag-week".into(), name: "本周".into(), color: 0xF97316, count: 1 },
             ],
-            today: vec![
+            open: vec![
                 TaskView {
+                    id: "task-demo-1".into(),
                     title: "给财务提供四张图纸的重量，具体参考微信聊天记录".into(),
                     meta: "工作 · #重要".into(),
+                    category_ids: vec!["work".into()],
+                    started: true,
                     done: false,
                     priority: 0xEF4444,
                 },
                 TaskView {
+                    id: "task-demo-2".into(),
                     title: "调整待办清单的标签和清单分类设计".into(),
                     meta: "生活".into(),
+                    category_ids: vec!["life".into()],
+                    started: true,
                     done: false,
                     priority: 0xF59E0B,
                 },
             ],
-            completed: vec![TaskView {
+            done: vec![TaskView {
+                id: "task-demo-3".into(),
                 title: "梳理桌面端迁移到 GPUI 的分片计划".into(),
                 meta: "工作".into(),
+                category_ids: vec!["work".into()],
+                started: true,
                 done: true,
                 priority: 0x64748B,
             }],
-            open_count: 2,
-            done_count: 1,
+            filter: "today".into(),
         }
+    }
+
+    fn reload(&mut self) {
+        if let Some(snapshot) = data::load() {
+            let filter = self.filter.clone();
+            *self = Self::from_snapshot(snapshot);
+            self.filter = filter;
+        }
+    }
+
+    fn toggle(&mut self, task_id: &str, done: bool, cx: &mut Context<Self>) {
+        if data::set_done(&self.workspace_id, task_id, done) {
+            self.reload();
+            cx.notify();
+        }
+    }
+
+    fn set_filter(&mut self, filter: String, cx: &mut Context<Self>) {
+        self.filter = filter;
+        cx.notify();
+    }
+
+    fn filter_title(&self) -> String {
+        if self.filter == "today" {
+            return "今天".into();
+        }
+        if self.filter == "all" {
+            return "全部任务".into();
+        }
+        self.lists
+            .iter()
+            .find(|item| item.id == self.filter)
+            .map(|item| item.name.clone())
+            .unwrap_or_else(|| "今天".into())
+    }
+
+    /// 当前筛选下未完成的任务。
+    fn visible(&self) -> Vec<TaskView> {
+        match self.filter.as_str() {
+            "today" => self.open.iter().filter(|task| task.started).cloned().collect(),
+            "all" => self.open.clone(),
+            id => self
+                .open
+                .iter()
+                .filter(|task| task.category_ids.iter().any(|item| item == id))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// 今日进度：今天未完成 + 今天完成。
+    fn today_progress(&self) -> (usize, usize) {
+        let open = self.open.iter().filter(|task| task.started).count();
+        (open, open + self.done.len())
     }
 }
 
 impl Render for MainView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.open_count;
-        let done = self.done_count;
-        let total = open + done;
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (open, total) = self.today_progress();
+        let done = total - open;
         let percent = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+        let title = self.filter_title();
+        let tasks = self.visible();
+        let done_tasks = self.done.clone();
 
         div()
             .flex()
@@ -101,8 +174,8 @@ impl Render for MainView {
                     .flex_row()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(self.sidebar())
-                    .child(self.content(open, done, total, percent)),
+                    .child(self.sidebar(cx))
+                    .child(self.content(cx, &title, &tasks, &done_tasks, open, total, percent)),
             )
     }
 }
@@ -128,7 +201,7 @@ impl MainView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(theme::SIZE_20))
+                            .size(px(theme::SIZE_22))
                             .rounded(px(theme::RADIUS_6))
                             .bg(rgb(theme::PRIMARY))
                             .text_color(rgb(0xFFFFFF))
@@ -165,7 +238,45 @@ impl MainView {
             )
     }
 
-    fn sidebar(&self) -> impl IntoElement {
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.filter.clone();
+        let mut children: Vec<AnyElement> = Vec::new();
+        children.push(sidebar_section("清单").into_any_element());
+        for (index, item) in self.lists.iter().enumerate() {
+            let filter = item.id.clone();
+            let is_active = item.id == active;
+            children.push(
+                sidebar_item(
+                    ElementId::Name(format!("list-{index}").into()),
+                    &item.name,
+                    item.color,
+                    item.count,
+                    is_active,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
+                    this.set_filter(filter.clone(), cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        children.push(sidebar_section("标签").into_any_element());
+        for (index, item) in self.tags.iter().enumerate() {
+            let filter = item.id.clone();
+            children.push(
+                sidebar_item(
+                    ElementId::Name(format!("tag-{index}").into()),
+                    &item.name,
+                    item.color,
+                    item.count,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
+                    this.set_filter(filter.clone(), cx);
+                }))
+                .into_any_element(),
+            );
+        }
+
         div()
             .flex()
             .flex_col()
@@ -175,23 +286,43 @@ impl MainView {
             .bg(rgb(theme::SIDEBAR))
             .border_r_1()
             .border_color(rgb(theme::BORDER))
-            .child(sidebar_section("清单"))
-            .children(
-                self.lists
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| sidebar_item("list", index, &item.name, item.color, item.count, index == 0)),
-            )
-            .child(sidebar_section("标签"))
-            .children(
-                self.tags
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| sidebar_item("tag", index, &item.name, item.color, item.count, false)),
-            )
+            .children(children)
     }
 
-    fn content(&self, open: usize, done: usize, total: usize, percent: f32) -> impl IntoElement {
+    fn content(
+        &self,
+        cx: &mut Context<Self>,
+        title: &str,
+        tasks: &[TaskView],
+        done_tasks: &[TaskView],
+        open: usize,
+        total: usize,
+        percent: f32,
+    ) -> impl IntoElement {
+        let mut task_cards: Vec<AnyElement> = Vec::new();
+        for task in tasks {
+            let task_id = task.id.clone();
+            let done = task.done;
+            task_cards.push(
+                task_card(task)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
+                        this.toggle(&task_id, !done, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let mut done_cards: Vec<AnyElement> = Vec::new();
+        for task in done_tasks {
+            let task_id = task.id.clone();
+            done_cards.push(
+                task_card(task)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
+                        this.toggle(&task_id, false, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
         div()
             .flex()
             .flex_col()
@@ -218,13 +349,13 @@ impl MainView {
                                         div()
                                             .text_size(px(theme::TEXT_XL))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("今天"),
+                                            .child(title.to_string()),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(theme::TEXT_SM))
                                             .text_color(rgb(theme::TEXT_3))
-                                            .child(format!("{open} 项待办")),
+                                            .child(format!("{} 项待办", tasks.len())),
                                     ),
                             )
                             .child(
@@ -236,14 +367,17 @@ impl MainView {
                                     .child(Button::new("new-task").label("新建任务").primary()),
                             ),
                     )
-                    .child(progress_card(done, total, percent))
-                    .child(task_group("今天", &self.today))
-                    .child(task_group("已完成", &self.completed)),
+                    .child(progress_card(total - open, total, percent))
+                    .child(task_group(
+                        if tasks.is_empty() { "今天" } else { title },
+                        task_cards,
+                    ))
+                    .child(task_group("已完成", done_cards)),
             )
     }
 }
 
-fn sidebar_section(title: &'static str) -> impl IntoElement {
+fn sidebar_section(title: &'static str) -> Div {
     div()
         .px(px(theme::SPACE_3))
         .pt(px(theme::SPACE_2))
@@ -254,15 +388,14 @@ fn sidebar_section(title: &'static str) -> impl IntoElement {
 }
 
 fn sidebar_item(
-    kind: &'static str,
-    index: usize,
+    id: ElementId,
     name: &str,
     color: u32,
     count: usize,
     active: bool,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let base = div()
-        .id(ElementId::Name(format!("{kind}-{index}").into()))
+        .id(id)
         .flex()
         .items_center()
         .gap(px(theme::SPACE_2))
@@ -288,7 +421,7 @@ fn sidebar_item(
     }
 }
 
-fn progress_card(done: usize, total: usize, percent: f32) -> impl IntoElement {
+fn progress_card(done: usize, total: usize, percent: f32) -> Div {
     let percent_text = (percent * 100.0).round() as i32;
     div()
         .flex()
@@ -328,7 +461,7 @@ fn progress_card(done: usize, total: usize, percent: f32) -> impl IntoElement {
         )
 }
 
-fn task_group(title: &str, tasks: &[TaskView]) -> impl IntoElement {
+fn task_group(title: &str, cards: Vec<AnyElement>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -341,12 +474,12 @@ fn task_group(title: &str, tasks: &[TaskView]) -> impl IntoElement {
                 .text_size(px(theme::TEXT_SM))
                 .text_color(rgb(theme::TEXT_3))
                 .child(title.to_string())
-                .child(format!("{} 项", tasks.len())),
+                .child(format!("{} 项", cards.len())),
         )
-        .children(tasks.iter().map(task_card))
+        .children(cards)
 }
 
-fn task_card(task: &TaskView) -> impl IntoElement {
+fn task_card(task: &TaskView) -> Stateful<Div> {
     let mut checkbox = div()
         .flex()
         .items_center()
@@ -370,6 +503,7 @@ fn task_card(task: &TaskView) -> impl IntoElement {
     }
 
     div()
+        .id(ElementId::Name(format!("task-{}", task.id).into()))
         .flex()
         .items_center()
         .gap(px(theme::SPACE_3))

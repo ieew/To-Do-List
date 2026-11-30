@@ -1,23 +1,21 @@
-//! 真实数据加载：从 `todo-windows` 的 SQLite op_log 投影出主窗口需要的数据。
+//! 真实数据加载与写回：从 `todo-windows` 的 SQLite op_log 投影出主窗口数据。
 //!
-//! 只读、不写；后续交互（勾选、新建）通过 services 层写 op。
+//! 读走 `storage::build_projection`；勾选完成走 `services::tasks::update_task_field`。
 
 use chrono::Local;
-use todo_windows_lib::{core_domain::Projection, storage};
+use serde_json::json;
+use todo_windows_lib::{core_domain::Projection, services::tasks, storage};
 
 pub struct Snapshot {
     pub workspace: String,
+    pub workspace_id: String,
     pub user: String,
     pub lists: Vec<SideItem>,
-    pub total_count: usize,
     pub tags: Vec<SideItem>,
-    pub today: Vec<TaskView>,
-    pub completed: Vec<TaskView>,
-    pub open_count: usize,
-    pub done_count: usize,
+    pub open: Vec<TaskView>,
+    pub done: Vec<TaskView>,
 }
 
-#[allow(dead_code)]
 pub struct SideItem {
     pub id: String,
     pub name: String,
@@ -25,9 +23,13 @@ pub struct SideItem {
     pub count: usize,
 }
 
+#[derive(Clone)]
 pub struct TaskView {
+    pub id: String,
     pub title: String,
     pub meta: String,
+    pub category_ids: Vec<String>,
+    pub started: bool,
     pub done: bool,
     pub priority: u32,
 }
@@ -97,9 +99,13 @@ fn task_meta(projection: &Projection, task: &todo_windows_lib::core_domain::Task
     parts.join(" · ")
 }
 
-pub fn load() -> Option<Snapshot> {
+fn open_conn() -> Option<rusqlite::Connection> {
     let data_dir = storage::resolve_data_dir(None);
-    let conn = storage::open(&data_dir.join(storage::DB_FILE)).ok()?;
+    storage::open(&data_dir.join(storage::DB_FILE)).ok()
+}
+
+pub fn load() -> Option<Snapshot> {
+    let conn = open_conn()?;
     storage::seed_if_empty(&conn).ok()?;
 
     let workspace_id = storage::active_workspace_id(&conn).or_else(|| {
@@ -180,11 +186,10 @@ pub fn load() -> Option<Snapshot> {
         })
         .collect();
 
-    let mut today = Vec::new();
-    let mut completed = Vec::new();
+    let mut open = Vec::new();
+    let mut done = Vec::new();
     for task in &projection.tasks {
-        let done = task.status == "done";
-        if done {
+        if task.status == "done" {
             let is_today = task
                 .completed_at
                 .as_deref()
@@ -192,36 +197,47 @@ pub fn load() -> Option<Snapshot> {
                 .map(|day| day == today_prefix)
                 .unwrap_or(false);
             if is_today {
-                completed.push(TaskView {
+                done.push(TaskView {
+                    id: task.id.clone(),
                     title: task.title.clone(),
                     meta: task_meta(&projection, task),
+                    category_ids: task.category_ids.clone(),
+                    started: true,
                     done: true,
                     priority: priority_color(&task.priority),
                 });
             }
-        } else if started(task, &now) {
-            today.push(TaskView {
+        } else {
+            open.push(TaskView {
+                id: task.id.clone(),
                 title: task.title.clone(),
                 meta: task_meta(&projection, task),
+                category_ids: task.category_ids.clone(),
+                started: started(task, &now),
                 done: false,
                 priority: priority_color(&task.priority),
             });
         }
     }
-    today.sort_by(|a, b| a.title.cmp(&b.title));
-    completed.sort_by(|a, b| a.title.cmp(&b.title));
-
-    let total_count = projection.tasks.iter().filter(|task| task.status != "done").count();
+    open.sort_by(|a, b| a.title.cmp(&b.title));
+    done.sort_by(|a, b| a.title.cmp(&b.title));
 
     Some(Snapshot {
         workspace: workspace_name,
+        workspace_id,
         user: user_name,
         lists,
-        total_count,
         tags,
-        open_count: today.len(),
-        done_count: completed.len(),
-        today,
-        completed,
+        open,
+        done,
     })
+}
+
+/// 勾选/取消完成：写一条 status op，成功返回 true。
+pub fn set_done(workspace_id: &str, task_id: &str, done: bool) -> bool {
+    let Some(conn) = open_conn() else {
+        return false;
+    };
+    let status = if done { "done" } else { "todo" };
+    tasks::update_task_field(&conn, workspace_id, task_id, "status", json!(status)).is_ok()
 }
