@@ -3,9 +3,9 @@
 //! 纯提示词、JSON 提取与 schema 归一化逻辑在 `todo-ai-core` crate 中，便于独立测试。
 //! 本模块只负责读取本地上下文、访问 keyring、发起 HTTP 请求和映射错误。
 
-use crate::commands::{
-    active_workspace, append_op, build_projection, emit_projection, keyring_entry, map_field,
-    next_task_order,
+use crate::commands::emit_projection;
+use crate::services::common::{
+    active_workspace, append_op, build_projection, keyring_entry, map_field, next_task_order,
 };
 use crate::core_domain::{Projection, Settings};
 use crate::storage;
