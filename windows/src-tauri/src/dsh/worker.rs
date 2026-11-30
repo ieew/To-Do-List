@@ -93,7 +93,7 @@ async fn run(app: AppHandle) {
                 runtime.status.mqtt_connected = false;
                 runtime.status.degraded = false;
             }
-            state.dsh.emit(&app);
+            state.dsh.emit();
             state.dsh.notify.notified().await;
             continue;
         }
@@ -105,7 +105,7 @@ async fn run(app: AppHandle) {
                 runtime.status.mqtt_connected = false;
                 runtime.status.degraded = false;
             }
-            state.dsh.emit(&app);
+            state.dsh.emit();
             sleep_or_wake(&state, Duration::from_secs(3)).await;
             continue;
         }
@@ -155,7 +155,7 @@ async fn run(app: AppHandle) {
                 Err(error) => {
                     set_error(&state, error.clone());
                     logging::warn("dsh", format!("设备注册失败: {error}"));
-                    state.dsh.emit(&app);
+                    state.dsh.emit();
                     sleep_or_wake(&state, Duration::from_secs(5)).await;
                     continue;
                 }
@@ -223,7 +223,7 @@ async fn run(app: AppHandle) {
                             runtime.status.last_error = None;
                         }
                         logging::info("dsh", "MQTT 已连接");
-                        state.dsh.emit(&app);
+                        state.dsh.emit();
                     }
                     Some(MqttEvent::Nudge) => {
                         // nudge 是事件驱动的立即 pull，不受 §6.4 静默期约束；
@@ -259,7 +259,7 @@ async fn run(app: AppHandle) {
                             runtime.status.mqtt_connected = false;
                             runtime.status.degraded = true;
                         }
-                        state.dsh.emit(&app);
+                        state.dsh.emit();
                     }
                 }
             }
@@ -309,7 +309,7 @@ async fn run(app: AppHandle) {
         }
 
         poll_clipboard(&app, &state, &settings, &mut clipboard_last).await;
-        state.dsh.emit(&app);
+        state.dsh.emit();
     }
 }
 
@@ -390,7 +390,7 @@ fn set_cursor(state: &AppState, value: i64) {
 }
 
 /// 注册/续期设备。调用方负责在失败时退避；成功后 ticket 只在内存里。
-pub async fn register_device(app: &AppHandle, state: &AppState) -> Result<(), String> {
+pub async fn register_device(_app: &AppHandle, state: &AppState) -> Result<(), String> {
     let Some((_, session)) = engine::authorized_session(state)
         .await
         .map_err(|error| error.message)?
@@ -454,7 +454,7 @@ pub async fn register_device(app: &AppHandle, state: &AppState) -> Result<(), St
             response.mqtt.tls
         ),
     );
-    state.dsh.emit(app);
+    state.dsh.emit();
     Ok(())
 }
 
