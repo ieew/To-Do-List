@@ -1,0 +1,424 @@
+//! 待办清单 Windows 桌面端（GPUI 版）。
+//!
+//! 第一阶段：复刻现有 Tauri 版主窗口的视觉骨架（标题栏 + 侧栏 + 清单页），
+//! 数据先用内置演示数据，后续接入 `todo_windows_lib` 的投影与服务层。
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::*;
+
+mod theme;
+
+struct ListItem {
+    name: &'static str,
+    color: u32,
+    count: usize,
+}
+
+struct TagItem {
+    name: &'static str,
+    color: u32,
+    count: usize,
+}
+
+struct TaskRow {
+    title: &'static str,
+    meta: &'static str,
+    done: bool,
+    priority: u32,
+}
+
+struct MainView {
+    lists: Vec<ListItem>,
+    tags: Vec<TagItem>,
+    today: Vec<TaskRow>,
+    completed: Vec<TaskRow>,
+    workspace: &'static str,
+    user: &'static str,
+}
+
+impl MainView {
+    fn demo() -> Self {
+        Self {
+            lists: vec![
+                ListItem { name: "今天", color: 0x3B82F6, count: 1 },
+                ListItem { name: "工作", color: 0xF59E0B, count: 3 },
+                ListItem { name: "生活", color: 0x10B981, count: 2 },
+                ListItem { name: "学习", color: 0x8B5CF6, count: 0 },
+                ListItem { name: "全部", color: 0x64748B, count: 6 },
+            ],
+            tags: vec![
+                TagItem { name: "重要", color: 0xEF4444, count: 2 },
+                TagItem { name: "本周", color: 0xF97316, count: 1 },
+            ],
+            today: vec![
+                TaskRow {
+                    title: "给财务提供四张图纸的重量，具体参考微信聊天记录",
+                    meta: "今天 · 工作 · #重要",
+                    done: false,
+                    priority: 0xEF4444,
+                },
+                TaskRow {
+                    title: "调整待办清单的标签和清单分类设计",
+                    meta: "今天 · 生活",
+                    done: false,
+                    priority: 0xF59E0B,
+                },
+                TaskRow {
+                    title: "整理下周季度汇报的提纲",
+                    meta: "今天 · 学习 · #本周",
+                    done: false,
+                    priority: 0x3B82F6,
+                },
+            ],
+            completed: vec![TaskRow {
+                title: "梳理桌面端迁移到 GPUI 的分片计划",
+                meta: "今天完成 · 工作",
+                done: true,
+                priority: 0x64748B,
+            }],
+            workspace: "我的空间",
+            user: "ieew",
+        }
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.today.iter().filter(|task| !task.done).count();
+        let done = self.completed.len();
+        let total = open + done;
+        let percent = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(theme::BG))
+            .text_size(px(theme::TEXT_BASE))
+            .text_color(rgb(theme::TEXT))
+            .child(self.title_bar())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(self.sidebar())
+                    .child(self.content(open, done, total, percent)),
+            )
+    }
+}
+
+impl MainView {
+    fn title_bar(&self) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(theme::TITLEBAR_H))
+            .px(px(theme::SPACE_3))
+            .bg(rgb(theme::CARD))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(theme::SIZE_20))
+                            .rounded(px(theme::RADIUS_6))
+                            .bg(rgb(theme::PRIMARY))
+                            .text_color(rgb(0xFFFFFF))
+                            .text_size(px(theme::TEXT_XS))
+                            .child("✓"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_MD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("待办清单"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_SM))
+                            .text_color(rgb(theme::TEXT_3))
+                            .child(self.workspace),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .child(Button::new("quick-add").label("新建").primary())
+                    .child(Button::new("sticky").label("便利贴").ghost())
+                    .child(Button::new("settings").label("设置").ghost())
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_SM))
+                            .text_color(rgb(theme::TEXT_3))
+                            .child(self.user),
+                    ),
+            )
+    }
+
+    fn sidebar(&self) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .w(px(theme::SIDEBAR_W))
+            .h_full()
+            .py(px(theme::SPACE_2))
+            .bg(rgb(theme::SIDEBAR))
+            .border_r_1()
+            .border_color(rgb(theme::BORDER))
+            .child(sidebar_section("清单"))
+            .children(
+                self.lists
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| sidebar_item("list", index, item.name, item.color, item.count, index == 0)),
+            )
+            .child(sidebar_section("标签"))
+            .children(
+                self.tags
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| sidebar_item("tag", index, item.name, item.color, item.count, false)),
+            )
+    }
+
+    fn content(&self, open: usize, done: usize, total: usize, percent: f32) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .overflow_y_scrollbar()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_3))
+                    .p(px(theme::SPACE_5))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(theme::SPACE_2))
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TEXT_XL))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("今天"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TEXT_SM))
+                                            .text_color(rgb(theme::TEXT_3))
+                                            .child(format!("{open} 项待办")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(theme::SPACE_2))
+                                    .child(Button::new("refresh").label("刷新").ghost())
+                                    .child(Button::new("new-task").label("新建任务").primary()),
+                            ),
+                    )
+                    .child(progress_card(done, total, percent))
+                    .child(task_group("今天", &self.today))
+                    .child(task_group("已完成", &self.completed)),
+            )
+    }
+}
+
+fn sidebar_section(title: &'static str) -> impl IntoElement {
+    div()
+        .px(px(theme::SPACE_3))
+        .pt(px(theme::SPACE_2))
+        .pb(px(theme::SPACE_1))
+        .text_size(px(theme::TEXT_XS))
+        .text_color(rgb(theme::TEXT_3))
+        .child(title)
+}
+
+fn sidebar_item(
+    kind: &'static str,
+    index: usize,
+    name: &'static str,
+    color: u32,
+    count: usize,
+    active: bool,
+) -> impl IntoElement {
+    let base = div()
+        .id(ElementId::Name(format!("{kind}-{index}").into()))
+        .flex()
+        .items_center()
+        .gap(px(theme::SPACE_2))
+        .h(px(theme::SIZE_30))
+        .mx(px(theme::SPACE_2))
+        .px(px(theme::SPACE_2))
+        .rounded(px(theme::RADIUS_6))
+        .text_size(px(theme::TEXT_BASE))
+        .cursor_pointer()
+        .child(div().size(px(theme::SIZE_8)).rounded(px(theme::RADIUS_FULL)).bg(rgb(color)))
+        .child(div().flex_1().child(name))
+        .child(
+            div()
+                .text_size(px(theme::TEXT_SM))
+                .text_color(rgb(theme::TEXT_3))
+                .child(count.to_string()),
+        );
+
+    if active {
+        base.bg(rgb(theme::CARD)).border_1().border_color(rgb(theme::BORDER))
+    } else {
+        base.hover(|style| style.bg(rgb(theme::HOVER)))
+    }
+}
+
+fn progress_card(done: usize, total: usize, percent: f32) -> impl IntoElement {
+    let percent_text = (percent * 100.0).round() as i32;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_2))
+        .p(px(theme::SPACE_3))
+        .bg(rgb(theme::CARD))
+        .rounded(px(theme::RADIUS_10))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().text_size(px(theme::TEXT_BASE)).child("今日进度"))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(theme::TEXT_3))
+                        .child(format!("{done} / {total} 完成 · {percent_text}%")),
+                ),
+        )
+        .child(
+            div()
+                .h(px(theme::SIZE_6))
+                .w_full()
+                .rounded(px(theme::RADIUS_FULL))
+                .bg(rgb(theme::BORDER_2))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(percent))
+                        .rounded(px(theme::RADIUS_FULL))
+                        .bg(rgb(theme::SUCCESS)),
+                ),
+        )
+}
+
+fn task_group(title: &'static str, tasks: &[TaskRow]) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_2))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(theme::TEXT_SM))
+                .text_color(rgb(theme::TEXT_3))
+                .child(title)
+                .child(format!("{} 项", tasks.len())),
+        )
+        .children(tasks.iter().map(task_card))
+}
+
+fn task_card(task: &TaskRow) -> impl IntoElement {
+    let mut checkbox = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(theme::SIZE_18))
+        .rounded(px(theme::RADIUS_FULL))
+        .border_1()
+        .border_color(rgb(if task.done { theme::PRIMARY } else { theme::BORDER }))
+        .text_size(px(theme::TEXT_XS))
+        .text_color(rgb(0xFFFFFF))
+        .child(if task.done { "✓" } else { "" });
+    if task.done {
+        checkbox = checkbox.bg(rgb(theme::PRIMARY));
+    }
+
+    let mut title = div()
+        .text_size(px(theme::TEXT_BASE))
+        .child(task.title);
+    if task.done {
+        title = title.text_color(rgb(theme::TEXT_3));
+    }
+
+    div()
+        .flex()
+        .items_center()
+        .gap(px(theme::SPACE_3))
+        .px(px(theme::SPACE_3))
+        .py(px(theme::SPACE_2))
+        .bg(rgb(theme::CARD))
+        .rounded(px(theme::RADIUS_10))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
+        .hover(|style| style.border_color(rgb(theme::PRIMARY_50)))
+        .cursor_pointer()
+        .child(checkbox)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(theme::SPACE_1))
+                .flex_1()
+                .child(title)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme::SPACE_2))
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(theme::TEXT_3))
+                        .child(div().size(px(theme::SIZE_6)).rounded(px(theme::RADIUS_FULL)).bg(rgb(task.priority)))
+                        .child(task.meta),
+                ),
+        )
+}
+
+fn main() {
+    application().run(|cx| {
+        init(cx);
+        open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(80.0), px(80.0)),
+                    size(px(1120.0), px(760.0)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |_window, cx| cx.new(|_| MainView::demo()),
+        )
+        .expect("无法创建主窗口");
+    });
+}
