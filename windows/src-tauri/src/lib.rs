@@ -6,6 +6,7 @@ pub mod core_domain;
 pub mod dsh;
 pub mod logging;
 pub mod reminder;
+pub mod services;
 pub mod storage;
 pub mod sync;
 #[cfg(feature = "desktop")]
