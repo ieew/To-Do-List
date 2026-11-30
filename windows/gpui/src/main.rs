@@ -4,6 +4,7 @@
 //! 勾选完成与切换清单通过 `todo_windows_lib::services` 写 op。
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::*;
 
@@ -15,6 +16,12 @@ mod theme;
 
 use data::{SideItem, TaskView};
 
+struct QuickAdd {
+    title: Entity<InputState>,
+    category_id: String,
+    category_name: String,
+}
+
 struct MainView {
     workspace: String,
     workspace_id: String,
@@ -24,6 +31,7 @@ struct MainView {
     open: Vec<TaskView>,
     done: Vec<TaskView>,
     filter: String,
+    quick_add: Option<QuickAdd>,
 }
 
 impl MainView {
@@ -44,6 +52,7 @@ impl MainView {
             open: snapshot.open,
             done: snapshot.done,
             filter: "today".into(),
+            quick_add: None,
         }
     }
 
@@ -93,6 +102,7 @@ impl MainView {
                 priority: 0x64748B,
             }],
             filter: "today".into(),
+            quick_add: None,
         }
     }
 
@@ -149,6 +159,117 @@ impl MainView {
         let open = self.open.iter().filter(|task| task.started).count();
         (open, open + self.done.len())
     }
+
+    /// 新建任务默认归属：当前清单优先，否则第一个非智能清单。
+    fn default_category(&self) -> (String, String) {
+        if self.filter != "today" && self.filter != "all" {
+            if let Some(item) = self.lists.iter().find(|item| item.id == self.filter) {
+                return (item.id.clone(), item.name.clone());
+            }
+        }
+        self.lists
+            .iter()
+            .find(|item| item.id != "today" && item.id != "all")
+            .map(|item| (item.id.clone(), item.name.clone()))
+            .unwrap_or_else(|| (self.filter.clone(), "今天".into()))
+    }
+
+    fn open_quick_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (category_id, category_name) = self.default_category();
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("要做什么？"));
+        self.quick_add = Some(QuickAdd {
+            title,
+            category_id,
+            category_name,
+        });
+        cx.notify();
+    }
+
+    fn submit_quick_add(&mut self, cx: &mut Context<Self>) {
+        let Some(quick_add) = self.quick_add.take() else {
+            return;
+        };
+        let title = quick_add.title.read(cx).value().to_string();
+        let title = title.trim().to_string();
+        if !title.is_empty() {
+            data::create_task(&self.workspace_id, &title, &quick_add.category_id);
+            self.reload();
+        } else {
+            self.quick_add = Some(quick_add);
+        }
+        cx.notify();
+    }
+
+    fn cancel_quick_add(&mut self, cx: &mut Context<Self>) {
+        self.quick_add = None;
+        cx.notify();
+    }
+
+    fn quick_add_overlay(&self, quick_add: &QuickAdd, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x0F172A66))
+            .child(
+                div()
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_3))
+                    .p(px(theme::SPACE_4))
+                    .bg(rgb(theme::CARD))
+                    .rounded(px(theme::RADIUS_12))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER))
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_LG))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("新建任务"),
+                    )
+                    .child(
+                        Input::new(&quick_add.title)
+                            .w_full()
+                            .bg(rgb(theme::CARD))
+                            .text_color(rgb(theme::TEXT)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_SM))
+                            .text_color(rgb(theme::TEXT_3))
+                            .child(format!("分类：{}", quick_add.category_name)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(theme::SPACE_2))
+                            .child(
+                                Button::new("qa-cancel")
+                                    .label("取消")
+                                    .ghost()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_quick_add(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("qa-submit")
+                                    .label("创建任务")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.submit_quick_add(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for MainView {
@@ -159,8 +280,12 @@ impl Render for MainView {
         let title = self.filter_title();
         let tasks = self.visible();
         let done_tasks = self.done.clone();
+        let overlay = self
+            .quick_add
+            .as_ref()
+            .map(|quick_add| self.quick_add_overlay(quick_add, cx));
 
-        div()
+        let mut root = div()
             .flex()
             .flex_col()
             .size_full()
@@ -171,7 +296,7 @@ impl Render for MainView {
             .overflow_hidden()
             .text_size(px(theme::TEXT_BASE))
             .text_color(rgb(theme::TEXT))
-            .child(self.title_bar())
+            .child(self.title_bar(cx))
             .child(
                 div()
                     .flex()
@@ -180,12 +305,16 @@ impl Render for MainView {
                     .min_h(px(0.0))
                     .child(self.sidebar(cx))
                     .child(self.content(cx, &title, &tasks, &done_tasks, open, total, percent)),
-            )
+            );
+        if let Some(overlay) = overlay {
+            root = root.child(overlay);
+        }
+        root
     }
 }
 
 impl MainView {
-    fn title_bar(&self) -> Div {
+    fn title_bar(&self, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .items_center()
@@ -195,12 +324,12 @@ impl MainView {
             .bg(rgb(theme::CARD))
             .border_b_1()
             .border_color(rgb(theme::BORDER))
-            .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(theme::SPACE_2))
+                    .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
                             .flex()
@@ -231,7 +360,14 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(theme::SPACE_2))
-                    .child(Button::new("quick-add").label("新建").primary())
+                    .child(
+                        Button::new("quick-add")
+                            .label("新建")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_quick_add(window, cx);
+                            })),
+                    )
                     .child(Button::new("sticky").label("便利贴").ghost())
                     .child(Button::new("settings").label("设置").ghost())
                     .child(
@@ -382,7 +518,14 @@ impl MainView {
                                     .items_center()
                                     .gap(px(theme::SPACE_2))
                                     .child(Button::new("refresh").label("刷新").ghost())
-                                    .child(Button::new("new-task").label("新建任务").primary()),
+                                    .child(
+                                        Button::new("new-task")
+                                            .label("新建任务")
+                                            .primary()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_quick_add(window, cx);
+                                            })),
+                                    ),
                             ),
                     )
                     .child(progress_card(total - open, total, percent))
