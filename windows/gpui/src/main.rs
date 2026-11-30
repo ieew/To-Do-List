@@ -1230,11 +1230,11 @@ fn task_card(task: &TaskView, cx: &mut Context<MainView>) -> Stateful<Div> {
 fn apply_theme(cx: &mut App) {
     use gpui_kit::component::theme::Theme;
 
-    let primary: Hsla = rgba(theme::PRIMARY).into();
-    let primary_hover: Hsla = rgba(theme::PRIMARY_HOVER).into();
-    let primary_active: Hsla = rgba(theme::PRIMARY_ACTIVE).into();
-    let primary_50: Hsla = rgba(theme::PRIMARY_50).into();
-    let white: Hsla = rgba(0xFFFFFF).into();
+    let primary: Hsla = rgb(theme::PRIMARY).into();
+    let primary_hover: Hsla = rgb(theme::PRIMARY_HOVER).into();
+    let primary_active: Hsla = rgb(theme::PRIMARY_ACTIVE).into();
+    let primary_50: Hsla = rgb(theme::PRIMARY_50).into();
+    let white: Hsla = rgb(0xFFFFFF).into();
 
     Theme::update(cx, |theme| {
         theme.colors.primary = primary;
@@ -1246,20 +1246,20 @@ fn apply_theme(cx: &mut App) {
         theme.colors.button_primary_hover = primary_hover;
         theme.colors.button_primary_active = primary_active;
         theme.colors.button_primary_foreground = white;
-        theme.colors.background = rgba(theme::BG).into();
-        theme.colors.foreground = rgba(theme::TEXT).into();
-        theme.colors.border = rgba(theme::BORDER).into();
-        theme.colors.sidebar = rgba(theme::SIDEBAR).into();
+        theme.colors.background = rgb(theme::BG).into();
+        theme.colors.foreground = rgb(theme::TEXT).into();
+        theme.colors.border = rgb(theme::BORDER).into();
+        theme.colors.sidebar = rgb(theme::SIDEBAR).into();
         theme.colors.secondary = white;
-        theme.colors.secondary_hover = rgba(theme::HOVER).into();
-        theme.colors.secondary_active = rgba(0xF1F5F9).into();
-        theme.colors.secondary_foreground = rgba(theme::TEXT).into();
+        theme.colors.secondary_hover = rgb(theme::HOVER).into();
+        theme.colors.secondary_active = rgb(0xF1F5F9).into();
+        theme.colors.secondary_foreground = rgb(theme::TEXT).into();
         theme.colors.button_secondary = white;
-        theme.colors.button_secondary_hover = rgba(theme::HOVER).into();
-        theme.colors.button_secondary_active = rgba(0xF1F5F9).into();
-        theme.colors.button_secondary_foreground = rgba(theme::TEXT).into();
-        theme.colors.muted = rgba(theme::HOVER).into();
-        theme.colors.muted_foreground = rgba(theme::TEXT_2).into();
+        theme.colors.button_secondary_hover = rgb(theme::HOVER).into();
+        theme.colors.button_secondary_active = rgb(0xF1F5F9).into();
+        theme.colors.button_secondary_foreground = rgb(theme::TEXT).into();
+        theme.colors.muted = rgb(theme::HOVER).into();
+        theme.colors.muted_foreground = rgb(theme::TEXT_2).into();
         theme.radius = px(theme::RADIUS_8);
         theme.radius_lg = px(theme::RADIUS_12);
         theme.font_size = px(theme::TEXT_BASE);
