@@ -27,6 +27,7 @@ pub struct SideItem {
 pub struct TaskView {
     pub id: String,
     pub title: String,
+    pub notes: String,
     pub meta: String,
     pub category_ids: Vec<String>,
     pub started: bool,
@@ -200,6 +201,7 @@ pub fn load() -> Option<Snapshot> {
                 done.push(TaskView {
                     id: task.id.clone(),
                     title: task.title.clone(),
+                    notes: task.notes.clone(),
                     meta: task_meta(&projection, task),
                     category_ids: task.category_ids.clone(),
                     started: true,
@@ -211,6 +213,7 @@ pub fn load() -> Option<Snapshot> {
             open.push(TaskView {
                 id: task.id.clone(),
                 title: task.title.clone(),
+                notes: task.notes.clone(),
                 meta: task_meta(&projection, task),
                 category_ids: task.category_ids.clone(),
                 started: started(task, &now),
@@ -240,4 +243,50 @@ pub fn set_done(workspace_id: &str, task_id: &str, done: bool) -> bool {
     };
     let status = if done { "done" } else { "todo" };
     tasks::update_task_field(&conn, workspace_id, task_id, "status", json!(status)).is_ok()
+}
+
+/// 新建任务：标题 + 归属分类（清单 id），成功返回 true。
+pub fn create_task(workspace_id: &str, title: &str, category_id: &str) -> bool {
+    let Some(conn) = open_conn() else {
+        return false;
+    };
+    let input = tasks::CreateTaskInput {
+        title: title.to_string(),
+        notes: String::new(),
+        start_at: None,
+        due_at: None,
+        remind_at: None,
+        priority: None,
+        list_id: Some(category_id.to_string()),
+        category_ids: vec![category_id.to_string()],
+        tag_ids: Vec::new(),
+        source: Some("human".into()),
+        subtasks: Vec::new(),
+        model: None,
+    };
+    tasks::create_task(&conn, workspace_id, &input).is_ok()
+}
+
+/// 修改标题。
+pub fn set_title(workspace_id: &str, task_id: &str, title: &str) -> bool {
+    let Some(conn) = open_conn() else {
+        return false;
+    };
+    tasks::update_task_field(&conn, workspace_id, task_id, "title", json!(title)).is_ok()
+}
+
+/// 修改备注。
+pub fn set_notes(workspace_id: &str, task_id: &str, notes: &str) -> bool {
+    let Some(conn) = open_conn() else {
+        return false;
+    };
+    tasks::update_task_field(&conn, workspace_id, task_id, "notes", json!(notes)).is_ok()
+}
+
+/// 删除任务（写墓碑）。
+pub fn delete_task(workspace_id: &str, task_id: &str) -> bool {
+    let Some(conn) = open_conn() else {
+        return false;
+    };
+    tasks::delete_task(&conn, workspace_id, task_id).is_ok()
 }
