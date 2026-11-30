@@ -3,9 +3,11 @@
 //! 复刻现有 Tauri 版主窗口：标题栏 + 侧栏 + 清单页；数据来自真实 op_log 投影，
 //! 勾选完成与切换清单通过 `todo_windows_lib::services` 写 op。
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::Icon;
 use gpui_kit::*;
 
 // `on_click` 等交互方法来自 InteractiveElement，需显式引入。
@@ -543,8 +545,6 @@ impl Render for MainView {
             .flex_col()
             .size_full()
             .bg(rgb(theme::BG))
-            .border_1()
-            .border_color(rgb(theme::BORDER))
             .rounded(px(theme::RADIUS_12))
             .overflow_hidden()
             .text_size(px(theme::TEXT_BASE))
@@ -616,14 +616,19 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(theme::SPACE_2))
-                    .child(header_button("sticky", "便利贴"))
-                    .child(header_button("new-sticky", "+ 新便利贴"))
-                    .child(header_button("settings", "设置"))
+                    .child(header_button("sticky", Some("便利贴"), None))
+                    .child(header_button(
+                        "new-sticky",
+                        Some("新便利贴"),
+                        Some(IconName::Plus),
+                    ))
+                    .child(header_button("settings", None, Some(IconName::Settings)))
                     .child(
                         div()
-                            .text_size(px(theme::TEXT_SM))
-                            .text_color(rgb(theme::TEXT_3))
-                            .child(self.user.clone()),
+                            .w(px(1.0))
+                            .h(px(16.0))
+                            .mx(px(theme::SPACE_1))
+                            .bg(rgb(theme::BORDER)),
                     )
                     .child(window_control(
                         "win-min",
@@ -939,10 +944,10 @@ fn window_control(
     label: &'static str,
     danger: bool,
 ) -> impl IntoElement {
-    let hover = if danger {
-        rgba(0xDC2626)
+    let (hover_bg, hover_fg) = if danger {
+        (rgb(0xE81123), rgb(0xFFFFFF))
     } else {
-        rgba(theme::HOVER)
+        (rgb(theme::HOVER), rgb(theme::TEXT))
     };
     div()
         .id(ElementId::Name(id.into()))
@@ -955,7 +960,7 @@ fn window_control(
         .text_color(rgb(theme::TEXT_2))
         .cursor_pointer()
         .window_control_area(area)
-        .hover(move |style| style.bg(hover).text_color(rgb(0xFFFFFF)))
+        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
         .child(label)
 }
 
@@ -1081,23 +1086,35 @@ fn task_group(title: &str, cards: Vec<AnyElement>) -> Div {
 
 /// 顶部视图切换的分段按钮（今天/日历/统计）。
 /// 标题栏右侧的普通按钮（便利贴 / 新便利贴 / 设置）。
-fn header_button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
+fn header_button(
+    id: &'static str,
+    label: Option<&'static str>,
+    icon: Option<IconName>,
+) -> Stateful<Div> {
+    let mut base = div()
         .id(ElementId::Name(id.into()))
         .flex()
+        .flex_shrink_0()
         .items_center()
         .justify_center()
+        .gap(px(3.0))
         .h(px(24.0))
-        .px(px(8.0))
+        .px(px(9.0))
         .rounded(px(theme::RADIUS_6))
         .border_1()
         .border_color(rgb(theme::BORDER))
         .bg(rgb(theme::CARD))
         .text_size(px(theme::TEXT_XS))
-        .text_color(rgb(theme::TEXT))
+        .text_color(rgb(theme::TEXT_2))
         .cursor_pointer()
-        .hover(|style| style.bg(rgb(theme::HOVER)))
-        .child(label)
+        .hover(|style| style.bg(rgb(theme::HOVER)).text_color(rgb(theme::TEXT)));
+    if let Some(icon) = icon {
+        base = base.child(Icon::new(icon).size(px(13.0)).flex_shrink_0());
+    }
+    if let Some(label) = label {
+        base = base.child(label);
+    }
+    base
 }
 
 fn view_tab(
@@ -1112,7 +1129,7 @@ fn view_tab(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(25.0))
+        .h(px(26.0))
         .px(px(theme::SPACE_3))
         .rounded(px(theme::RADIUS_6))
         .text_size(px(theme::TEXT_BASE))
@@ -1275,7 +1292,9 @@ fn apply_theme(cx: &mut App) {
 }
 
 fn main() {
-    application().run(|cx| {
+    application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(|cx| {
         init(cx);
         apply_theme(cx);
         open_window(
