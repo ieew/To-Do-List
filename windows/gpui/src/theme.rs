@@ -17,6 +17,8 @@ pub const BORDER: u32 = 0xE5E7EB;
 pub const BORDER_2: u32 = 0xF1F5F9;
 
 pub const PRIMARY: u32 = 0x3B82F6;
+pub const PRIMARY_HOVER: u32 = 0x2563EB;
+pub const PRIMARY_ACTIVE: u32 = 0x1D4ED8;
 pub const PRIMARY_50: u32 = 0xEFF6FF;
 pub const SUCCESS: u32 = 0x10B981;
 pub const DANGER: u32 = 0xEF4444;
