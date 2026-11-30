@@ -87,16 +87,20 @@ impl MainView {
                     title: "给财务提供四张图纸的重量，具体参考微信聊天记录".into(),
                     notes: String::new(),
                     meta: "工作 · #重要".into(),
+                    priority_text: "中".into(),
+                    due_label: "周六 15:02".into(),
                     category_ids: vec!["work".into()],
                     started: true,
                     done: false,
-                    priority: 0xEF4444,
+                    priority: 0xF59E0B,
                 },
                 TaskView {
                     id: "task-demo-2".into(),
                     title: "调整待办清单的标签和清单分类设计".into(),
                     notes: String::new(),
                     meta: "生活".into(),
+                    priority_text: "中".into(),
+                    due_label: "周六 17:49".into(),
                     category_ids: vec!["life".into()],
                     started: true,
                     done: false,
@@ -108,6 +112,8 @@ impl MainView {
                 title: "梳理桌面端迁移到 GPUI 的分片计划".into(),
                 notes: String::new(),
                 meta: "工作".into(),
+                priority_text: "中".into(),
+                due_label: "周日 15:18".into(),
                 category_ids: vec!["work".into()],
                 started: true,
                 done: true,
@@ -610,15 +616,8 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(theme::SPACE_2))
-                    .child(
-                        Button::new("quick-add")
-                            .label("新建")
-                            .primary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_quick_add(window, cx);
-                            })),
-                    )
                     .child(Button::new("sticky").label("便利贴").ghost())
+                    .child(Button::new("new-sticky").label("+ 新便利贴").ghost())
                     .child(Button::new("settings").label("设置").ghost())
                     .child(
                         div()
@@ -645,6 +644,45 @@ impl MainView {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.filter.clone();
         let mut children: Vec<AnyElement> = Vec::new();
+        children.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_2))
+                .mx(px(theme::SPACE_2))
+                .mb(px(theme::SPACE_2))
+                .px(px(theme::SPACE_2))
+                .h(px(theme::SIZE_34))
+                .rounded(px(theme::RADIUS_8))
+                .bg(rgb(theme::CARD))
+                .border_1()
+                .border_color(rgb(theme::BORDER))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(theme::SIZE_22))
+                        .rounded(px(theme::RADIUS_6))
+                        .bg(rgb(theme::PRIMARY))
+                        .text_color(rgb(0xFFFFFF))
+                        .text_size(px(theme::TEXT_XS))
+                        .child("我"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(theme::TEXT_MD))
+                        .child(self.workspace.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(theme::TEXT_3))
+                        .child("⌄"),
+                )
+                .into_any_element(),
+        );
         children.push(sidebar_section("清单").into_any_element());
         for (index, item) in self.lists.iter().enumerate() {
             let filter = item.id.clone();
@@ -681,6 +719,97 @@ impl MainView {
             );
         }
 
+        children.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_2))
+                .mx(px(theme::SPACE_2))
+                .mt(px(theme::SPACE_2))
+                .px(px(theme::SPACE_2))
+                .h(px(theme::SIZE_30))
+                .rounded(px(theme::RADIUS_6))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(theme::HOVER)))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_BASE))
+                        .text_color(rgb(theme::TEXT_2))
+                        .child("↻"),
+                )
+                .child(div().flex_1().text_size(px(theme::TEXT_BASE)).child("历史"))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(theme::TEXT_3))
+                        .child("全部"),
+                )
+                .into_any_element(),
+        );
+        children.push(div().flex_1().into_any_element());
+        children.push(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(theme::SPACE_1))
+                .mx(px(theme::SPACE_2))
+                .mb(px(theme::SPACE_2))
+                .px(px(theme::SPACE_2))
+                .py(px(theme::SPACE_2))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(theme::TEXT_3))
+                        .child("成员 · 1"),
+                )
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(theme::TEXT_3))
+                        .child("还没有其他协作成员"),
+                )
+                .child(
+                    div()
+                        .mt(px(theme::SPACE_1))
+                        .px(px(theme::SPACE_2))
+                        .py(px(2.0))
+                        .rounded(px(theme::RADIUS_6))
+                        .border_1()
+                        .border_color(rgb(theme::PRIMARY_50))
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(theme::PRIMARY))
+                        .cursor_pointer()
+                        .child("邀请成员"),
+                )
+                .into_any_element(),
+        );
+        children.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(theme::SPACE_2))
+                .mx(px(theme::SPACE_2))
+                .mb(px(theme::SPACE_2))
+                .px(px(theme::SPACE_2))
+                .h(px(theme::SIZE_34))
+                .rounded(px(theme::RADIUS_8))
+                .bg(rgb(0xEEF2FF))
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_SM))
+                        .text_color(rgb(0x6366F1))
+                        .child("✦ AI 助手"),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(px(theme::TEXT_XS))
+                        .text_color(rgb(0x6366F1))
+                        .child("本地运行"),
+                )
+                .into_any_element(),
+        );
+
         div()
             .flex()
             .flex_col()
@@ -711,6 +840,11 @@ impl MainView {
         for task in done_tasks {
             done_cards.push(task_card(task, cx).into_any_element());
         }
+        let done_group = if done_cards.is_empty() {
+            div()
+        } else {
+            task_group("已完成", done_cards)
+        };
 
         div()
             .flex()
@@ -723,52 +857,65 @@ impl MainView {
                     .flex()
                     .flex_col()
                     .gap(px(theme::SPACE_3))
-                    .p(px(theme::SPACE_5))
+                    .px(px(theme::SPACE_6))
+                    .pt(px(theme::SPACE_4))
+                    .pb(px(theme::SPACE_5))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap(px(theme::SPACE_2))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(theme::SPACE_2))
+                                    .flex_1()
+                                    .h(px(theme::SIZE_34))
+                                    .px(px(theme::SPACE_3))
+                                    .rounded(px(theme::RADIUS_8))
+                                    .border_1()
+                                    .border_color(rgb(theme::BORDER))
+                                    .bg(rgb(theme::CARD))
                                     .child(
                                         div()
-                                            .text_size(px(theme::TEXT_XL))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(title.to_string()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(theme::TEXT_SM))
+                                            .text_size(px(theme::TEXT_BASE))
                                             .text_color(rgb(theme::TEXT_3))
-                                            .child(format!("{} 项待办", tasks.len())),
+                                            .child("搜索任务…"),
+                                    )
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TEXT_XS))
+                                            .text_color(rgb(theme::TEXT_3))
+                                            .child("Ctrl F"),
                                     ),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(theme::SPACE_2))
-                                    .child(Button::new("refresh").label("刷新").ghost())
-                                    .child(
-                                        Button::new("new-task")
-                                            .label("新建任务")
-                                            .primary()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_quick_add(window, cx);
-                                            })),
-                                    ),
-                            ),
+                                Button::new("new-task")
+                                    .label("＋ 新建")
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_quick_add(window, cx);
+                                    })),
+                            )
+                            .child(view_tab(
+                                "view-today",
+                                "今天",
+                                self.filter != "all",
+                                Some("today"),
+                                cx,
+                            ))
+                            .child(view_tab("view-calendar", "日历", false, None, cx))
+                            .child(view_tab("view-stats", "统计", false, None, cx)),
                     )
                     .child(progress_card(total - open, total, percent))
                     .child(task_group(
                         if tasks.is_empty() { "今天" } else { title },
                         task_cards,
                     ))
-                    .child(task_group("已完成", done_cards)),
+                    .child(add_task_row(cx))
+                    .child(done_group),
             )
     }
 }
@@ -850,16 +997,33 @@ fn progress_card(done: usize, total: usize, percent: f32) -> Div {
         .flex_col()
         .gap(px(theme::SPACE_2))
         .p(px(theme::SPACE_3))
-        .bg(rgb(theme::CARD))
+        .bg(rgb(0xF0FDF4))
         .rounded(px(theme::RADIUS_10))
         .border_1()
-        .border_color(rgb(theme::BORDER))
+        .border_color(rgb(0xDCFCE7))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_size(px(theme::TEXT_BASE)).child("今日进度"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(theme::SPACE_2))
+                        .child(
+                            div()
+                                .text_size(px(theme::TEXT_MD))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("今日进度"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(theme::TEXT_XS))
+                                .text_color(rgb(theme::TEXT_3))
+                                .child("今天"),
+                        ),
+                )
                 .child(
                     div()
                         .text_size(px(theme::TEXT_SM))
@@ -892,13 +1056,73 @@ fn task_group(title: &str, cards: Vec<AnyElement>) -> Div {
             div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .gap(px(theme::SPACE_1))
                 .text_size(px(theme::TEXT_SM))
                 .text_color(rgb(theme::TEXT_3))
+                .child("⌄")
                 .child(title.to_string())
-                .child(format!("{} 项", cards.len())),
+                .child(format!("{}项待办", cards.len())),
         )
         .children(cards)
+}
+
+/// 顶部视图切换的分段按钮（今天/日历/统计）。
+fn view_tab(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    filter: Option<&'static str>,
+    cx: &mut Context<MainView>,
+) -> Stateful<Div> {
+    let base = div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(theme::SIZE_34))
+        .px(px(theme::SPACE_3))
+        .rounded(px(theme::RADIUS_8))
+        .text_size(px(theme::TEXT_BASE))
+        .cursor_pointer()
+        .child(label);
+    let base = if active {
+        base.bg(rgb(theme::CARD))
+            .text_color(rgb(theme::TEXT))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+    } else {
+        base.text_color(rgb(theme::TEXT_2))
+            .hover(|style| style.bg(rgb(theme::HOVER)))
+    };
+    match filter {
+        Some(filter) => base.on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
+            this.set_filter(filter.to_string(), cx);
+        })),
+        None => base,
+    }
+}
+
+/// 列表中「添加一个新待办…」行。
+fn add_task_row(cx: &mut Context<MainView>) -> Stateful<Div> {
+    div()
+        .id(ElementId::Name("add-task".into()))
+        .flex()
+        .items_center()
+        .gap(px(theme::SPACE_2))
+        .h(px(theme::SIZE_34))
+        .px(px(theme::SPACE_3))
+        .rounded(px(theme::RADIUS_6))
+        .border_1()
+        .border_color(rgb(theme::BORDER_2))
+        .text_size(px(theme::TEXT_BASE))
+        .text_color(rgb(theme::TEXT_3))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(theme::HOVER)).border_color(rgb(theme::BORDER)))
+        .child("＋")
+        .child("添加一个新待办…")
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.open_quick_add(window, cx);
+        }))
 }
 
 fn task_card(task: &TaskView, cx: &mut Context<MainView>) -> Stateful<Div> {
@@ -927,11 +1151,17 @@ fn task_card(task: &TaskView, cx: &mut Context<MainView>) -> Stateful<Div> {
     }));
 
     let mut title = div()
-        .text_size(px(theme::TEXT_BASE))
+        .text_size(px(theme::TEXT_MD))
         .child(task.title.clone());
     if task.done {
         title = title.text_color(rgb(theme::TEXT_3));
     }
+
+    let meta_text = if task.due_label.is_empty() {
+        task.priority_text.clone()
+    } else {
+        format!("{} {}", task.priority_text, task.due_label)
+    };
 
     let open_id = task.id.clone();
     div()
@@ -939,13 +1169,10 @@ fn task_card(task: &TaskView, cx: &mut Context<MainView>) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap(px(theme::SPACE_3))
-        .px(px(theme::SPACE_3))
+        .px(px(theme::SPACE_2))
         .py(px(theme::SPACE_2))
-        .bg(rgb(theme::CARD))
-        .rounded(px(theme::RADIUS_10))
-        .border_1()
-        .border_color(rgb(theme::BORDER))
-        .hover(|style| style.border_color(rgb(theme::PRIMARY_50)))
+        .rounded(px(theme::RADIUS_6))
+        .hover(|style| style.bg(rgb(theme::HOVER)))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.open_detail(open_id.clone(), window, cx);
@@ -962,11 +1189,16 @@ fn task_card(task: &TaskView, cx: &mut Context<MainView>) -> Stateful<Div> {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(theme::SPACE_2))
+                        .gap(px(theme::SPACE_1))
                         .text_size(px(theme::TEXT_SM))
                         .text_color(rgb(theme::TEXT_3))
-                        .child(div().size(px(theme::SIZE_6)).rounded(px(theme::RADIUS_FULL)).bg(rgb(task.priority)))
-                        .child(task.meta.clone()),
+                        .child(
+                            div()
+                                .size(px(theme::SIZE_6))
+                                .rounded(px(theme::RADIUS_FULL))
+                                .bg(rgb(task.priority)),
+                        )
+                        .child(meta_text),
                 ),
         )
 }
