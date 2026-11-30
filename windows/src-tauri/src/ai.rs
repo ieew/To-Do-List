@@ -515,7 +515,7 @@ impl ApplyCtx<'_> {
 #[tauri::command]
 #[specta::specta]
 pub fn ai_apply_plan(
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AppState>,
     operations: Vec<AiOperation>,
 ) -> Result<AiApplyResult, String> {
@@ -573,7 +573,7 @@ pub fn ai_apply_plan(
         .map_err(|error| error.to_string())?
     };
 
-    emit_projection(&app, &workspace_id);
+    emit_projection(&workspace_id);
     Ok(result)
 }
 

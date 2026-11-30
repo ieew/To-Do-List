@@ -4,6 +4,7 @@ mod ai;
 mod commands;
 pub mod core_domain;
 pub mod dsh;
+pub mod events;
 pub mod logging;
 pub mod reminder;
 pub mod services;
@@ -226,13 +227,10 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(activation) = reminder::activation::activation_from_args(&argv) {
                 windows::focus_main(app);
-                let _ = app.emit(
-                    "open-task",
-                    serde_json::json!({
-                        "taskId": activation.task_id,
-                        "workspaceId": activation.workspace_id,
-                    }),
-                );
+                events::emit(events::KernelEvent::OpenTask {
+                    task_id: activation.task_id,
+                    workspace_id: activation.workspace_id,
+                });
             }
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.show();
@@ -276,13 +274,10 @@ pub fn run() {
                             .unwrap_or(false);
                         if visible {
                             windows::focus_main(&handle);
-                            let _ = handle.emit(
-                                "open-task",
-                                serde_json::json!({
-                                    "taskId": activation.task_id,
-                                    "workspaceId": activation.workspace_id,
-                                }),
-                            );
+                            events::emit(events::KernelEvent::OpenTask {
+                                task_id: activation.task_id,
+                                workspace_id: activation.workspace_id,
+                            });
                             return;
                         }
                     }
@@ -347,6 +342,60 @@ pub fn run() {
                 projection_cache: Mutex::new(HashMap::new()),
                 quitting: AtomicBool::new(false),
             });
+
+            // 内核事件总线 → Tauri 事件：前端仍按原有事件名监听。
+            // GPUI 前端将来直接订阅总线，不再经过这一层。
+            {
+                let bus_handle = app.handle().clone();
+                events::subscribe(std::sync::Arc::new(move |event| {
+                    use tauri::Emitter;
+                    let _ = match event {
+                        events::KernelEvent::ProjectionUpdated { workspace_id } => {
+                            // 本地写入后立即唤醒后台同步与提醒调度。
+                            if let Some(state) = bus_handle.try_state::<AppState>() {
+                                state.sync.wake();
+                            }
+                            crate::reminder::wake(&bus_handle);
+                            bus_handle.emit(
+                                "projection-updated",
+                                serde_json::json!({ "workspaceId": workspace_id }),
+                            )
+                        }
+                        events::KernelEvent::WorkspacesChanged => {
+                            bus_handle.emit("workspaces-changed", ())
+                        }
+                        events::KernelEvent::SettingsUpdated(settings) => {
+                            bus_handle.emit("settings-updated", settings)
+                        }
+                        events::KernelEvent::SyncStatus(status) => {
+                            bus_handle.emit("sync-status-changed", status)
+                        }
+                        events::KernelEvent::SyncNotice(notice) => {
+                            bus_handle.emit("sync-notice", notice)
+                        }
+                        events::KernelEvent::DshStatus(status) => {
+                            bus_handle.emit("dsh-status", status)
+                        }
+                        events::KernelEvent::OpenTask {
+                            task_id,
+                            workspace_id,
+                        } => bus_handle.emit(
+                            "open-task",
+                            serde_json::json!({
+                                "taskId": task_id,
+                                "workspaceId": workspace_id,
+                            }),
+                        ),
+                        events::KernelEvent::TrayCommand(command) => {
+                            bus_handle.emit("tray-command", command)
+                        }
+                        events::KernelEvent::ReminderWake => {
+                            crate::reminder::wake(&bus_handle);
+                            Ok(())
+                        }
+                    };
+                }));
+            }
 
             if let Err(error) = setup_tray(app.handle()) {
                 eprintln!("创建托盘失败: {error}");
