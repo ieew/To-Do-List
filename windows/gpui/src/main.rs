@@ -7,86 +7,83 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::*;
 
+mod data;
 mod theme;
 
-struct ListItem {
-    name: &'static str,
-    color: u32,
-    count: usize,
-}
-
-struct TagItem {
-    name: &'static str,
-    color: u32,
-    count: usize,
-}
-
-struct TaskRow {
-    title: &'static str,
-    meta: &'static str,
-    done: bool,
-    priority: u32,
-}
+use data::{SideItem, TaskView};
 
 struct MainView {
-    lists: Vec<ListItem>,
-    tags: Vec<TagItem>,
-    today: Vec<TaskRow>,
-    completed: Vec<TaskRow>,
-    workspace: &'static str,
-    user: &'static str,
+    workspace: String,
+    user: String,
+    lists: Vec<SideItem>,
+    tags: Vec<SideItem>,
+    today: Vec<TaskView>,
+    completed: Vec<TaskView>,
+    open_count: usize,
+    done_count: usize,
 }
 
 impl MainView {
+    fn new() -> Self {
+        match data::load() {
+            Some(snapshot) => Self {
+                workspace: snapshot.workspace,
+                user: snapshot.user,
+                lists: snapshot.lists,
+                tags: snapshot.tags,
+                today: snapshot.today,
+                completed: snapshot.completed,
+                open_count: snapshot.open_count,
+                done_count: snapshot.done_count,
+            },
+            None => Self::demo(),
+        }
+    }
+
     fn demo() -> Self {
         Self {
+            workspace: "我的空间".into(),
+            user: "ieew".into(),
             lists: vec![
-                ListItem { name: "今天", color: 0x3B82F6, count: 1 },
-                ListItem { name: "工作", color: 0xF59E0B, count: 3 },
-                ListItem { name: "生活", color: 0x10B981, count: 2 },
-                ListItem { name: "学习", color: 0x8B5CF6, count: 0 },
-                ListItem { name: "全部", color: 0x64748B, count: 6 },
+                SideItem { id: "today".into(), name: "今天".into(), color: 0x3B82F6, count: 1 },
+                SideItem { id: "work".into(), name: "工作".into(), color: 0xF59E0B, count: 3 },
+                SideItem { id: "life".into(), name: "生活".into(), color: 0x10B981, count: 2 },
+                SideItem { id: "study".into(), name: "学习".into(), color: 0x8B5CF6, count: 0 },
             ],
             tags: vec![
-                TagItem { name: "重要", color: 0xEF4444, count: 2 },
-                TagItem { name: "本周", color: 0xF97316, count: 1 },
+                SideItem { id: "tag-important".into(), name: "重要".into(), color: 0xEF4444, count: 2 },
+                SideItem { id: "tag-week".into(), name: "本周".into(), color: 0xF97316, count: 1 },
             ],
             today: vec![
-                TaskRow {
-                    title: "给财务提供四张图纸的重量，具体参考微信聊天记录",
-                    meta: "今天 · 工作 · #重要",
+                TaskView {
+                    title: "给财务提供四张图纸的重量，具体参考微信聊天记录".into(),
+                    meta: "工作 · #重要".into(),
                     done: false,
                     priority: 0xEF4444,
                 },
-                TaskRow {
-                    title: "调整待办清单的标签和清单分类设计",
-                    meta: "今天 · 生活",
+                TaskView {
+                    title: "调整待办清单的标签和清单分类设计".into(),
+                    meta: "生活".into(),
                     done: false,
                     priority: 0xF59E0B,
                 },
-                TaskRow {
-                    title: "整理下周季度汇报的提纲",
-                    meta: "今天 · 学习 · #本周",
-                    done: false,
-                    priority: 0x3B82F6,
-                },
             ],
-            completed: vec![TaskRow {
-                title: "梳理桌面端迁移到 GPUI 的分片计划",
-                meta: "今天完成 · 工作",
+            completed: vec![TaskView {
+                title: "梳理桌面端迁移到 GPUI 的分片计划".into(),
+                meta: "工作".into(),
                 done: true,
                 priority: 0x64748B,
             }],
-            workspace: "我的空间",
-            user: "ieew",
+            open_count: 2,
+            done_count: 1,
         }
     }
 }
 
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.today.iter().filter(|task| !task.done).count();
-        let done = self.completed.len();
+        let open = self.open_count;
+        let done = self.done_count;
         let total = open + done;
         let percent = if total == 0 { 0.0 } else { done as f32 / total as f32 };
 
@@ -148,7 +145,7 @@ impl MainView {
                         div()
                             .text_size(px(theme::TEXT_SM))
                             .text_color(rgb(theme::TEXT_3))
-                            .child(self.workspace),
+                            .child(self.workspace.clone()),
                     ),
             )
             .child(
@@ -163,7 +160,7 @@ impl MainView {
                         div()
                             .text_size(px(theme::TEXT_SM))
                             .text_color(rgb(theme::TEXT_3))
-                            .child(self.user),
+                            .child(self.user.clone()),
                     ),
             )
     }
@@ -183,14 +180,14 @@ impl MainView {
                 self.lists
                     .iter()
                     .enumerate()
-                    .map(|(index, item)| sidebar_item("list", index, item.name, item.color, item.count, index == 0)),
+                    .map(|(index, item)| sidebar_item("list", index, &item.name, item.color, item.count, index == 0)),
             )
             .child(sidebar_section("标签"))
             .children(
                 self.tags
                     .iter()
                     .enumerate()
-                    .map(|(index, item)| sidebar_item("tag", index, item.name, item.color, item.count, false)),
+                    .map(|(index, item)| sidebar_item("tag", index, &item.name, item.color, item.count, false)),
             )
     }
 
@@ -259,7 +256,7 @@ fn sidebar_section(title: &'static str) -> impl IntoElement {
 fn sidebar_item(
     kind: &'static str,
     index: usize,
-    name: &'static str,
+    name: &str,
     color: u32,
     count: usize,
     active: bool,
@@ -276,7 +273,7 @@ fn sidebar_item(
         .text_size(px(theme::TEXT_BASE))
         .cursor_pointer()
         .child(div().size(px(theme::SIZE_8)).rounded(px(theme::RADIUS_FULL)).bg(rgb(color)))
-        .child(div().flex_1().child(name))
+        .child(div().flex_1().child(name.to_string()))
         .child(
             div()
                 .text_size(px(theme::TEXT_SM))
@@ -331,7 +328,7 @@ fn progress_card(done: usize, total: usize, percent: f32) -> impl IntoElement {
         )
 }
 
-fn task_group(title: &'static str, tasks: &[TaskRow]) -> impl IntoElement {
+fn task_group(title: &str, tasks: &[TaskView]) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -343,13 +340,13 @@ fn task_group(title: &'static str, tasks: &[TaskRow]) -> impl IntoElement {
                 .justify_between()
                 .text_size(px(theme::TEXT_SM))
                 .text_color(rgb(theme::TEXT_3))
-                .child(title)
+                .child(title.to_string())
                 .child(format!("{} 项", tasks.len())),
         )
         .children(tasks.iter().map(task_card))
 }
 
-fn task_card(task: &TaskRow) -> impl IntoElement {
+fn task_card(task: &TaskView) -> impl IntoElement {
     let mut checkbox = div()
         .flex()
         .items_center()
@@ -367,7 +364,7 @@ fn task_card(task: &TaskRow) -> impl IntoElement {
 
     let mut title = div()
         .text_size(px(theme::TEXT_BASE))
-        .child(task.title);
+        .child(task.title.clone());
     if task.done {
         title = title.text_color(rgb(theme::TEXT_3));
     }
@@ -400,7 +397,7 @@ fn task_card(task: &TaskRow) -> impl IntoElement {
                         .text_size(px(theme::TEXT_SM))
                         .text_color(rgb(theme::TEXT_3))
                         .child(div().size(px(theme::SIZE_6)).rounded(px(theme::RADIUS_FULL)).bg(rgb(task.priority)))
-                        .child(task.meta),
+                        .child(task.meta.clone()),
                 ),
         )
 }
@@ -447,7 +444,7 @@ fn main() {
                 ..Default::default()
             },
             cx,
-            |_window, cx| cx.new(|_| MainView::demo()),
+            |_window, cx| cx.new(|_| MainView::new()),
         )
         .expect("无法创建主窗口");
     });
