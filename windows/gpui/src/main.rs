@@ -22,6 +22,13 @@ struct QuickAdd {
     category_name: String,
 }
 
+/// 右侧详情抽屉：标题与备注用输入框，其余字段只读展示。
+struct Detail {
+    task_id: String,
+    title: Entity<InputState>,
+    notes: Entity<InputState>,
+}
+
 struct MainView {
     workspace: String,
     workspace_id: String,
@@ -32,6 +39,7 @@ struct MainView {
     done: Vec<TaskView>,
     filter: String,
     quick_add: Option<QuickAdd>,
+    detail: Option<Detail>,
 }
 
 impl MainView {
@@ -53,6 +61,7 @@ impl MainView {
             done: snapshot.done,
             filter: "today".into(),
             quick_add: None,
+            detail: None,
         }
     }
 
@@ -76,6 +85,7 @@ impl MainView {
                 TaskView {
                     id: "task-demo-1".into(),
                     title: "给财务提供四张图纸的重量，具体参考微信聊天记录".into(),
+                    notes: String::new(),
                     meta: "工作 · #重要".into(),
                     category_ids: vec!["work".into()],
                     started: true,
@@ -85,6 +95,7 @@ impl MainView {
                 TaskView {
                     id: "task-demo-2".into(),
                     title: "调整待办清单的标签和清单分类设计".into(),
+                    notes: String::new(),
                     meta: "生活".into(),
                     category_ids: vec!["life".into()],
                     started: true,
@@ -95,6 +106,7 @@ impl MainView {
             done: vec![TaskView {
                 id: "task-demo-3".into(),
                 title: "梳理桌面端迁移到 GPUI 的分片计划".into(),
+                notes: String::new(),
                 meta: "工作".into(),
                 category_ids: vec!["work".into()],
                 started: true,
@@ -103,6 +115,7 @@ impl MainView {
             }],
             filter: "today".into(),
             quick_add: None,
+            detail: None,
         }
     }
 
@@ -205,6 +218,236 @@ impl MainView {
         cx.notify();
     }
 
+    fn find_task(&self, task_id: &str) -> Option<&TaskView> {
+        self.open
+            .iter()
+            .chain(self.done.iter())
+            .find(|task| task.id == task_id)
+    }
+
+    fn open_detail(&mut self, task_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(task) = self.find_task(&task_id) else {
+            return;
+        };
+        let title_value = task.title.clone();
+        let notes_value = task.notes.clone();
+        let title = cx.new(|cx| InputState::new(window, cx).default_value(title_value));
+        let notes = cx.new(|cx| InputState::new(window, cx).default_value(notes_value));
+        self.detail = Some(Detail {
+            task_id,
+            title,
+            notes,
+        });
+        cx.notify();
+    }
+
+    fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.detail = None;
+        cx.notify();
+    }
+
+    fn save_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let title = detail.title.read(cx).value().to_string();
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let notes = detail.notes.read(cx).value().to_string();
+        let task_id = detail.task_id.clone();
+        let ok = data::set_title(&self.workspace_id, &task_id, &title)
+            && data::set_notes(&self.workspace_id, &task_id, &notes);
+        if ok {
+            self.reload();
+            self.detail = None;
+        }
+        cx.notify();
+    }
+
+    fn delete_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let task_id = detail.task_id.clone();
+        if data::delete_task(&self.workspace_id, &task_id) {
+            self.reload();
+            self.detail = None;
+        }
+        cx.notify();
+    }
+
+    fn toggle_detail_done(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let task_id = detail.task_id.clone();
+        let next = self.find_task(&task_id).map(|task| !task.done).unwrap_or(true);
+        if data::set_done(&self.workspace_id, &task_id, next) {
+            self.reload();
+        }
+        cx.notify();
+    }
+
+    fn detail_panel(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
+        let task = self.find_task(&detail.task_id).cloned();
+        let done = task.as_ref().map(|task| task.done).unwrap_or(false);
+        let meta = task
+            .as_ref()
+            .map(|task| task.meta.clone())
+            .unwrap_or_default();
+        let priority = task
+            .as_ref()
+            .map(|task| task.priority)
+            .unwrap_or(0xF59E0B);
+        let priority_text = match priority {
+            0xEF4444 => "高",
+            0x3B82F6 => "低",
+            _ => "中",
+        };
+        div()
+            .absolute()
+            .top(px(theme::TITLEBAR_H))
+            .right(px(0.0))
+            .bottom(px(0.0))
+            .w(px(theme::DRAWER_W))
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_3))
+            .p(px(theme::SPACE_4))
+            .bg(rgb(theme::CARD))
+            .border_l_1()
+            .border_color(rgb(theme::BORDER))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_MD))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("任务详情"),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name("detail-close".into()))
+                            .cursor_pointer()
+                            .text_size(px(theme::TEXT_SM))
+                            .text_color(rgb(theme::TEXT_3))
+                            .hover(|style| style.text_color(rgb(theme::TEXT)))
+                            .child("关闭")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _: &mut Window, cx| {
+                                this.close_detail(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TEXT_XS))
+                    .text_color(rgb(theme::TEXT_3))
+                    .child("标题"),
+            )
+            .child(
+                Input::new(&detail.title)
+                    .w_full()
+                    .bg(rgb(theme::CARD))
+                    .text_color(rgb(theme::TEXT)),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TEXT_XS))
+                    .text_color(rgb(theme::TEXT_3))
+                    .child("分类与标签"),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TEXT_SM))
+                    .text_color(rgb(theme::TEXT_2))
+                    .child(if meta.is_empty() {
+                        "未设置".to_string()
+                    } else {
+                        meta
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(px(theme::TEXT_XS))
+                            .text_color(rgb(theme::TEXT_3))
+                            .child("优先级"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(theme::SPACE_1))
+                            .child(
+                                div()
+                                    .size(px(theme::SIZE_8))
+                                    .rounded(px(theme::RADIUS_FULL))
+                                    .bg(rgb(priority)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(theme::TEXT_SM))
+                                    .text_color(rgb(theme::TEXT_2))
+                                    .child(priority_text.to_string()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TEXT_XS))
+                    .text_color(rgb(theme::TEXT_3))
+                    .child("备注"),
+            )
+            .child(
+                Input::new(&detail.notes)
+                    .w_full()
+                    .bg(rgb(theme::CARD))
+                    .text_color(rgb(theme::TEXT)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .child(
+                        Button::new("detail-done")
+                            .label(if done { "恢复未完成" } else { "标记完成" })
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_detail_done(cx);
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("detail-delete")
+                            .label("删除")
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.delete_detail(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("detail-save")
+                            .label("保存")
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_detail(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn quick_add_overlay(&self, quick_add: &QuickAdd, cx: &mut Context<Self>) -> AnyElement {
         div()
             .absolute()
@@ -284,6 +527,10 @@ impl Render for MainView {
             .quick_add
             .as_ref()
             .map(|quick_add| self.quick_add_overlay(quick_add, cx));
+        let detail_panel = self
+            .detail
+            .as_ref()
+            .map(|detail| self.detail_panel(detail, cx));
 
         let mut root = div()
             .flex()
@@ -308,6 +555,9 @@ impl Render for MainView {
             );
         if let Some(overlay) = overlay {
             root = root.child(overlay);
+        }
+        if let Some(panel) = detail_panel {
+            root = root.child(panel);
         }
         root
     }
@@ -455,26 +705,11 @@ impl MainView {
     ) -> impl IntoElement {
         let mut task_cards: Vec<AnyElement> = Vec::new();
         for task in tasks {
-            let task_id = task.id.clone();
-            let done = task.done;
-            task_cards.push(
-                task_card(task)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
-                        this.toggle(&task_id, !done, cx);
-                    }))
-                    .into_any_element(),
-            );
+            task_cards.push(task_card(task, cx).into_any_element());
         }
         let mut done_cards: Vec<AnyElement> = Vec::new();
         for task in done_tasks {
-            let task_id = task.id.clone();
-            done_cards.push(
-                task_card(task)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
-                        this.toggle(&task_id, false, cx);
-                    }))
-                    .into_any_element(),
-            );
+            done_cards.push(task_card(task, cx).into_any_element());
         }
 
         div()
@@ -666,8 +901,9 @@ fn task_group(title: &str, cards: Vec<AnyElement>) -> Div {
         .children(cards)
 }
 
-fn task_card(task: &TaskView) -> Stateful<Div> {
+fn task_card(task: &TaskView, cx: &mut Context<MainView>) -> Stateful<Div> {
     let mut checkbox = div()
+        .id(ElementId::Name(format!("check-{}", task.id).into()))
         .flex()
         .items_center()
         .justify_center()
@@ -677,10 +913,18 @@ fn task_card(task: &TaskView) -> Stateful<Div> {
         .border_color(rgb(if task.done { theme::PRIMARY } else { theme::BORDER }))
         .text_size(px(theme::TEXT_XS))
         .text_color(rgb(0xFFFFFF))
+        .cursor_pointer()
         .child(if task.done { "✓" } else { "" });
     if task.done {
         checkbox = checkbox.bg(rgb(theme::PRIMARY));
     }
+
+    let task_id = task.id.clone();
+    let done = task.done;
+    let checkbox = checkbox.on_click(cx.listener(move |this, _: &ClickEvent, _: &mut Window, cx| {
+        cx.stop_propagation();
+        this.toggle(&task_id, !done, cx);
+    }));
 
     let mut title = div()
         .text_size(px(theme::TEXT_BASE))
@@ -689,6 +933,7 @@ fn task_card(task: &TaskView) -> Stateful<Div> {
         title = title.text_color(rgb(theme::TEXT_3));
     }
 
+    let open_id = task.id.clone();
     div()
         .id(ElementId::Name(format!("task-{}", task.id).into()))
         .flex()
@@ -702,6 +947,9 @@ fn task_card(task: &TaskView) -> Stateful<Div> {
         .border_color(rgb(theme::BORDER))
         .hover(|style| style.border_color(rgb(theme::PRIMARY_50)))
         .cursor_pointer()
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.open_detail(open_id.clone(), window, cx);
+        }))
         .child(checkbox)
         .child(
             div()
