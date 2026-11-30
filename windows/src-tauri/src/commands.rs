@@ -3,10 +3,10 @@
 
 use crate::core_domain::{HistoryOp, Op, Projection, ProjectionCache, Settings, Workspace};
 use crate::services::common::{
-    active_workspace, ai_key_configured, append, build_projection, clean_color, clean_text,
-    ensure_workspace_owner, keyring_entry, require_role, validate_order, workspace_name,
+    active_workspace, ai_key_configured, append, build_projection, keyring_entry,
 };
 use crate::services::tasks;
+use crate::services::{lists, settings, tags, workspaces};
 use crate::storage;
 use crate::sync::{
     self,
@@ -174,15 +174,7 @@ pub fn set_active_workspace(
     workspace_id: String,
 ) -> Result<(), String> {
     with_db(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        if !projection
-            .workspaces
-            .iter()
-            .any(|workspace| workspace.id == workspace_id)
-        {
-            return Err(anyhow!("workspace_not_found: 工作区不存在或已被删除"));
-        }
-        storage::pref_set(conn, "active_workspace_id", &workspace_id)
+        workspaces::set_active_workspace(conn, &workspace_id)
     })?;
     emit_projection(&app, &workspace_id);
     Ok(())
@@ -197,59 +189,7 @@ pub fn create_workspace(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<Workspace, String> {
-    let clean = workspace_name(&name).map_err(|error| error.to_string())?;
-    let workspace_id = format!("ws-{}", &Uuid::new_v4().to_string()[..8]);
-    let created = with_db_tx(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "workspace",
-            &workspace_id,
-            "set",
-            "__created",
-            json!(chrono::Local::now().to_rfc3339()),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "workspace",
-            &workspace_id,
-            "set",
-            "name",
-            json!(clean),
-            "human",
-            None,
-        )?;
-        let membership_id = format!("{workspace_id}:{actor}");
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "membership",
-            &membership_id,
-            "set",
-            "__role",
-            json!("owner"),
-            "human",
-            None,
-        )?;
-        // 新工作区与默认工作区共用同一份预设清单/标签定义。
-        storage::seed_workspace_presets(conn, &device, &actor, &workspace_id, &workspace_id)?;
-        storage::pref_set(conn, "active_workspace_id", &workspace_id)?;
-        Ok(Workspace {
-            id: workspace_id.clone(),
-            name: clean.to_string(),
-        })
-    })?;
+    let created = with_db_tx(&state, |conn| workspaces::create_workspace(conn, &name))?;
     emit_workspaces_changed(&app);
     Ok(created)
 }
@@ -262,32 +202,8 @@ pub fn rename_workspace(
     workspace_id: String,
     name: String,
 ) -> Result<(), String> {
-    let clean = workspace_name(&name).map_err(|error| error.to_string())?;
-    with_db(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        if !projection
-            .workspaces
-            .iter()
-            .any(|workspace| workspace.id == workspace_id)
-        {
-            return Err(anyhow!("workspace_not_found: 工作区不存在或已被删除"));
-        }
-        let actor = storage::current_user_id(conn);
-        ensure_workspace_owner(&projection, &actor)?;
-        let device = storage::device_id(conn)?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "workspace",
-            &workspace_id,
-            "set",
-            "name",
-            json!(clean),
-            "human",
-            None,
-        )
+    with_db_tx(&state, |conn| {
+        workspaces::rename_workspace(conn, &workspace_id, &name)
     })?;
     emit_workspaces_changed(&app);
     Ok(())
@@ -303,53 +219,7 @@ pub fn delete_workspace(
     state: State<'_, AppState>,
     workspace_id: String,
 ) -> Result<String, String> {
-    let next_active = with_db_tx(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        if !projection
-            .workspaces
-            .iter()
-            .any(|workspace| workspace.id == workspace_id)
-        {
-            return Err(anyhow!("workspace_not_found: 工作区不存在或已被删除"));
-        }
-        let actor = storage::current_user_id(conn);
-        ensure_workspace_owner(&projection, &actor)?;
-
-        let remaining: Vec<String> = projection
-            .workspaces
-            .iter()
-            .filter(|workspace| workspace.id != workspace_id)
-            .map(|workspace| workspace.id.clone())
-            .collect();
-        if remaining.is_empty() {
-            return Err(anyhow!("last_workspace: 至少需要保留一个工作区"));
-        }
-
-        let current = storage::active_workspace_id(conn).unwrap_or_else(|| workspace_id.clone());
-        let keep_current = current != workspace_id && remaining.iter().any(|id| id == &current);
-        let next_active = if keep_current {
-            current
-        } else {
-            remaining[0].clone()
-        };
-
-        let device = storage::device_id(conn)?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "workspace",
-            &workspace_id,
-            "set",
-            "__deleted",
-            json!(true),
-            "human",
-            None,
-        )?;
-        storage::pref_set(conn, "active_workspace_id", &next_active)?;
-        Ok(next_active)
-    })?;
+    let next_active = with_db_tx(&state, |conn| workspaces::delete_workspace(conn, &workspace_id))?;
     emit_workspaces_changed(&app);
     Ok(next_active)
 }
@@ -1078,85 +948,9 @@ pub fn create_list(
     name: String,
     color: Option<String>,
 ) -> Result<String, String> {
-    let name = clean_text(&name, 60, "清单名称").map_err(|error| error.to_string())?;
-    let color = match color {
-        Some(raw) => clean_color(&raw, "清单颜色").map_err(|error| error.to_string())?,
-        None => "#3B82F6".to_string(),
-    };
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    let list_id = format!("list-{}", &Uuid::new_v4().to_string()[..8]);
-    with_db_tx(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        require_role(conn, &workspace_id, &actor, &["owner"])?;
-        let order = build_projection(conn, &workspace_id)?.lists.len() as f64;
-        let created_at = chrono::Local::now().to_rfc3339();
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "list",
-            &list_id,
-            "set",
-            "__created",
-            json!(created_at),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "list",
-            &list_id,
-            "set",
-            "workspace_id",
-            json!(workspace_id),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "list",
-            &list_id,
-            "set",
-            "name",
-            json!(name),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "list",
-            &list_id,
-            "set",
-            "color",
-            json!(color),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "list",
-            &list_id,
-            "set",
-            "order",
-            json!(order),
-            "human",
-            None,
-        )?;
-        Ok(())
+    let list_id = with_db_tx(&state, |conn| {
+        lists::create_list(conn, &name, color.as_deref())
     })?;
     emit_projection(&app, &workspace_id);
     Ok(list_id)
@@ -1172,45 +966,8 @@ pub fn update_list_field(
     value: Value,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        projection
-            .lists
-            .iter()
-            .find(|list| list.id == list_id)
-            .ok_or_else(|| anyhow!("清单不存在"))?;
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        require_role(conn, &workspace_id, &actor, &["owner", "editor"])?;
-        let (field, value) = match field.as_str() {
-            "name" => (
-                "name",
-                json!(clean_text(
-                    value.as_str().unwrap_or_default(),
-                    60,
-                    "清单名称"
-                )?),
-            ),
-            "color" => (
-                "color",
-                json!(clean_color(value.as_str().unwrap_or_default(), "清单颜色")?),
-            ),
-            "order" => ("order", validate_order(&value)?),
-            _ => return Err(anyhow!("不支持的清单字段")),
-        };
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "list",
-            &list_id,
-            "set",
-            field,
-            value,
-            "human",
-            None,
-        )
+    with_db_tx(&state, |conn| {
+        lists::update_list_field(conn, &list_id, &field, &value)
     })?;
     emit_projection(&app, &workspace_id);
     Ok(())
@@ -1224,60 +981,7 @@ pub fn delete_list(
     list_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db_tx(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        let list = projection
-            .lists
-            .iter()
-            .find(|item| item.id == list_id)
-            .ok_or_else(|| anyhow!("清单不存在"))?;
-        if list.smart == Some(true) {
-            return Err(anyhow!("智能清单不能删除"));
-        }
-        let today = projection
-            .lists
-            .iter()
-            .find(|item| item.smart == Some(true))
-            .map(|item| item.id.clone())
-            .ok_or_else(|| anyhow!("当前工作区缺少今天清单"))?;
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        require_role(conn, &workspace_id, &actor, &["owner"])?;
-
-        // 删除前把任务迁到智能清单，避免任务指向不存在的清单。
-        for task in projection
-            .tasks
-            .iter()
-            .filter(|task| task.list_id == list_id)
-        {
-            append(
-                conn,
-                &device,
-                &actor,
-                &workspace_id,
-                "task",
-                &task.id,
-                "set",
-                "list_id",
-                json!(today),
-                "human",
-                None,
-            )?;
-        }
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "list",
-            &list_id,
-            "set",
-            "__deleted",
-            json!(true),
-            "human",
-            None,
-        )
-    })?;
+    with_db_tx(&state, |conn| lists::delete_list(conn, &list_id))?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
@@ -1291,101 +995,9 @@ pub fn create_tag(
     bg: Option<String>,
     fg: Option<String>,
 ) -> Result<String, String> {
-    let name = clean_text(&name, 60, "标签名称").map_err(|error| error.to_string())?;
-    let bg = match bg {
-        Some(raw) => clean_color(&raw, "标签背景色").map_err(|error| error.to_string())?,
-        None => "#EFF6FF".to_string(),
-    };
-    let fg = match fg {
-        Some(raw) => clean_color(&raw, "标签前景色").map_err(|error| error.to_string())?,
-        None => "#2563EB".to_string(),
-    };
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    let tag_id = format!("tag-{}", &Uuid::new_v4().to_string()[..8]);
-    with_db_tx(&state, |conn| {
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        require_role(conn, &workspace_id, &actor, &["owner"])?;
-        let created_at = chrono::Local::now().to_rfc3339();
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            "__created",
-            json!(created_at),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            "workspace_id",
-            json!(workspace_id),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            "name",
-            json!(name),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            "bg",
-            json!(bg),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            "fg",
-            json!(fg),
-            "human",
-            None,
-        )?;
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            "show_in_sidebar",
-            json!(true),
-            "human",
-            None,
-        )?;
-        Ok(())
+    let tag_id = with_db_tx(&state, |conn| {
+        tags::create_tag(conn, &name, bg.as_deref(), fg.as_deref())
     })?;
     emit_projection(&app, &workspace_id);
     Ok(tag_id)
@@ -1401,60 +1013,8 @@ pub fn update_tag_field(
     value: Value,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        projection
-            .tags
-            .iter()
-            .find(|tag| tag.id == tag_id)
-            .ok_or_else(|| anyhow!("标签不存在"))?;
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        require_role(conn, &workspace_id, &actor, &["owner", "editor"])?;
-        let (field, value) = match field.as_str() {
-            "name" => (
-                "name",
-                json!(clean_text(
-                    value.as_str().unwrap_or_default(),
-                    60,
-                    "标签名称"
-                )?),
-            ),
-            "bg" => (
-                "bg",
-                json!(clean_color(
-                    value.as_str().unwrap_or_default(),
-                    "标签背景色"
-                )?),
-            ),
-            "fg" => (
-                "fg",
-                json!(clean_color(
-                    value.as_str().unwrap_or_default(),
-                    "标签前景色"
-                )?),
-            ),
-            "showInSidebar" | "show_in_sidebar" => {
-                let flag = value
-                    .as_bool()
-                    .ok_or_else(|| anyhow!("侧栏显示必须是布尔值"))?;
-                ("show_in_sidebar", json!(flag))
-            }
-            _ => return Err(anyhow!("不支持的标签字段")),
-        };
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            field,
-            value,
-            "human",
-            None,
-        )
+    with_db_tx(&state, |conn| {
+        tags::update_tag_field(conn, &tag_id, &field, &value)
     })?;
     emit_projection(&app, &workspace_id);
     Ok(())
@@ -1468,31 +1028,7 @@ pub fn delete_tag(
     tag_id: String,
 ) -> Result<(), String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db(&state, |conn| {
-        let projection = build_projection(conn, &workspace_id)?;
-        projection
-            .tags
-            .iter()
-            .find(|tag| tag.id == tag_id)
-            .ok_or_else(|| anyhow!("标签不存在"))?;
-        let device = storage::device_id(conn)?;
-        let actor = storage::current_user_id(conn);
-        require_role(conn, &workspace_id, &actor, &["owner"])?;
-        // 与共享 testvector 一致：任务上的 tag_ids 保留已删标签 id，不做清洗。
-        append(
-            conn,
-            &device,
-            &actor,
-            &workspace_id,
-            "tag",
-            &tag_id,
-            "set",
-            "__deleted",
-            json!(true),
-            "human",
-            None,
-        )
-    })?;
+    with_db_tx(&state, |conn| tags::delete_tag(conn, &tag_id))?;
     emit_projection(&app, &workspace_id);
     Ok(())
 }
@@ -1506,7 +1042,7 @@ pub fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<(), String> {
-    with_db(&state, |conn| storage::save_settings(conn, &settings))?;
+    with_db(&state, |conn| settings::save_settings(conn, &settings))?;
     // 主窗口与便利贴是独立 WebviewWindow，用事件把外观设置推给所有窗口。
     let _ = app.emit("settings-updated", &settings);
     // 提前提醒、免打扰、通知开关都会影响调度结果。

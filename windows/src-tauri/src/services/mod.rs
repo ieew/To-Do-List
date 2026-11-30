@@ -5,6 +5,10 @@
 //! 事件广播（`projection-updated` 等）由调用方负责。
 
 pub mod common;
+pub mod lists;
+pub mod settings;
+pub mod tags;
 pub mod tasks;
+pub mod workspaces;
 
 pub use tasks::CreateTaskInput;
