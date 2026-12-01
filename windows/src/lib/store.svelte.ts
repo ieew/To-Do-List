@@ -48,6 +48,7 @@ import {
   formatDueLong,
   hasStarted,
   isTodayIso,
+  isWithinLocalDays,
   priorityLabel,
   statusLabel,
   timeLabelNow,
@@ -163,6 +164,8 @@ class TodoStore {
   activeTagId = $state<string | null>(null);
   view = $state<MainView>('today');
   search = $state('');
+  /** 「全部」清单的已完成分页：默认 5 条，每次「加载更多」追加 7 条。 */
+  doneLimit = $state(5);
   /** 统计视图的时间范围。只影响统计，不影响任务列表与日历。 */
   statsRange = $state<StatsRange>('month');
   // Tauri 模式首帧就是加载态，避免先渲染种子数据再被真实投影覆盖。
@@ -484,6 +487,17 @@ class TodoStore {
     return `#${this.tagName(id)}`;
   }
 
+  /**
+   * 已完成分组的可见时间窗口（本地自然日）：
+   * 今天清单=3 天、全部清单=不限（null）、普通清单与标签=7 天。
+   */
+  get doneWindowDays(): number | null {
+    if (this.activeTagId) return 7;
+    if (this.activeListId === this.allListId) return null;
+    if (this.activeListId === this.todayListId) return 3;
+    return 7;
+  }
+
   countForList(id: string): number {
     if (id === this.todayListId) {
       return this.todayTasks.filter((task) => task.status === 'todo').length;
@@ -491,12 +505,18 @@ class TodoStore {
     if (id === this.allListId) {
       return this.tasks.filter((task) => task.status === 'todo').length;
     }
-    return this.tasks.filter((task) => task.listId === id).length;
+    return this.tasks.filter(
+      (task) =>
+        task.status === 'todo' &&
+        (task.listId === id || task.categoryIds.includes(id))
+    ).length;
   }
 
   countForTag(id: string): number {
     return this.tasks.filter(
-      (task) => task.tagIds.includes(id) || task.categoryIds.includes(id)
+      (task) =>
+        task.status === 'todo' &&
+        (task.tagIds.includes(id) || task.categoryIds.includes(id))
     ).length;
   }
 
@@ -611,10 +631,21 @@ class TodoStore {
     const upcoming = base.filter(
       (task) => task.status === 'todo' && !hasStarted(task, baseTime)
     );
-    // 已完成只属于「今天」：昨天及更早完成的任务不再出现在今天的清单里。
-    const done = base.filter(
-      (task) => task.status === 'done' && isTodayIso(task.completedAt, baseTime)
-    );
+    // 已完成按窗口收敛：今天=最近 3 天、普通清单/标签=最近 7 天、全部=全部历史；
+    // 组内按完成时间倒序，最新完成的排最前。
+    const windowDays = this.doneWindowDays;
+    const completedMs = (task: Task): number => {
+      if (!task.completedAt) return 0;
+      const ms = new Date(task.completedAt).getTime();
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+    const done = base
+      .filter(
+        (task) =>
+          task.status === 'done' &&
+          (windowDays === null || isWithinLocalDays(task.completedAt, windowDays, baseTime))
+      )
+      .sort((a, b) => completedMs(b) - completedMs(a));
 
     const groups: TaskGroup[] = [];
     if (today.length) groups.push({ key: 'today', title: '今天', tasks: today });
@@ -699,6 +730,7 @@ class TodoStore {
     this.activeListId = id;
     this.activeTagId = null;
     this.globalHistory = false;
+    this.doneLimit = 5;
     this.view = 'today';
     this.search = '';
   }
@@ -707,7 +739,13 @@ class TodoStore {
     this.activeTagId = this.activeTagId === id ? null : id;
     this.activeListId = this.todayListId;
     this.globalHistory = false;
+    this.doneLimit = 5;
     this.view = 'today';
+  }
+
+  /** 全部清单里展开更多已完成任务（每次追加 7 条）。 */
+  loadMoreDone(): void {
+    this.doneLimit += 7;
   }
 
   openTask(id: string, tab: DrawerTab = 'detail'): void {

@@ -112,7 +112,7 @@ export function fromLocalInput(value: string): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-/** 时间戳是否落在本地时区的今天（已完成分组只收今天完成的任务）。 */
+/** 时间戳是否落在本地时区的今天（今日进度统计今天完成的任务）。 */
 export function isTodayIso(iso: string | null, base = new Date()): boolean {
   if (!iso) return false;
   const d = new Date(iso);
@@ -122,6 +122,17 @@ export function isTodayIso(iso: string | null, base = new Date()): boolean {
     d.getMonth() === base.getMonth() &&
     d.getDate() === base.getDate()
   );
+}
+
+/**
+ * 时间戳是否落在本地时区的最近 `days` 个自然日内（今天、昨天……）。
+ * 例如 days=3 收录今天、昨天、前天的完成记录；空值或非法日期返回 false。
+ */
+export function isWithinLocalDays(iso: string | null, days: number, base = new Date()): boolean {
+  if (!iso) return false;
+  if (Number.isNaN(new Date(iso).getTime())) return false;
+  const diff = dayDiff(iso, base);
+  return diff <= 0 && diff > -days;
 }
 
 export function todayAt(hour: number, minute = 0, base = new Date()): string {

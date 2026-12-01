@@ -143,6 +143,12 @@ fun TasksScreen(
             }
 
             val tasks = state.groups.today + state.groups.upcoming + state.groups.completed
+            // 「全部」清单默认只渲染 doneLimit 条已完成，其余点「加载更多」每次追加 7 条；
+            // 今天/清单/标签/搜索按各自窗口全量展示。
+            val allScope = state.scope.type.name == "ALL"
+            val doneVisible =
+                if (allScope) state.groups.completed.take(state.doneLimit) else state.groups.completed
+            val doneRemaining = state.groups.completed.size - doneVisible.size
             if (state.loading) {
                 SkeletonScreen(modifier = Modifier.padding(top = 16.dp))
             } else {
@@ -233,7 +239,7 @@ fun TasksScreen(
                                 TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task }
                             }
                         }
-                        if (state.search.isEmpty() && state.groups.completed.isNotEmpty() && state.scope.type.name != "TODAY") {
+                        if (state.search.isEmpty() && state.groups.completed.isNotEmpty()) {
                             item {
                                 SectionTitle(
                                     text = "已完成",
@@ -241,8 +247,22 @@ fun TasksScreen(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                                 )
                             }
-                            items(state.groups.completed, key = { it.id }) { task ->
+                            items(doneVisible, key = { it.id }) { task ->
                                 TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task }
+                            }
+                            if (doneRemaining > 0) {
+                                item {
+                                    TextButton(
+                                        onClick = { viewModel.loadMoreDone() },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            "加载更多已完成（还剩 $doneRemaining 条）",
+                                            style = Tokens.Type.chip,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -725,7 +745,7 @@ private fun WorkspaceSheet(
 
 private fun emptyTitle(state: TasksUiState): String = when {
     state.search.isNotEmpty() -> "没有找到匹配的任务"
-    state.scope.type.name == "ALL" -> "还没有未完成的任务"
+    state.scope.type.name == "ALL" -> "还没有任务"
     state.scope.type.name == "LIST" -> "这个清单还没有任务"
     state.scope.type.name == "TAG" -> "这个标签还没有任务"
     else -> "今天没有进行中的任务"
