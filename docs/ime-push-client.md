@@ -484,6 +484,30 @@ kit.call(action: string, argsJson: string) -> string   // 返回 JSON 或纯文�
 2. 自己同步 = 复制待办的全部 op/同步逻辑（约 2.5k–3.5k 行），两边各自维护 HLC 与冲突解决，必然分叉；
 3. `ContentProvider` 是 Android 上最轻的跨进程契约：插件只调 `ContentResolver`，App 未运行时 provider 会把进程拉起。
 
+### 17.1.1 前置条件：宿主必须「看得见」App（2026-12 实测）
+
+**Android 11+ 的包可见性会挡住 ContentProvider**，而 `com.nirenr.trime` 的 manifest
+没有任何 `<queries>` 声明（`dumpsys package com.nirenr.trime` 的 `Queries:` 段三项全空）。
+后果是插件每次调用都拿到：
+
+```
+W/todo/auth 取授权失败：NO_PROVIDER：Unknown authority com.todo.android.ime
+```
+
+注意这个坑：`adb shell` / root 身份**不受**包可见性限制，命令行 `content query` 能通、
+App 里不行。排查时看到「shell 能查、插件不能查」，别怀疑 URI 或权限，就是可见性。
+
+三条出路，按代价排序：
+
+| 方式 | 做法 | 代价 |
+| --- | --- | --- |
+| 强制可查询 | KernelSU/Magisk 在 `post-fs-data.d/` 里 `setprop debug.pm.forceQueryablePackages com.todo.android`，重启 | 不用改 APK；但属性只在 PMS 构建时读一次，必须重启才生效 |
+| 改宿主 APK | 反编译 Trime 的 manifest，加 `<queries><provider android:authorities="com.todo.android.ime"/></queries>`，重签名重装 | 签名变化要卸载重装，Trime 应用内设置重置（Rime 配置在 /sdcard 不受影响） |
+| 换通路 | App 把结果写成共享文件供插件读；或者反方向用显式广播 | 要重新设计，实时性下降 |
+
+在可见性解决之前，插件侧的正确行为是**如实报「待办 App 未就绪」并做有限重试**，
+不能说成「未授权」——否则用户会去 App 里反复点授权，永远修不好。
+
 ### 17.2 模块
 
 | 项 | 值 |
@@ -687,7 +711,14 @@ dsh-kit 是注入进宿主进程的，每个 Lua 入口（工具页、`dsh.lua`�
 
 ### 18.3 常驻通知
 
-- 渠道 `dsh_kit_todo`（LOW，静默，不响不震）；
+- 渠道 `dsh_kit_todo_v2`（DEFAULT，静默，不响不震）。渠道 importance 建好就不可改，
+  提级必须换新的渠道 id，所以历史上从 `dsh_kit_todo` 换到 `dsh_kit_todo_v2`，旧 id 不删；
+- **分组必须独立**：`dsh_kit.todo`，不能和提醒通知共用 `dsh_kit`。同一个 groupKey 下的多条
+  通知（哪怕没有 GROUP_SUMMARY）会被系统折叠成一张卡片，共用分组时只要有几条提醒在，
+  常驻通知就跟着被收进「更多通知」；
+- 权限判断按**实际发布的那条渠道**查（`canNotifyChannel(CH_TODO)`）。早先写的是
+  `canNotify(1)`，它查的是「dsh 通知中心」，用户关掉那条渠道时常驻通知会被误判成
+  「通知权限被关」；
 - `ongoing=true`、不可划掉；点击 → 发一条本地广播 `com.dshkit.todo.TOGGLE`，
   `TodoNotice` 在进程内动态注册的接收器收到后调 `overlay.toggle()`，全程不出界面；
 - **为什么不经过 Activity**：dex 注入在宿主进程里，`Context.registerReceiver` 注册的
