@@ -3,7 +3,8 @@ import { state, api, escapeHtml, fmtDate, toast, setSyncState, randomId } from '
 import { createChannel } from './mqtt.js';
 
 const ALL = 'all';
-// 已完成只展示今天完成的，因此一次取回足够多的历史完成任务（服务端仍按上限截断）。
+// 已完成分组按范围保留：今天=最近 3 个自然日、普通清单/标签=最近 7 个自然日、全部=全部历史。
+// 服务端单次最多返回 200 条已完成，超过时按完成时间倒序截断（已知限制）。
 const COMPLETED_FETCH_LIMIT = 200;
 const PRIORITY_LABEL = { high: '高', mid: '中', low: '低' };
 
@@ -15,6 +16,7 @@ const ui = {
   tasks: [],
   role: '',
   loading: false,
+  doneLimit: 5,
   channel: null,
   syncTimer: null,
   editing: null,
@@ -219,10 +221,17 @@ function renderSidebar() {
   const sidebar = document.getElementById('sidebar');
   if (!sidebar) return;
   const openTasks = ui.tasks.filter((t) => t.status !== 'done');
-  const countList = (listId) =>
-    openTasks.filter((t) =>
-      listId === ALL ? true : (t.category_ids && t.category_ids.length ? t.category_ids.includes(listId) : t.list_id === listId),
+  const smartTodayId = ui.lists.find((l) => l.smart)?.id;
+  // 侧栏计数统一为未完成数：完成任务后数字减 1。
+  const countList = (listId) => {
+    if (listId === ALL) return openTasks.length;
+    if (smartTodayId && listId === smartTodayId) {
+      return openTasks.filter((t) => hasStarted(t)).length;
+    }
+    return openTasks.filter((t) =>
+      t.category_ids && t.category_ids.length ? t.category_ids.includes(listId) : t.list_id === listId,
     ).length;
+  };
   const countTag = (tagId) =>
     openTasks.filter((t) => (t.tag_ids ?? []).includes(tagId) || (t.category_ids ?? []).includes(tagId)).length;
   const parts = [];
@@ -244,6 +253,7 @@ function renderSidebar() {
   sidebar.querySelectorAll('[data-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       ui.filter = btn.dataset.filter;
+      ui.doneLimit = 5;
       renderSidebar();
       renderList();
       renderSub();
@@ -257,7 +267,7 @@ function hasStarted(task) {
   return Number.isNaN(ms) ? true : ms <= Date.now();
 }
 
-/** 时间戳是否落在本地时区的今天（已完成分组只收今天的任务）。 */
+/** 时间戳是否落在本地时区的今天（今日进度只用它）。 */
 function isToday(iso) {
   if (!iso) return false;
   const value = new Date(iso);
@@ -268,6 +278,18 @@ function isToday(iso) {
     value.getMonth() === now.getMonth() &&
     value.getDate() === now.getDate()
   );
+}
+
+/** 时间戳是否落在本地时区的最近 days 个自然日内（今天、昨天……）。 */
+function isWithinDays(iso, days) {
+  if (!iso) return false;
+  const value = new Date(iso);
+  if (Number.isNaN(value.getTime())) return false;
+  const now = new Date();
+  const target = new Date(value.getFullYear(), value.getMonth(), value.getDate());
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((target - today) / 86_400_000);
+  return diff <= 0 && diff > -days;
 }
 
 function visibleTasks() {
@@ -284,9 +306,15 @@ function visibleTasks() {
     const tagId = ui.filter.slice(4);
     tasks = tasks.filter((t) => (t.tag_ids ?? []).includes(tagId) || (t.category_ids ?? []).includes(tagId));
   } else if (ui.filter !== ALL) {
-    tasks = tasks.filter((t) =>
-      t.category_ids && t.category_ids.length ? t.category_ids.includes(ui.filter) : t.list_id === ui.filter,
-    );
+    const list = ui.lists.find((l) => l.id === ui.filter);
+    if (list && list.smart) {
+      // 智能清单「今天」= 已到开始时间的任务，不按 list_id 归属过滤。
+      tasks = tasks.filter((t) => hasStarted(t));
+    } else {
+      tasks = tasks.filter((t) =>
+        t.category_ids && t.category_ids.length ? t.category_ids.includes(ui.filter) : t.list_id === ui.filter,
+      );
+    }
   }
   return tasks;
 }
@@ -342,17 +370,36 @@ function renderProgress(openCount, doneCount) {
 
 function renderList() {
   const tasks = visibleTasks();
+  const keyword = (ui.search || '').trim();
   const open = tasks.filter((t) => t.status !== 'done');
   const today = open.filter((t) => hasStarted(t));
   const later = open.filter((t) => !hasStarted(t));
-  // 已完成只属于「今天」：昨天及更早完成的任务不再出现在今天的清单里。
-  const done = tasks.filter((t) => t.status === 'done' && isToday(t.completed_at));
-  renderProgress(today.length, done.length);
+  const isAll = ui.filter === ALL;
+  const list = ui.lists.find((l) => l.id === ui.filter);
+  // 已完成窗口：今天清单=最近 3 天、全部=全部历史、普通清单/标签=最近 7 天；搜索不受窗口限制。
+  const windowDays = keyword ? null : isAll ? null : list && list.smart ? 3 : 7;
+  const doneAll = tasks
+    .filter(
+      (t) =>
+        t.status === 'done' && (windowDays === null || isWithinDays(t.completed_at, windowDays)),
+    )
+    .sort((a, b) => (Date.parse(b.completed_at) || 0) - (Date.parse(a.completed_at) || 0));
+  const doneToday = doneAll.filter((t) => isToday(t.completed_at));
+  renderProgress(today.length, doneToday.length);
+  // 「全部」清单默认只渲染 doneLimit 条已完成，其余点「加载更多」每次追加 7 条。
+  const limit = isAll && !keyword ? ui.doneLimit : doneAll.length;
+  const shown = doneAll.slice(0, limit);
+  const remaining = doneAll.length - shown.length;
   const parts = [
     groupHtml('今天', today),
     groupHtml('即将到来', later),
-    groupHtml('已完成', done),
+    groupHtml('已完成', shown),
   ].filter(Boolean);
+  if (remaining > 0) {
+    parts.push(
+      `<button class="load-more" type="button" data-load-more>加载更多已完成（还剩 ${remaining} 条）</button>`,
+    );
+  }
   ui.refs.main.innerHTML = parts.length
     ? parts.join('')
     : '<div class="empty">还没有任务。点击右上角「新建任务」开始。</div>';
@@ -365,6 +412,12 @@ function findTask(taskId) {
 }
 
 async function onListClick(event) {
+  const loadMore = event.target.closest('[data-load-more]');
+  if (loadMore) {
+    ui.doneLimit += 7;
+    renderList();
+    return;
+  }
   const toggle = event.target.closest('[data-toggle]');
   if (toggle) {
     event.stopPropagation();

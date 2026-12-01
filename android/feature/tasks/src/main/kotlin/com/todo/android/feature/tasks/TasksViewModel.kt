@@ -38,6 +38,8 @@ data class TasksUiState(
     val progressTotal: Int = 0,
     val search: String = "",
     val dayStarted: Boolean = true,
+    /** 「全部」清单里已完成分组的可见条数：默认 5，点「加载更多」每次 +7。 */
+    val doneLimit: Int = 5,
     val settings: AppSettings = AppSettings(),
     val sync: SyncState = SyncState(),
     val toast: String? = null,
@@ -68,6 +70,7 @@ class TasksViewModel @Inject constructor(
     private data class Local(
         val scope: TaskScope = TaskScope.Today,
         val search: String = "",
+        val doneLimit: Int = 5,
         val toast: String? = null,
         val undoTaskId: String? = null,
         val loading: Boolean = true,
@@ -110,11 +113,12 @@ class TasksViewModel @Inject constructor(
         TasksUiState(
             projection = projection,
             scope = scope,
-            groups = TaskScoping.group(viewTasks, now),
+            groups = TaskScoping.group(viewTasks, now, scope.type),
             progressDone = TaskScoping.todayProgress(tasks, now).first,
             progressTotal = TaskScoping.todayProgress(tasks, now).second,
             search = localState.search,
             dayStarted = true,
+            doneLimit = localState.doneLimit,
             settings = settings,
             sync = sync,
             toast = localState.toast,
@@ -193,15 +197,32 @@ class TasksViewModel @Inject constructor(
     }
 
     fun selectScope(all: Boolean) {
-        local.value = local.value.copy(scope = if (all) TaskScope.All else TaskScope.Today, search = "")
+        local.value = local.value.copy(
+            scope = if (all) TaskScope.All else TaskScope.Today,
+            search = "",
+            doneLimit = 5,
+        )
     }
 
     fun selectList(listId: String) {
-        local.value = local.value.copy(scope = TaskScope(TaskScopeType.LIST, listId = listId), search = "")
+        local.value = local.value.copy(
+            scope = TaskScope(TaskScopeType.LIST, listId = listId),
+            search = "",
+            doneLimit = 5,
+        )
     }
 
     fun selectTag(tagId: String) {
-        local.value = local.value.copy(scope = TaskScope(TaskScopeType.TAG, tagId = tagId), search = "")
+        local.value = local.value.copy(
+            scope = TaskScope(TaskScopeType.TAG, tagId = tagId),
+            search = "",
+            doneLimit = 5,
+        )
+    }
+
+    /** 「全部」清单里展开更多已完成任务（每次追加 7 条）。 */
+    fun loadMoreDone() {
+        local.value = local.value.copy(doneLimit = local.value.doneLimit + 7)
     }
 
     fun onSearchChange(query: String) {
@@ -347,6 +368,6 @@ class TasksViewModel @Inject constructor(
 
     /** 切换/删除工作区后必须重置筛选与页面状态。 */
     private fun resetWorkspaceScopedState() {
-        local.value = local.value.copy(scope = TaskScope.Today, search = "")
+        local.value = local.value.copy(scope = TaskScope.Today, search = "", doneLimit = 5)
     }
 }
