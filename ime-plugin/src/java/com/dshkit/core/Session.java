@@ -642,20 +642,39 @@ public final class Session {
         return ensureToken();
     }
 
-    /** 从 App（provider）取授权信息；成功返回 true。 */
+    /** 取授权失败后隔多久再敲一次 App 的门（多半是还在冷启动）。 */
+    private static final long AUTH_RETRY_DELAY_MS = 400L;
+
+    /**
+     * 从 App（provider）取授权信息；成功返回 true。
+     *
+     * provider 那边会区分失败原因（见 {@code TodoClient.Failure}），拿不到时返回带
+     * {@code _failure} 的 map。这里据此：
+     * 1. 值得重试的（App 没就绪 / 超时）立刻再敲一次——这次调用本身就是唤醒；
+     * 2. 其它原因直接如实报，不再把「App 没响应」说成「未授权」。
+     */
     private boolean loadAuthorization() {
         Authorizer a = authorizer;
         if (a == null) return false;
-        Map<String, Object> info;
-        try {
-            info = a.fetch();
-        } catch (Throwable t) {
-            lastError = "读取输入法授权失败：" + t.getMessage();
-            log.w("session", lastError);
-            return false;
+        Map<String, Object> info = fetchAuthorization(a);
+        if (info == null) return false;
+        String failure = Json.str(info, "_failure", "");
+        if (isRetryableFailure(failure)) {
+            // 第一次失败通常是待办 App 正在冷启动：ContentProvider 调用已经把它拉起来了，
+            // 隔一下再问一次，比干等下一轮重连（几十秒起）快得多。
+            log.w("session", "取授权没成功（" + failure + "），重试一次");
+            try {
+                Thread.sleep(AUTH_RETRY_DELAY_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            info = fetchAuthorization(a);
+            if (info == null) return false;
+            failure = Json.str(info, "_failure", "");
         }
-        if (info == null) {
-            lastError = "待办 App 未授权输入法通道";
+        if (!failure.isEmpty()) {
+            // 以前一律打「未授权」：用户明明授权过也看到这句，根本不知道该去点哪里。
+            lastError = describeAuthFailure(failure);
             log.w("session", lastError);
             return false;
         }
@@ -677,6 +696,28 @@ public final class Session {
         reminderLead = Json.integer(info, "reminder_lead", 0);
         store.saveIfDirty();
         return hasCredential();
+    }
+
+    private Map<String, Object> fetchAuthorization(Authorizer a) {
+        try {
+            return a.fetch();
+        } catch (Throwable t) {
+            lastError = "读取输入法授权失败：" + t.getMessage();
+            log.w("session", lastError);
+            return null;
+        }
+    }
+
+    /** 只有「App 还没就绪」值得马上重试；被拒/没授权重试也没用。 */
+    private static boolean isRetryableFailure(String failure) {
+        return "NO_PROVIDER".equals(failure) || "TIMEOUT".equals(failure);
+    }
+
+    private static String describeAuthFailure(String failure) {
+        if ("TIMEOUT".equals(failure)) return "待办 App 响应超时（已重试）";
+        if ("NO_PROVIDER".equals(failure)) return "待办 App 未就绪（已重试）";
+        if ("REJECTED".equals(failure)) return "待办 App 拒绝调用（版本不匹配？）";
+        return "待办 App 未授权输入法通道";
     }
 
     private void saveCredential(String value, long expiresAt) {
