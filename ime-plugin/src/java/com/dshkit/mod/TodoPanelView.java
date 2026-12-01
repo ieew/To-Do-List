@@ -77,6 +77,8 @@ public final class TodoPanelView {
     private LinearLayout root;
     private LinearLayout waitingBox;
     private LinearLayout upcomingBox;
+    /** 已完成区：默认折叠，点标题展开。 */
+    private LinearLayout completedBox;
     private TextView status;
     private EditText input;
     private Button addButton;
@@ -87,6 +89,13 @@ public final class TodoPanelView {
     /** 最近一次成功渲染的数据；刷新失败时用它们占住列表，不把内容清空。 */
     private List<TodoClient.Task> lastWaiting = new ArrayList<TodoClient.Task>();
     private List<TodoClient.Task> lastUpcoming = new ArrayList<TodoClient.Task>();
+    private List<TodoClient.Task> lastCompleted = new ArrayList<TodoClient.Task>();
+    /** 已完成区是否展开（默认折叠）。 */
+    private boolean completedExpanded;
+    /** 已请求的已完成条数：默认 3，每点一次「加载更多」+4。 */
+    private int completedShown = TodoClient.COMPLETED_DEFAULT;
+    /** 窗口内已完成任务的总数；App 没给 extras 时为 -1（面板就不显示分母）。 */
+    private int completedTotal = -1;
 
     public TodoPanelView(Context ctx, TodoClient client, Listener listener) {
         this.ctx = ctx;
@@ -113,12 +122,17 @@ public final class TodoPanelView {
 
         waitingBox = section("等待完成");
         upcomingBox = section("即将开始 · 36 小时");
+        // 已完成区的标题是动态的（含条数与展开箭头），所以不用 section()，自己建。
+        completedBox = new LinearLayout(ctx);
+        completedBox.setOrientation(LinearLayout.VERTICAL);
+        completedBox.setPadding(0, dp(4), 0, dp(2));
         ScrollView scroll = new ScrollView(ctx);
         scroll.setVerticalScrollBarEnabled(false);
         LinearLayout lists = new LinearLayout(ctx);
         lists.setOrientation(LinearLayout.VERTICAL);
         lists.addView(waitingBox);
         lists.addView(upcomingBox);
+        lists.addView(completedBox);
         scroll.addView(lists);
         scroll.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -165,10 +179,19 @@ public final class TodoPanelView {
                             client.query(TodoClient.SCOPE_WAITING, TodoClient.DEFAULT_LIMIT);
                     final List<TodoClient.Task> upcoming =
                             client.query(TodoClient.SCOPE_UPCOMING, TodoClient.DEFAULT_LIMIT);
+                    // 已完成是可选能力：老版本 App 不认 completed scope 会抛 IllegalArgumentException，
+                    // 这种时候把整块藏起来就行，别把前面两个列表一起弄成错误态。
+                    TodoClient.Page done = null;
+                    try {
+                        done = client.queryPage(TodoClient.SCOPE_COMPLETED, completedShown);
+                    } catch (Throwable t) {
+                        done = null;
+                    }
+                    final TodoClient.Page donePage = done;
                     main.post(new Runnable() {
                         @Override
                         public void run() {
-                            render(waiting, upcoming);
+                            render(waiting, upcoming, donePage);
                         }
                     });
                 } catch (final Throwable t) {
@@ -372,10 +395,17 @@ public final class TodoPanelView {
 
     // ---------------------------------------------------------------- 渲染
 
-    private void render(List<TodoClient.Task> waiting, List<TodoClient.Task> upcoming) {
+    private void render(List<TodoClient.Task> waiting, List<TodoClient.Task> upcoming,
+                        TodoClient.Page completed) {
         if (root == null) return;
         lastWaiting = waiting;
         lastUpcoming = upcoming;
+        if (completed != null) {
+            lastCompleted = completed.tasks;
+            completedTotal = completed.total;
+        }
+        // completed == null（老版本 App 不认这个 scope、或者这次刷新失败）时保留上一次的结果，
+        // 而不是把已完成区清空——那会让人以为刚完成的任务消失了。
         Session session = sessionOrNull();
         boolean revoked = session != null && session.isRevoked();
         if (reauthButton != null) reauthButton.setVisibility(revoked ? View.VISIBLE : View.GONE);
@@ -416,6 +446,175 @@ public final class TodoPanelView {
             }
             if (upcoming.size() > MAX_ROWS) upcomingBox.addView(moreLine(upcoming.size() - MAX_ROWS));
         }
+        renderCompleted();
+    }
+
+    /**
+     * 已完成区：默认只有一行折叠标题，点一下才展开。
+     *
+     * 三条规则来自需求——默认折叠、只看最近三天、默认 3 条且每次「加载更多」多 4 条。
+     * 天数过滤和排序都在 App 端做（`ImeQueries.completed`），这里只管展示与翻页。
+     */
+    private void renderCompleted() {
+        if (completedBox == null) return;
+        completedBox.removeAllViews();
+        if (lastCompleted.isEmpty() && completedTotal <= 0) return; // 没有就整块不出现
+
+        StringBuilder label = new StringBuilder("已完成");
+        if (completedTotal >= 0) {
+            label.append(" ").append(lastCompleted.size()).append("/").append(completedTotal);
+        } else if (!lastCompleted.isEmpty()) {
+            label.append(" ").append(lastCompleted.size());
+        }
+        label.append(completedExpanded ? "  ▾" : "  ▸");
+
+        TextView head = new TextView(ctx);
+        head.setText(label.toString());
+        head.setTextColor(TEXT3);
+        head.setTextSize(12);
+        head.setPadding(dp(2), dp(8), 0, dp(3));
+        head.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                completedExpanded = !completedExpanded;
+                renderCompleted();
+            }
+        });
+        completedBox.addView(head);
+
+        if (!completedExpanded) return;
+
+        for (int i = 0; i < lastCompleted.size(); i++) {
+            completedBox.addView(completedRow(lastCompleted.get(i)));
+            if (i < lastCompleted.size() - 1) completedBox.addView(divider());
+        }
+        if (completedTotal > lastCompleted.size()) {
+            TextView more = new TextView(ctx);
+            more.setText("加载更多（+" + TodoClient.COMPLETED_STEP + "）");
+            more.setTextColor(PRIMARY);
+            more.setTextSize(12);
+            more.setPadding(dp(28), dp(8), 0, dp(8));
+            more.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    loadMoreCompleted();
+                }
+            });
+            completedBox.addView(more);
+        }
+    }
+
+    /** 已完成的一条：勾选为真、标题划掉置灰；点勾选框就是取消完成。 */
+    private View completedRow(final TodoClient.Task task) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(7), dp(6), dp(7));
+
+        CheckBox check = new CheckBox(ctx);
+        check.setChecked(true);
+        check.setButtonTintList(android.content.res.ColorStateList.valueOf(TEXT3));
+        check.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                markDone(task.id, false);
+            }
+        });
+        row.addView(check);
+
+        LinearLayout texts = new LinearLayout(ctx);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView title = new TextView(ctx);
+        title.setText(task.title);
+        title.setTextColor(TEXT3);
+        title.setTextSize(15);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setPaintFlags(title.getPaintFlags() | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+        texts.addView(title);
+
+        String meta = doneMeta(task);
+        if (!meta.isEmpty()) {
+            TextView sub = new TextView(ctx);
+            sub.setText(meta);
+            sub.setTextColor(TEXT3);
+            sub.setTextSize(11);
+            texts.addView(sub);
+        }
+        row.addView(texts);
+        return row;
+    }
+
+    /** 「今天 14:03 完成 · 工作」这种短说明。 */
+    private String doneMeta(TodoClient.Task task) {
+        StringBuilder sb = new StringBuilder();
+        if (task.completedAt > 0) {
+            sb.append(doneTimeText(task.completedAt)).append(" 完成");
+        }
+        if (task.listName != null && !task.listName.isEmpty()) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(task.listName);
+        }
+        return sb.toString();
+    }
+
+    private String doneTimeText(long ms) {
+        java.util.Calendar at = java.util.Calendar.getInstance();
+        at.setTimeInMillis(ms);
+        java.util.Calendar today = java.util.Calendar.getInstance();
+        String hm = two(at.get(java.util.Calendar.HOUR_OF_DAY)) + ":" + two(at.get(java.util.Calendar.MINUTE));
+        if (sameDay(at, today)) return "今天 " + hm;
+        today.add(java.util.Calendar.DAY_OF_YEAR, -1);
+        if (sameDay(at, today)) return "昨天 " + hm;
+        return (at.get(java.util.Calendar.MONTH) + 1) + "月" + at.get(java.util.Calendar.DAY_OF_MONTH) + "日 " + hm;
+    }
+
+    private static boolean sameDay(java.util.Calendar a, java.util.Calendar b) {
+        return a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR)
+                && a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR);
+    }
+
+    private static String two(int v) {
+        return v < 10 ? "0" + v : String.valueOf(v);
+    }
+
+    /** 「加载更多」：只重查已完成这一块，不动上面两个列表。 */
+    private void loadMoreCompleted() {
+        if (refreshing) return;
+        refreshing = true;
+        completedShown += TodoClient.COMPLETED_STEP;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final TodoClient.Page page =
+                            client.queryPage(TodoClient.SCOPE_COMPLETED, completedShown);
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            lastCompleted = page.tasks;
+                            completedTotal = page.total;
+                            renderCompleted();
+                        }
+                    });
+                } catch (final Throwable t) {
+                    main.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            // 失败就把请求量退回去，免得下次刷新一下跳过头
+                            completedShown = Math.max(TodoClient.COMPLETED_DEFAULT,
+                                    completedShown - TodoClient.COMPLETED_STEP);
+                            showError(t);
+                        }
+                    });
+                } finally {
+                    refreshing = false;
+                }
+            }
+        }, "dsh-todo-more").start();
     }
 
     /** 插件单例里的会话；拿不到就当作「没有撤销信息」，不影响面板其他功能。 */
@@ -788,7 +987,7 @@ public final class TodoPanelView {
             msg = "待办不可用：" + t.getClass().getSimpleName() + "，点这里重试";
         }
         // 保留最近一次成功的数据：刷新失败只提示、不清空，避免"一点刷新任务全没了"。
-        render(lastWaiting, lastUpcoming);
+        render(lastWaiting, lastUpcoming, null);
         status.setText(msg);
         status.setTextColor(DANGER);
         status.setBackground(round(DANGER_SOFT, 8));

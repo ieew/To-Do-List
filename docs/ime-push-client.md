@@ -543,7 +543,7 @@ App 里不行。排查时看到「shell 能查、插件不能查」，别怀疑 
 实现文件：
 
 - `ImeContract.kt`：URI、列名、参数、方法名常量的唯一出处；
-- `ImeQueries.kt`：两类任务的纯函数筛选/排序（可单测）；
+- `ImeQueries.kt`：三类任务的纯函数筛选/排序（可单测）；
 - `ImeTaskProvider.kt`：`ContentProvider`，读取拿 `ProjectionHolder.projection` 首帧，写入走 `TaskCommands`。
 
 ### 17.3 契约
@@ -553,13 +553,28 @@ Authority：`com.todo.android.ime`。
 读取：
 
 ```
-content://com.todo.android.ime/tasks?scope=waiting|upcoming&limit=20
+content://com.todo.android.ime/tasks?scope=waiting|upcoming|completed&limit=20
 ```
 
 - `scope` 缺省 `waiting`；`limit` 缺省 20，上限 50；未知 `scope` 抛 `IllegalArgumentException`；
 - 返回 `MatrixCursor`，列见 `ImeContract.READ_COLUMNS`：
-  `task_id, title, start_at, due_at, priority, list_id, list_name, workspace_id, overdue`；
-- `start_at` / `due_at` 为毫秒时间戳（`0` 表示没有）；`overdue` 为 `0/1`。
+  `task_id, title, start_at, due_at, priority, list_id, list_name, workspace_id, overdue, completed_at`；
+- `start_at` / `due_at` / `completed_at` 为毫秒时间戳（`0` 表示没有）；`overdue` 为 `0/1`。
+
+三个 `scope` 的语义：
+
+| scope | 含义 |
+| --- | --- |
+| `waiting` | 未完成且已开始；逾期优先，再按截止/开始/order |
+| `upcoming` | 未完成、`start_at` 落在未来 36 小时内；按开始时间升序 |
+| `completed` | **已完成、且完成时间落在最近 3 个自然日内**；按完成时间倒序 |
+
+`completed` 另外通过 `cursor.extras["total"]` 带出**窗口内已完成的全部条数**（不受 `limit` 影响）。
+插件据此显示「已完成 3/12」并判断还要不要给「加载更多」。老版本 App 没有这个 extra 时
+插件回落到不显示分母，不影响列表本身。
+
+窗口天数用的是 `TaskScoping.isWithinLocalDays(..., 3)`，和 App 内「今天」分组的已完成窗口
+同一套本地日界算法——**是自然日，不是滚动 72 小时**。
 
 快速添加：
 
@@ -663,7 +678,9 @@ ContentResolver.call(content://com.todo.android.ime/tasks, "delete_task", taskId
 ### 17.8 验收
 
 - [ ] `adb shell content query --uri content://com.todo.android.ime/tasks?scope=waiting` 有数据（或空集）
-- [ ] 插件面板显示的两类任务与 App 内一致
+- [ ] `?scope=completed&limit=3` 只返回最近 3 个自然日完成的，按完成时间倒序；
+      `dumpsys` 或 `extras` 里能读到 `total`（窗口内总数，不受 limit 影响）
+- [ ] 插件面板显示的任务与 App 内一致
 - [ ] 插件添加任务后 App 内立即可见（同一 op 管道）
 - [ ] 插件勾选后 App 内状态同步变化
 - [ ] 非 `com.nirenr.trime` 调用被 `SecurityException` 拒绝
@@ -697,7 +714,12 @@ ContentResolver.call(content://com.todo.android.ime/tasks, "delete_task", taskId
   - 标题栏（拖动区）+ 文字按钮「刷新」「关闭」（浅灰圆角底，13sp，触控区 34dp 高）；
   - 「等待完成」列表（逾期优先，红字标逾期）；
   - 「即将开始 · 36 小时」列表；
-  - 每区最多 8 行，多的显示「还有 N 条，去 App 里看」；
+  - 「已完成」区（2026-12 新增）：**默认折叠**，标题显示「已完成 3/12 ▸」，点一下展开/收起。
+    只看最近 3 个自然日完成的，按完成时间倒序；默认加载 3 条，点「加载更多（+4）」
+    每次多要 4 条（`limit` 3→7→11…）。任务标题置灰并加删除线，副行显示「今天 14:03 完成 · 列表名」，
+    勾选框是勾上的，**点一下就是取消完成**（回到上面两个列表）。
+    没有已完成任务时整区不出现；老版本 App 不认 `completed` scope 时同样整区隐藏，不影响其它列表；
+  - 每区最多 8 行，多的显示「还有 N 条，去 App 里看」（已完成区不受这条限制，它有自己的分页）；
   - 长按任务弹快捷菜单：完成 / 复制标题 / 删除（删除前弹二次确认）/ 取消；
   - 底部快速添加输入框 + 「添加」按钮（键盘回车也提交）；
   - 刷新失败只提示、保留旧列表，不清空（「一点刷新任务全没了」的修复）；

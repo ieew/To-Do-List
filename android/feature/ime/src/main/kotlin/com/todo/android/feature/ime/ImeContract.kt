@@ -19,13 +19,28 @@ import android.net.Uri
 object ImeContract {
     const val AUTHORITY = "com.todo.android.ime"
 
-    /** 只读任务列表：`?scope=waiting|upcoming&limit=20`。 */
+    /** 只读任务列表：`?scope=waiting|upcoming|completed&limit=20`。 */
     val TASKS_URI: Uri = Uri.parse("content://$AUTHORITY/tasks")
 
     const val SCOPE_WAITING = "waiting"
     const val SCOPE_UPCOMING = "upcoming"
+    /** 已完成：最近 [COMPLETED_WINDOW_DAYS] 个自然日内完成的，按完成时间倒序。 */
+    const val SCOPE_COMPLETED = "completed"
     const val PARAM_SCOPE = "scope"
     const val PARAM_LIMIT = "limit"
+
+    /** 已完成列表的窗口天数。与 App 内「今天」分组的已完成窗口一致（自然日，不是 72 小时）。 */
+    const val COMPLETED_WINDOW_DAYS = 3
+
+    /** 已完成列表默认返回 3 条；插件点一次「加载更多」多要 4 条。 */
+    const val COMPLETED_DEFAULT_LIMIT = 3
+    const val COMPLETED_PAGE_STEP = 4
+
+    /**
+     * 已完成总条数（落在这个窗口内的全部，不受 limit 影响），通过 `cursor.extras` 带出去，
+     * 插件据此显示「已完成 3/12」并判断还有没有下一页。
+     */
+    const val EXTRA_TOTAL = "total"
 
     const val COL_TASK_ID = "task_id"
     const val COL_TITLE = "title"
@@ -36,6 +51,8 @@ object ImeContract {
     const val COL_LIST_NAME = "list_name"
     const val COL_WORKSPACE_ID = "workspace_id"
     const val COL_OVERDUE = "overdue"
+    /** 完成时间（毫秒）；未完成的任务为 0。只有 completed 列表有值。 */
+    const val COL_COMPLETED_AT = "completed_at"
 
     /** 写入快速添加：`title` 必填，`list_id` / `workspace_id` 可选。 */
     const val COL_LIST_ID_INPUT = "list_id"
@@ -113,5 +130,6 @@ object ImeContract {
         COL_LIST_NAME,
         COL_WORKSPACE_ID,
         COL_OVERDUE,
+        COL_COMPLETED_AT,
     )
 }
