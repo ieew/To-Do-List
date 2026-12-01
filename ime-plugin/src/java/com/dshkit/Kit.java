@@ -864,6 +864,7 @@ public final class Kit {
     private static String stateCn(String state) {
         if ("online".equals(state)) return "在线";
         if ("offline".equals(state)) return "离线";
+        if ("degraded".equals(state)) return "降级（推送未连，靠拉取）";
         if ("stopped".equals(state)) return "已停止";
         return state;
     }

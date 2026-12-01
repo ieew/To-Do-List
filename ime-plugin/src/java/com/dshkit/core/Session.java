@@ -57,6 +57,15 @@ public final class Session {
      * 面板可见时用户在看着，降到 30 秒；离线不轮询——onOnline 会立即补一次。
      */
     private static final long SAFETY_PULL_MS = 15L * 60_000L;
+    /**
+     * 推送不通时的兜底拉取间隔。
+     *
+     * MQTT 连不上（broker 拒绝、1883 被挡）并不代表网络不可用——HTTP 的 8001 往往是通的。
+     * 间隔放长一点：真断网时也不至于每 30 秒空转一次。
+     */
+    private static final long OFFLINE_PULL_MS = 5L * 60_000L;
+    /** lastPullAt 落在这个窗口内，就认为拉取通道是新鲜的，状态不该再报「正在连接」。 */
+    private static final long PULL_FRESH_MS = 10L * 60_000L;
     /** 重放队列时只看这个时间窗内的消息，更早的只留档（避免一次弹出大量旧通知）。 */
     private static final long REPLAY_MAX_AGE_MS = 10L * 60L * 1000L;
     private static final long SAFETY_TICK_MS = 30_000L;
@@ -269,13 +278,21 @@ public final class Session {
         }, SAFETY_TICK_MS, SAFETY_TICK_MS);
     }
 
-    /** §7.2：每 30 秒判一次「该不该兜底 pull」，判断本身不发请求。 */
+    /**
+     * §7.2：每 30 秒判一次「该不该兜底 pull」，判断本身不发请求。
+     *
+     * 别只看 {@code online}：MQTT 连不上（broker 拒绝 / 1883 被挡 / 服务器没开）时，
+     * HTTP 拉取往往还是好的。早先这里 `!online` 直接 return，后果是推送一断，
+     * 数据就永久停在最后一次 pull —— 用户看到「明明有数据，状态却一直说正在连接」。
+     */
     private void safetyTick() {
-        if (!running || !online || revoked) return;
+        if (!running || revoked) return;
         long now = System.currentTimeMillis();
-        long interval = uiVisible ? 30_000L : SAFETY_PULL_MS;
+        long interval = online
+                ? (uiVisible ? 30_000L : SAFETY_PULL_MS)
+                : (uiVisible ? 60_000L : OFFLINE_PULL_MS);
         if (now - lastPullAt < interval) return;
-        pullNow("safety");
+        pullNow(online ? "safety" : "offline-safety");
     }
 
     /** 面板打开/关闭时由 Ui 告知：可见期间缩短兜底间隔（§7.2）。 */
@@ -827,12 +844,19 @@ public final class Session {
         // 凭证优先：不需要账号密码，也不占用账号 refresh token。
         if (hasCredential()) {
             if (refreshWithCredential()) return true;
-            if (!loadAuthorization() || !refreshWithCredential()) {
-                lastError = "设备凭证已失效，请在待办 App 中重新授权输入法通道";
-                log.w("session", lastError);
+            // 续期失败时先照旧找 App 换一张新凭证（本地这张可能只是旧了）。
+            if (loadAuthorization() && refreshWithCredential()) return true;
+            // 还没成，但本地凭证仍在 = 网络/服务端问题，不是凭证失效。
+            // 早先这里无条件改成「凭证已失效，请去 App 重新授权」，可那时 App 往往也连不上
+            // （包可见性），用户被指去一个根本走不通的入口，越修越懵。
+            // 只有 refreshWithCredential() 收到 401/invalid_credential 才会真的 clearCredential()。
+            if (hasCredential()) {
+                log.w("session", "设备续期没成功，但凭证还在，按网络问题重试：" + lastError);
                 return false;
             }
-            return true;
+            lastError = "设备凭证已失效，请在待办 App 中重新授权输入法通道";
+            log.w("session", lastError);
+            return false;
         }
 
         try {
@@ -1169,15 +1193,32 @@ public final class Session {
         if (credentialExp > 0 && credentialExp <= now) return "credential_expired";
         if (!running) return "stopped";
         if (online) return "ok";
+        // 推送没连上 ≠ 通道死了：HTTP 拉取刚成功过，数据就是新鲜的。
+        // 这时该说「降级」，否则用户看到业务数据却被告知「正在连接」，只会以为是插件坏了。
+        if (lastPullAt > 0 && now - lastPullAt < PULL_FRESH_MS) return "pull_only";
         String e = lastError == null ? "" : lastError.toLowerCase();
         if (e.contains("refused") || e.contains("连接被拒绝") || e.contains("econnrefused")) {
             return "broker_refused";
         }
         if (e.contains("timeout") || e.contains("timed out") || e.contains("unreachable")
-                || e.contains("network") || e.contains("网络")) {
+                || e.contains("network") || e.contains("网络")
+                // ConnectException / UnknownHost 也算网络不可达。早先只匹配 timeout/network，
+                // 于是最常见的那条「设备续期失败：ConnectException」一路落到 default，
+                // 被显示成「正在连接…」——明明连不上，界面却说在连。
+                || e.contains("connectexception") || e.contains("failed to connect")
+                || e.contains("unknownhost") || e.contains("unable to resolve")) {
             return "network_unreachable";
         }
+        // 有具体错误就照实说，别拿「正在连接」盖掉：那会让人以为插件根本没在动。
+        if (!e.isEmpty()) return "error";
         return "connecting";
+    }
+
+    /** 状态条只有一行，把 lastError 截短。 */
+    private String shortError() {
+        String e = lastError == null ? "" : lastError.trim();
+        if (e.isEmpty()) return "连接异常（详情见日志）";
+        return e.length() <= 26 ? e : e.substring(0, 26) + "…";
     }
 
     /** 面板顶部那行结论：用户看一眼就知道该做什么。 */
@@ -1188,8 +1229,10 @@ public final class Session {
             case "credential_expired": return "凭证过期：打开待办 App 重新授权";
             case "stopped": return "已停止";
             case "ok": return "主通道正常（插件）";
+            case "pull_only": return "推送未连：数据靠拉取更新";
             case "broker_refused": return "服务端拒绝了连接：检查地址与端口";
             case "network_unreachable": return "网络不可达：检查手机网络";
+            case "error": return shortError();
             default: return "正在连接…";
         }
     }
@@ -1198,7 +1241,7 @@ public final class Session {
     public static final int PROTOCOL = 1;
 
     /** dex 版本号。放在 core 层，JVM 测试才能编译（Kit 依赖 Android，core 不能反向依赖它）。 */
-    public static final String PLUGIN_VERSION = "0.3.31";
+    public static final String PLUGIN_VERSION = "0.3.33";
 
     public Map<String, Object> status() {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
@@ -1226,8 +1269,13 @@ public final class Session {
         // §3.0.1 协议只增不改：`connected` 是给判活方用的布尔值，`state` 留给界面的四态文案。
         // 之前只有 state，导致 App 的 ping 解析器读不到 connected，永远判「插件没连」。
         out.put("connected", Boolean.valueOf(online));
-        out.put("state", revoked ? "revoked" : (!running ? "stopped" : (online ? "online" : "offline")));
-        out.put("reason", diagnose());
+        // 推送断了但拉取还新鲜时是 degraded，不是 offline——两者对用户是不同结论。
+        String reason = diagnose();
+        out.put("state", revoked ? "revoked"
+                : (!running ? "stopped"
+                : (online ? "online"
+                : ("pull_only".equals(reason) ? "degraded" : "offline"))));
+        out.put("reason", reason);
         out.put("reason_text", diagnoseText());
         return out;
     }
