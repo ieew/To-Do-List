@@ -508,6 +508,28 @@ App 里不行。排查时看到「shell 能查、插件不能查」，别怀疑 
 在可见性解决之前，插件侧的正确行为是**如实报「待办 App 未就绪」并做有限重试**，
 不能说成「未授权」——否则用户会去 App 里反复点授权，永远修不好。
 
+**反方向同样会被挡，而且 App 这边能自己修。** App 的通道判活（`ImeProbe`）用
+`sendOrderedBroadcast(Intent(ACTION_CMD).setPackage("com.nirenr.trime"))` 问插件
+「你还在吗」，接收者解析在 AMS 里走 `queryIntentReceivers(..., filterCallingUid)`，
+调用方 uid 一样参与 `AppsFilter` 过滤。App 的 manifest 以前没有任何 `<queries>`，
+于是插件明明活着也 800ms 无应答，连锁后果是：
+
+1. `mode` 从 `DshMode.IME` 掉到 `DshMode.SELF`，App 自己再建一条 MQTT——正是设计要避免的
+   「两条长连接同时在线」；
+2. 设置页显示「降级通道 · 插件无应答」；
+3. `imeVersion` / `imeProtocol` 拿不到、停在 0，等 App 自己连上后
+   `imeProtocolOutdated = (imeProtocol == 0 && connected)` 成立 → 误报「输入法插件版本过旧」。
+
+修法只需在 App 的 manifest 里声明要看的那个包：
+
+```xml
+<queries>
+    <package android:name="com.nirenr.trime" />
+</queries>
+```
+
+这一条对我们自己的 App 完全合法，也不需要用户做任何事，和插件侧那个改不动的死结不同。
+
 ### 17.2 模块
 
 | 项 | 值 |
@@ -1164,6 +1186,30 @@ App 侧节奏（`DshPollPolicy`）：
 - `LAST_PULL_AT` 内存态为主，每 5 分钟最多落一次盘。
 
 两者都只是「下次启动少走一点路」的优化，丢了不影响正确性——真正的事实源是服务端的 `seq`。
+
+### 24.4 错误分层：传输层失败不能算成业务拒绝（2026-12 补充）
+
+`SyncEngine` 拿到 `ApiFailure` 后必须分三档，混档会直接把用户数据判死：
+
+| 档位 | 典型 code | 处理 |
+| --- | --- | --- |
+| 传输层 | `network_error`、`decode_error`、`request_timeout`(408)、5xx | `Stop` + `OFFLINE`/`RETRYING`，**不动 op** |
+| 鉴权层 | `unauthorized`、`invalid_refresh_token` | 先 refresh，只有服务端明确失效才 `AUTH_REQUIRED` |
+| 业务层 | 400 / 403 / 413 / 字段校验 | `markRejectedAll` + 提示用户 |
+
+曾经有两处混了档：
+
+1. **`decode_error` 标的是 `retryable = false`**，于是掉进最后的 `else` 被
+   `markRejectedAll`。它最常见的来源是网络中间层——WiFi 认证门户、运营商劫持、
+   CDN 错误页，都是 200 + 一段 HTML。用户的修改会被永久标成「未被接受」，
+   网络恢复也不会重推（`markRejected` 是不再重试的）。现在它是可重试的，
+   并且**不判 `OFFLINE`**：网络明明是通的，判离线会把人引去找网络设置。
+2. **408 没有 fallback code**，落进 `invalid_request`（`retryable = false`），
+   同样被当成业务拒绝。现在 `408 → request_timeout`、`retryable = true`。
+
+插件侧一个对应物：`ensureDevice()` 曾把续期失败一律说成「设备凭证已失效」，
+而失败原因往往只是 `ConnectException`（见 §21.2）。两边犯的是同一个错——
+**把不同层级的故障塞进最坏的那一档**。
 
 ## 二十五、日志降噪与自诊断（§7.4 / §7.7）
 

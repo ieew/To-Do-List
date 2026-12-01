@@ -32,11 +32,16 @@ suspend fun <T> apiCall(json: Json, block: suspend () -> T): ApiResult<T> = try 
     ApiResult.Failure(parseHttpError(json, e))
 } catch (e: kotlinx.serialization.SerializationException) {
     // 响应字段与模型不一致时必须降级为失败，不能把异常抛给调用方（会在协程里直接闪退）。
+    //
+    // retryable = true：这**不是**服务端说「你的请求不合法」，而是我们读不懂它的回包。
+    // 最常见的来源是网络中间层——WiFi 认证门户、运营商劫持、CDN/网关错误页，都会拿
+    // 200 + 一段 HTML 糊弄过去。早先这里标 false，SyncEngine 会把它当业务拒绝、
+    // 把待推的 op 全部 markRejected，用户的修改就永久卡在本地了。
     ApiResult.Failure(
         ApiFailure(
             code = "decode_error",
             message = "服务器响应无法识别：" + (e.message ?: e.javaClass.simpleName).take(160),
-            retryable = false,
+            retryable = true,
         ),
     )
 } catch (e: IOException) {
@@ -86,6 +91,9 @@ fun parseHttpError(json: Json, error: HttpException): ApiFailure {
         401 -> "unauthorized"
         403 -> "forbidden"
         404 -> "not_found"
+        // 408 是传输层超时，不是「请求参数不合法」：以前它落进 else 变成 invalid_request，
+        // retryable=false，SyncEngine 于是把所有待推 op 标成被拒绝。
+        408 -> "request_timeout"
         413 -> "payload_too_large"
         429 -> "rate_limited"
         in 500..599 -> "internal_error"
@@ -94,7 +102,8 @@ fun parseHttpError(json: Json, error: HttpException): ApiFailure {
     return ApiFailure(
         code = body?.code ?: fallbackCode,
         message = body?.message ?: defaultMessage(fallbackCode),
-        retryable = body?.retryable ?: (status == 429 || status >= 500),
+        retryable = body?.retryable
+            ?: (status == 408 || status == 429 || status >= 500),
         serverHlc = body?.serverHlc,
         httpStatus = status,
         details = body?.details,
@@ -105,6 +114,7 @@ private fun defaultMessage(code: String): String = when (code) {
     "unauthorized" -> "请先登录"
     "forbidden" -> "当前角色无权执行此操作"
     "not_found" -> "资源不存在"
+    "request_timeout" -> "请求超时，稍后会自动重试"
     "payload_too_large" -> "同步数据过大，请分批提交"
     "rate_limited" -> "操作过于频繁，请稍后重试"
     "internal_error" -> "服务端内部错误，请重试"
