@@ -226,7 +226,11 @@ class SyncEngine @Inject constructor(
                         }
 
                         failure.retryable -> {
-                            val status = if (failure.httpStatus == 0) SyncStatus.OFFLINE else SyncStatus.RETRYING
+                            // decode_error 的 httpStatus 也是 0，可网络明明是通的——有响应，
+                            // 只是被中间层（认证门户 / 劫持 / 网关错误页）换成了读不懂的东西。
+                            // 这种情况标成「离线」会让人去找网络，其实该等下一次重试。
+                            val offline = failure.httpStatus == 0 && failure.code != "decode_error"
+                            val status = if (offline) SyncStatus.OFFLINE else SyncStatus.RETRYING
                             return Step.Stop(publish(status, session, error = failure.message))
                         }
 
@@ -288,7 +292,8 @@ class SyncEngine @Inject constructor(
                     }
                     return when {
                         failure.retryable -> {
-                            val status = if (failure.httpStatus == 0) SyncStatus.OFFLINE else SyncStatus.RETRYING
+                            val offline = failure.httpStatus == 0 && failure.code != "decode_error"
+                            val status = if (offline) SyncStatus.OFFLINE else SyncStatus.RETRYING
                             Step.Stop(publish(status, null, error = failure.message))
                         }
 

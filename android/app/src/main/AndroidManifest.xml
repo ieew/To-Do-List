@@ -8,6 +8,18 @@
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!--
+      Android 11+ 的包可见性：不在这里声明，App 压根看不到输入法宿主。
+
+      `ImeProbe` 判活用的是 `sendOrderedBroadcast(setPackage("com.nirenr.trime"))`，
+      接收者解析在 AMS 里走 queryIntentReceivers，带调用方 uid 参与 AppsFilter 过滤。
+      少了这一条，插件明明活着也会 800ms 无应答 → 误判「插件无应答」→ App 自己再建一条
+      MQTT（本该避免的两条长连接），设置页还会顺着 imeProtocol=0 误报「插件版本过旧」。
+    -->
+    <queries>
+        <package android:name="com.nirenr.trime" />
+    </queries>
+
     <application
         android:name=".TodoApplication"
         android:allowBackup="false"
