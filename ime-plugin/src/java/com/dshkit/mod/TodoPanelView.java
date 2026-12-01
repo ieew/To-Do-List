@@ -388,7 +388,8 @@ public final class TodoPanelView {
             String reason = String.valueOf(session.status().get("reason"));
             String text = String.valueOf(session.status().get("reason_text"));
             status.setText(text);
-            status.setTextColor("ok".equals(reason) ? TEXT2 : DANGER);
+            // pull_only 是降级不是故障：数据还在更新，别用红色吓人。
+            status.setTextColor("ok".equals(reason) || "pull_only".equals(reason) ? TEXT2 : DANGER);
             status.setVisibility(View.VISIBLE);
         } else {
             status.setVisibility(View.GONE);
