@@ -67,12 +67,19 @@ class ImeTaskProvider : ContentProvider() {
         val tasks = when (scope) {
             ImeContract.SCOPE_WAITING -> ImeQueries.waiting(state.tasks, now, limit)
             ImeContract.SCOPE_UPCOMING -> ImeQueries.upcoming(state.tasks, now, limit)
+            ImeContract.SCOPE_COMPLETED -> ImeQueries.completed(state.tasks, now, limit)
             else -> throw IllegalArgumentException("unknown scope: $scope")
         }
 
         val listNames = state.lists.associate { it.id to it.name }
         val columns = projection ?: ImeContract.READ_COLUMNS
         val cursor = MatrixCursor(columns)
+        if (scope == ImeContract.SCOPE_COMPLETED) {
+            // 总条数走 extras：插件据此显示「已完成 3/12」，也用它判断要不要给「加载更多」。
+            cursor.extras = Bundle().apply {
+                putInt(ImeContract.EXTRA_TOTAL, ImeQueries.completedTotal(state.tasks, now))
+            }
+        }
         for (task in tasks) {
             val row = arrayOfNulls<Any>(columns.size)
             columns.forEachIndexed { index, column ->
@@ -276,6 +283,7 @@ class ImeTaskProvider : ContentProvider() {
         ImeContract.COL_LIST_NAME -> listNames[task.listId] ?: ""
         ImeContract.COL_WORKSPACE_ID -> state.activeWorkspaceId
         ImeContract.COL_OVERDUE -> if (ImeQueries.isOverdue(task, now)) 1 else 0
+        ImeContract.COL_COMPLETED_AT -> task.completedAtMs ?: 0L
         else -> throw IllegalArgumentException("unknown column: $column")
     }
 

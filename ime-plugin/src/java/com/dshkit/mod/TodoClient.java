@@ -29,7 +29,12 @@ public final class TodoClient {
 
     public static final String SCOPE_WAITING = "waiting";
     public static final String SCOPE_UPCOMING = "upcoming";
+    /** 已完成：App 只返回最近 3 个自然日完成的，按完成时间倒序。 */
+    public static final String SCOPE_COMPLETED = "completed";
     public static final int DEFAULT_LIMIT = 20;
+    /** 已完成默认展示 3 条；点一次「加载更多」多要 4 条（与 App 端契约一致）。 */
+    public static final int COMPLETED_DEFAULT = 3;
+    public static final int COMPLETED_STEP = 4;
 
     private static final String COL_TASK_ID = "task_id";
     private static final String COL_TITLE = "title";
@@ -37,6 +42,10 @@ public final class TodoClient {
     private static final String COL_DUE_AT = "due_at";
     private static final String COL_LIST_NAME = "list_name";
     private static final String COL_OVERDUE = "overdue";
+    /** 完成时间；未完成的任务是 0。只有 completed 列表会用到。 */
+    private static final String COL_COMPLETED_AT = "completed_at";
+    /** 已完成总条数，走 cursor extras（只有 completed 带）。 */
+    private static final String EXTRA_TOTAL = "total";
 
     private final Context ctx;
     private final Log log;
@@ -53,14 +62,29 @@ public final class TodoClient {
         public final long startAt;
         public final long dueAt;
         public final boolean overdue;
+        /** 完成时间；未完成的是 0。 */
+        public final long completedAt;
 
-        Task(String id, String title, String listName, long startAt, long dueAt, boolean overdue) {
+        Task(String id, String title, String listName, long startAt, long dueAt,
+             boolean overdue, long completedAt) {
             this.id = id;
             this.title = title;
             this.listName = listName;
             this.startAt = startAt;
             this.dueAt = dueAt;
             this.overdue = overdue;
+            this.completedAt = completedAt;
+        }
+    }
+
+    /** 一页查询结果。{@code total} 只有 completed 有值，其余为 -1。 */
+    public static final class Page {
+        public final List<Task> tasks;
+        public final int total;
+
+        Page(List<Task> tasks, int total) {
+            this.tasks = tasks;
+            this.total = total;
         }
     }
 
@@ -179,8 +203,13 @@ public final class TodoClient {
         }
     }
 
-    /** 读一类任务；scope 见 {@link #SCOPE_WAITING}/{@link #SCOPE_UPCOMING}。 */
+    /** 读一类任务；scope 见 {@link #SCOPE_WAITING}/{@link #SCOPE_UPCOMING}/{@link #SCOPE_COMPLETED}。 */
     public List<Task> query(final String scope, final int limit) {
+        return queryPage(scope, limit).tasks;
+    }
+
+    /** 同 {@link #query}，但还要拿到 completed 的总条数。 */
+    public Page queryPage(final String scope, final int limit) {
         try {
             return queryOnce(scope, limit);
         } catch (RuntimeException e) {
@@ -193,14 +222,14 @@ public final class TodoClient {
         }
     }
 
-    private List<Task> queryOnce(final String scope, final int limit) {
+    private Page queryOnce(final String scope, final int limit) {
         final Uri uri = TASKS_URI.buildUpon()
                 .appendQueryParameter("scope", scope)
                 .appendQueryParameter("limit", String.valueOf(limit))
                 .build();
-        return withTimeout("query", CALL_TIMEOUT_MS, new Callable<List<Task>>() {
+        return withTimeout("query", CALL_TIMEOUT_MS, new Callable<Page>() {
             @Override
-            public List<Task> call() {
+            public Page call() {
                 List<Task> out = new ArrayList<Task>();
                 Cursor c = null;
                 try {
@@ -212,6 +241,7 @@ public final class TodoClient {
                     int iDue = c.getColumnIndex(COL_DUE_AT);
                     int iList = c.getColumnIndex(COL_LIST_NAME);
                     int iOverdue = c.getColumnIndex(COL_OVERDUE);
+                    int iDone = c.getColumnIndex(COL_COMPLETED_AT);
                     while (c.moveToNext()) {
                         out.add(new Task(
                                 iId < 0 ? "" : c.getString(iId),
@@ -219,9 +249,14 @@ public final class TodoClient {
                                 iList < 0 ? "" : c.getString(iList),
                                 iStart < 0 ? 0L : c.getLong(iStart),
                                 iDue < 0 ? 0L : c.getLong(iDue),
-                                iOverdue >= 0 && c.getInt(iOverdue) == 1));
+                                iOverdue >= 0 && c.getInt(iOverdue) == 1,
+                                iDone < 0 ? 0L : c.getLong(iDone)));
                     }
-                    return out;
+                    // 总数是可选能力：老版本 App 不带 extras，这里保持 -1（面板就不显示分母）。
+                    int total = -1;
+                    Bundle extras = c.getExtras();
+                    if (extras != null) total = extras.getInt(EXTRA_TOTAL, -1);
+                    return new Page(out, total);
                 } finally {
                     if (c != null) c.close();
                 }
