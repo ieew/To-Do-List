@@ -598,6 +598,31 @@ button {
   font-size: var(--text-xs);
 }
 
+.load-more {
+  display: block;
+  width: 100%;
+  margin: 10px 0 4px;
+  padding: 9px 14px;
+  border: 1px dashed var(--color-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-text-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.load-more:hover {
+  border-color: var(--color-primary);
+  background: var(--color-primary-50);
+  color: var(--color-primary);
+}
+
 .task {
   display: flex;
   align-items: flex-start;

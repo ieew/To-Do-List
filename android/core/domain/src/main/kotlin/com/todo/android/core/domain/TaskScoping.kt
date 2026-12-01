@@ -5,7 +5,8 @@ import java.util.TimeZone
 /**
  * 视图范围与分组（与 `docs/task-time-and-scope-model.md` 对齐）：
  * - 今天 = 已开始任务（`startAtMs` 为空或 <= now）；全部 = 不按开始时间过滤；
- * - 分组只看开始时间：已开始→今天，未开始→即将到来，另加已完成（只收今天完成的）；
+ * - 分组只看开始时间：已开始→今天，未开始→即将到来，另加已完成；
+ * - 已完成按范围保留最近若干自然日：今天=3 天、清单/标签=7 天、全部=全部历史；
  * - 截止时间不参与分组，只用于行内文案、逾期高亮与日历排布。
  */
 enum class TaskScopeType {
@@ -58,6 +59,30 @@ object TaskScoping {
         return day == today
     }
 
+    /**
+     * 时间戳是否落在本地时区的最近 `days` 个自然日内（今天、昨天……）。
+     * 例如 days=3 收录今天、昨天、前天的完成记录；null 或未来时间返回 false。
+     */
+    fun isWithinLocalDays(
+        ms: Long?,
+        nowMs: Long,
+        days: Int,
+        offsetMs: Long = localOffsetMs(nowMs),
+    ): Boolean {
+        if (ms == null) return false
+        val day = (ms + offsetMs) / MILLIS_PER_DAY
+        val today = (nowMs + offsetMs) / MILLIS_PER_DAY
+        val diff = day - today
+        return diff <= 0 && diff > -days
+    }
+
+    /** 已完成分组的时间窗口：今天=3 天、清单/标签=7 天、全部与搜索=不限（null）。 */
+    fun completedWindowDays(type: TaskScopeType): Int? = when (type) {
+        TaskScopeType.TODAY -> 3
+        TaskScopeType.LIST, TaskScopeType.TAG -> 7
+        TaskScopeType.ALL, TaskScopeType.SEARCH -> null
+    }
+
     fun viewTasks(
         tasks: List<TaskItem>,
         scope: TaskScope,
@@ -76,21 +101,32 @@ object TaskScoping {
         }
     }
 
-    fun group(tasks: List<TaskItem>, nowMs: Long): TaskGroups {
+    fun group(
+        tasks: List<TaskItem>,
+        nowMs: Long,
+        scopeType: TaskScopeType = TaskScopeType.TODAY,
+    ): TaskGroups {
         val active = tasks.filterNot { it.done }
+        val windowDays = completedWindowDays(scopeType)
         return TaskGroups(
             today = active.filter { hasStarted(it.startAtMs, nowMs) },
             upcoming = active.filterNot { hasStarted(it.startAtMs, nowMs) },
-            // 已完成只属于「今天」：昨天及更早完成的任务不再出现在今天的清单里。
-            completed = tasks.filter { it.done && isSameLocalDay(it.completedAtMs, nowMs) },
+            // 已完成按窗口收敛（今天 3 天 / 清单、标签 7 天 / 全部不限），
+            // 组内按完成时间倒序，最新完成的排最前。
+            completed = tasks
+                .filter {
+                    it.done &&
+                        (windowDays == null || isWithinLocalDays(it.completedAtMs, nowMs, windowDays))
+                }
+                .sortedByDescending { it.completedAtMs ?: Long.MIN_VALUE },
         )
     }
 
-    /** 今日进度：今天未完成 / （今天未完成 + 今天完成）。 */
+    /** 今日进度：今天未完成 / （今天未完成 + 今天完成）；昨天的完成不进今日进度。 */
     fun todayProgress(tasks: List<TaskItem>, nowMs: Long): Pair<Int, Int> {
-        val group = group(tasks, nowMs)
-        val total = group.today.size + group.completed.size
-        return group.completed.size to total
+        val todayActive = tasks.filterNot { it.done }.count { hasStarted(it.startAtMs, nowMs) }
+        val todayDone = tasks.count { it.done && isSameLocalDay(it.completedAtMs, nowMs) }
+        return todayDone to (todayActive + todayDone)
     }
 
     fun calendarTasks(tasks: List<TaskItem>, scope: TaskScope, nowMs: Long): List<TaskItem> =

@@ -5,15 +5,31 @@
 
   const groups = $derived(store.groups);
   const searchActive = $derived(store.search.trim().length > 0);
+  const allScope = $derived(store.activeListId === store.allListId);
   const emptySearch = $derived(
     searchActive && groups.length === 1 && groups[0].key === 'search' && groups[0].tasks.length === 0
   );
-  const emptyScope = $derived(!searchActive && !store.hasScopedTasks);
+  // 空态看「当前可见分组」：只有更早完成的任务时也应给出提示，而不是白屏。
+  const emptyScope = $derived(!searchActive && groups.length === 0);
+  // 「全部」清单的已完成默认只渲染 doneLimit 条，其余点「加载更多」追加。
+  const visibleGroups = $derived(
+    allScope && !searchActive
+      ? groups.map((group) =>
+          group.key === 'done' ? { ...group, tasks: group.tasks.slice(0, store.doneLimit) } : group
+        )
+      : groups
+  );
+  const doneGroup = $derived(groups.find((group) => group.key === 'done'));
+  const doneRemaining = $derived(
+    allScope && !searchActive && doneGroup
+      ? Math.max(0, doneGroup.tasks.length - store.doneLimit)
+      : 0
+  );
   const emptyText = $derived(
     store.activeTagId
       ? '这个标签还没有任务'
       : store.activeListId === store.allListId
-        ? '还没有未完成的任务'
+        ? '还没有任务'
         : store.activeListId === store.todayListId
           ? '今天没有进行中的任务'
           : '这个清单还没有任务'
@@ -52,7 +68,7 @@
     </div>
   {/if}
 
-  {#each groups as group (group.key)}
+  {#each visibleGroups as group (group.key)}
     <section class="task-group">
       <div class="group-title">
         {#if group.key !== 'search'}
@@ -85,6 +101,11 @@
             onreorder={(draggedId, targetId) => store.reorderTask(draggedId, targetId)}
           />
         {/each}
+        {#if group.key === 'done' && doneRemaining > 0}
+          <button class="load-more" onclick={() => store.loadMoreDone()}>
+            加载更多已完成（还剩 {doneRemaining} 条）
+          </button>
+        {/if}
       {/if}
     </section>
   {/each}
@@ -177,6 +198,29 @@
   }
 
   .quick-add:hover {
+    border-color: var(--color-primary);
+    background: var(--color-primary-50);
+    color: var(--color-primary);
+  }
+
+  .load-more {
+    display: block;
+    width: 100%;
+    margin-top: var(--space-2);
+    padding: 8px var(--space-3);
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+    text-align: center;
+    transition:
+      border-color var(--duration-fast) var(--ease-out),
+      color var(--duration-fast) var(--ease-out),
+      background var(--duration-fast) var(--ease-out);
+  }
+
+  .load-more:hover {
     border-color: var(--color-primary);
     background: var(--color-primary-50);
     color: var(--color-primary);
