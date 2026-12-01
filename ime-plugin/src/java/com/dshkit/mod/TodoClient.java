@@ -11,6 +11,7 @@ import com.dshkit.core.Log;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
 
 /**
  * 待办面板的数据出口：通过 ContentProvider 调待办 App（`com.todo.android`）。
@@ -63,45 +64,184 @@ public final class TodoClient {
         }
     }
 
-    /** 读一类任务；scope 见 {@link #SCOPE_WAITING}/{@link #SCOPE_UPCOMING}。 */
-    public List<Task> query(String scope, int limit) {
-        Uri uri = TASKS_URI.buildUpon()
-                .appendQueryParameter("scope", scope)
-                .appendQueryParameter("limit", String.valueOf(limit))
-                .build();
-        List<Task> out = new ArrayList<Task>();
-        Cursor c = null;
-        try {
-            c = ctx.getContentResolver().query(uri, null, null, null, null);
-            if (c == null) throw new IllegalStateException("待办 App 没有返回数据");
-            int iId = c.getColumnIndex(COL_TASK_ID);
-            int iTitle = c.getColumnIndex(COL_TITLE);
-            int iStart = c.getColumnIndex(COL_START_AT);
-            int iDue = c.getColumnIndex(COL_DUE_AT);
-            int iList = c.getColumnIndex(COL_LIST_NAME);
-            int iOverdue = c.getColumnIndex(COL_OVERDUE);
-            while (c.moveToNext()) {
-                out.add(new Task(
-                        iId < 0 ? "" : c.getString(iId),
-                        iTitle < 0 ? "" : c.getString(iTitle),
-                        iList < 0 ? "" : c.getString(iList),
-                        iStart < 0 ? 0L : c.getLong(iStart),
-                        iDue < 0 ? 0L : c.getLong(iDue),
-                        iOverdue >= 0 && c.getInt(iOverdue) == 1));
-            }
-            return out;
-        } finally {
-            if (c != null) c.close();
+    public static final class Failure {
+        /** 没问题（或还没调用过）。 */
+        public static final String NONE = "NONE";
+        /**
+         * 系统里找不到这个 provider：App 没装、被系统冻结/停用，
+         * 或者刚被杀掉、正在冷启动的竞态窗口里。
+         */
+        public static final String NO_PROVIDER = "NO_PROVIDER";
+        /** binder 调用超时：App 冷启动太慢，或卡在初始化里。 */
+        public static final String TIMEOUT = "TIMEOUT";
+        /** 调用被拒：provider 在，但没放行我们（版本不匹配之类）。 */
+        public static final String REJECTED = "REJECTED";
+        /** App 明确说没授权输入法通道——这是业务状态，不是故障。 */
+        public static final String UNAUTHORIZED = "UNAUTHORIZED";
+
+        private Failure() {
         }
     }
 
+    /** 最近一次带超时调用的失败原因；成功时为 NONE。 */
+    private volatile String lastFailure = Failure.NONE;
+
+    public String lastFailure() {
+        return lastFailure;
+    }
+
+    /** 把失败码翻译成人话，面板和状态栏都用它。 */
+    public static String describe(String failure) {
+        if (Failure.NO_PROVIDER.equals(failure)) return "待办 App 未就绪（可能在启动或被系统停用）";
+        if (Failure.TIMEOUT.equals(failure)) return "待办 App 响应超时";
+        if (Failure.REJECTED.equals(failure)) return "待办 App 拒绝调用（版本不匹配？）";
+        if (Failure.UNAUTHORIZED.equals(failure)) return "待办 App 未授权输入法通道";
+        return "";
+    }
+
+    /** 这两种是「App 还没就绪」，值得再叫一次；其它重试也没用。 */
+    public static boolean isWorthRetry(String failure) {
+        return Failure.NO_PROVIDER.equals(failure) || Failure.TIMEOUT.equals(failure);
+    }
+
+    private String classify(Throwable t) {
+        if (t instanceof SecurityException) return Failure.REJECTED;
+        // AMS 找不到 provider 时抛的是 IllegalArgumentException("Unknown URL …")；
+        // 进程刚死又马上被调用时也可能拿到 IllegalStateException / DeadObjectException。
+        if (t instanceof IllegalArgumentException || t instanceof IllegalStateException
+                || t instanceof android.os.RemoteException) {
+            return Failure.NO_PROVIDER;
+        }
+        String msg = t.getMessage() == null ? "" : t.getMessage();
+        if (msg.contains("Unknown URL") || msg.contains("provider")) return Failure.NO_PROVIDER;
+        return Failure.REJECTED;
+    }
+
+    /**
+     * 单次调用最多等这么久。
+     *
+     * App 没在跑时 ContentProvider 调用会触发它冷启动，binder 就一直挂着——
+     * 不设上限的话，面板会永远转圈、Session 会一直等，用户只看到「卡住」。
+     */
+    private static final long CALL_TIMEOUT_MS = 2000L;
+    /** 失败后隔一小会儿重试：第一次调用已经把 App 进程拉起来了，第二次通常立刻命中。 */
+    private static final long RETRY_DELAY_MS = 350L;
+
+    /**
+     * 在守护线程里跑一次跨进程调用，最多等 {@code ms}。
+     *
+     * binder 调用没法真正取消，超时只是让我们不再等；线程是 daemon 的，不会拖住进程退出。
+     */
+    private <T> T withTimeout(final String what, long ms, final Callable<T> body) {
+        final Object[] box = new Object[1];
+        final Throwable[] err = new Throwable[1];
+        Thread worker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    box[0] = body.call();
+                } catch (Throwable t) {
+                    err[0] = t;
+                }
+            }
+        }, "dsh-" + what);
+        worker.setDaemon(true);
+        long start = System.currentTimeMillis();
+        worker.start();
+        try {
+            worker.join(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            lastFailure = Failure.TIMEOUT;
+            throw new IllegalStateException("待办调用被中断：" + what);
+        }
+        if (worker.isAlive()) {
+            lastFailure = Failure.TIMEOUT;
+            log.w("todo/" + what, "超时 " + (System.currentTimeMillis() - start) + "ms");
+            throw new IllegalStateException("待办 App 响应超时");
+        }
+        if (err[0] != null) {
+            lastFailure = classify(err[0]);
+            throw err[0] instanceof RuntimeException ? (RuntimeException) err[0]
+                    : new IllegalStateException(err[0]);
+        }
+        lastFailure = Failure.NONE;
+        @SuppressWarnings("unchecked")
+        T out = (T) box[0];
+        return out;
+    }
+
+    private void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** 读一类任务；scope 见 {@link #SCOPE_WAITING}/{@link #SCOPE_UPCOMING}。 */
+    public List<Task> query(final String scope, final int limit) {
+        try {
+            return queryOnce(scope, limit);
+        } catch (RuntimeException e) {
+            // 只有「App 还没就绪」才值得再叫一次。而且这一次重试本身也是一种唤醒：
+            // ContentProvider 调用会触发 App 冷启动，第二次调用通常就直接命中。
+            if (!isWorthRetry(lastFailure)) throw e;
+            log.w("todo/query", "第一次没拿到（" + lastFailure + "），重试一次 scope=" + scope);
+            sleepQuietly(RETRY_DELAY_MS);
+            return queryOnce(scope, limit);
+        }
+    }
+
+    private List<Task> queryOnce(final String scope, final int limit) {
+        final Uri uri = TASKS_URI.buildUpon()
+                .appendQueryParameter("scope", scope)
+                .appendQueryParameter("limit", String.valueOf(limit))
+                .build();
+        return withTimeout("query", CALL_TIMEOUT_MS, new Callable<List<Task>>() {
+            @Override
+            public List<Task> call() {
+                List<Task> out = new ArrayList<Task>();
+                Cursor c = null;
+                try {
+                    c = ctx.getContentResolver().query(uri, null, null, null, null);
+                    if (c == null) throw new IllegalStateException("待办 App 没有返回数据");
+                    int iId = c.getColumnIndex(COL_TASK_ID);
+                    int iTitle = c.getColumnIndex(COL_TITLE);
+                    int iStart = c.getColumnIndex(COL_START_AT);
+                    int iDue = c.getColumnIndex(COL_DUE_AT);
+                    int iList = c.getColumnIndex(COL_LIST_NAME);
+                    int iOverdue = c.getColumnIndex(COL_OVERDUE);
+                    while (c.moveToNext()) {
+                        out.add(new Task(
+                                iId < 0 ? "" : c.getString(iId),
+                                iTitle < 0 ? "" : c.getString(iTitle),
+                                iList < 0 ? "" : c.getString(iList),
+                                iStart < 0 ? 0L : c.getLong(iStart),
+                                iDue < 0 ? 0L : c.getLong(iDue),
+                                iOverdue >= 0 && c.getInt(iOverdue) == 1));
+                    }
+                    return out;
+                } finally {
+                    if (c != null) c.close();
+                }
+            }
+        });
+    }
+
     /** 快速添加；返回新任务 id（不需要时忽略）。 */
-    public String add(String title) {
-        ContentValues cv = new ContentValues();
+    public String add(final String title) {
+        final ContentValues cv = new ContentValues();
         cv.put("title", title);
         Uri uri;
         try {
-            uri = ctx.getContentResolver().insert(TASKS_URI, cv);
+            // 写操作不自动重试：超时并不代表没写进去，重试可能插出两条。
+            uri = withTimeout("add", CALL_TIMEOUT_MS, new Callable<Uri>() {
+                @Override
+                public Uri call() {
+                    return ctx.getContentResolver().insert(TASKS_URI, cv);
+                }
+            });
         } catch (Throwable t) {
             // 以前这里什么都不记：写失败在插件侧完全静默，只能靠「列表没变」猜。
             log.e("todo/add", t);
@@ -115,13 +255,17 @@ public final class TodoClient {
     }
 
     /** 勾选/取消完成。 */
-    public boolean setDone(String taskId, boolean done) {
-        ContentResolver cr = ctx.getContentResolver();
-        Bundle input = new Bundle();
+    public boolean setDone(final String taskId, final boolean done) {
+        final Bundle input = new Bundle();
         input.putBoolean("done", done);
         boolean ok;
         try {
-            Bundle out = cr.call(TASKS_URI, "set_done", taskId, input);
+            Bundle out = withTimeout("done", CALL_TIMEOUT_MS, new Callable<Bundle>() {
+                @Override
+                public Bundle call() {
+                    return ctx.getContentResolver().call(TASKS_URI, "set_done", taskId, input);
+                }
+            });
             ok = out != null && out.getBoolean("ok", false);
         } catch (Throwable t) {
             log.e("todo/done", t);
@@ -133,10 +277,13 @@ public final class TodoClient {
     }
 
     /** 删除任务（App 端写 `__deleted` 墓碑）。插件侧调用前必须二次确认。 */
-    public boolean delete(String taskId) {
-        ContentResolver cr = ctx.getContentResolver();
-        Bundle input = new Bundle();
-        Bundle out = cr.call(TASKS_URI, "delete_task", taskId, input);
+    public boolean delete(final String taskId) {
+        Bundle out = withTimeout("delete", CALL_TIMEOUT_MS, new Callable<Bundle>() {
+            @Override
+            public Bundle call() {
+                return ctx.getContentResolver().call(TASKS_URI, "delete_task", taskId, new Bundle());
+            }
+        });
         return out != null && out.getBoolean("ok", false);
     }
 
@@ -152,11 +299,28 @@ public final class TodoClient {
 
     // ------------------------------------------------------------ dsh 数据通道
 
-    /** 取 App 授权信息；未登录/未启用返回 null（不抛异常，按「不可用」处理）。 */
+    /**
+     * 取 App 授权信息。
+     *
+     * 不再返回 null：拿不到时返回只带 {@code _failure} 的 map。调用方据此区分
+     * 「App 没响应」和「App 说没授权」——以前两种都只报「未授权」，用户看到的就是卡住。
+     */
     public java.util.Map<String, Object> dshAuthorize() {
-        Bundle out = dshCall("dsh_authorize", null);
-        if (out == null) return null;
         java.util.Map<String, Object> map = new java.util.LinkedHashMap<String, Object>();
+        Bundle out;
+        try {
+            out = dshCallWithTimeout("dsh_authorize", null, null, AUTH_TIMEOUT_MS);
+        } catch (RuntimeException e) {
+            log.w("todo/auth", "取授权失败：" + lastFailure + "：" + e.getMessage());
+            map.put("_failure", lastFailure);
+            return map;
+        }
+        if (out == null) {
+            // provider 在、但没按契约给数据：按「未授权」算，别再猜成没就绪。
+            log.w("todo/auth", "dsh_authorize 返回空 Bundle");
+            map.put("_failure", Failure.UNAUTHORIZED);
+            return map;
+        }
         for (String key : out.keySet()) {
             map.put(key, out.get(key));
         }
@@ -251,6 +415,19 @@ public final class TodoClient {
             return true;
         }
         return out.getBoolean("claimed", true);
+    }
+
+    /** 取授权的超时：App 冷启动 + Room 打开，3 秒还不回来就按「没就绪」处理。 */
+    private static final long AUTH_TIMEOUT_MS = 3000L;
+
+    private Bundle dshCallWithTimeout(final String method, final String arg,
+                                      final Bundle extras, long ms) {
+        return withTimeout("dsh", ms, new Callable<Bundle>() {
+            @Override
+            public Bundle call() {
+                return ctx.getContentResolver().call(TASKS_URI, method, arg, extras);
+            }
+        });
     }
 
     private Bundle dshCall(String method, Bundle extras) {

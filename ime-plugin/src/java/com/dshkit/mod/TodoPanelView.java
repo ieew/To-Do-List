@@ -770,16 +770,21 @@ public final class TodoPanelView {
 
     private void showError(Throwable t) {
         if (root == null) return;
+        // provider 那边会带回来失败码：能区分「App 还没就绪」「超时」「被拒」，
+        // 以前一律显示成「未安装 / 未就绪」，用户看不出该等还是该去装新版。
+        String failure = client.lastFailure();
         String msg;
         if (t instanceof SecurityException) {
             msg = "待办 App 拒绝调用（先装新版待办 App）";
+        } else if (TodoClient.isWorthRetry(failure)) {
+            msg = TodoClient.describe(failure) + "，点这里重试";
         } else if (t instanceof IllegalStateException) {
             // provider 里的 check() 失败：多半是没登录 / 没有活跃工作区，不是「没装 App」
             msg = "待办 App 未就绪：" + (t.getMessage() == null ? "" : t.getMessage());
         } else if (t instanceof IllegalArgumentException || t instanceof NullPointerException) {
             msg = "未安装待办 App，或版本太旧没有面板接口";
         } else {
-            msg = "待办不可用：" + t.getClass().getSimpleName();
+            msg = "待办不可用：" + t.getClass().getSimpleName() + "，点这里重试";
         }
         // 保留最近一次成功的数据：刷新失败只提示、不清空，避免"一点刷新任务全没了"。
         render(lastWaiting, lastUpcoming);
@@ -788,6 +793,15 @@ public final class TodoPanelView {
         status.setBackground(round(DANGER_SOFT, 8));
         status.setPadding(dp(10), dp(6), dp(10), dp(6));
         status.setVisibility(View.VISIBLE);
+        // 提示条本身就是重试入口：面板上没地方再塞一个按钮，点一下比去找菜单快。
+        status.setClickable(true);
+        status.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                status.setVisibility(View.GONE);
+                refresh();
+            }
+        });
     }
 
     // ---------------------------------------------------------------- 小工具
