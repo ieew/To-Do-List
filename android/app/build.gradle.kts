@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -7,6 +8,30 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+// ---- 自动版本号 -------------------------------------------------------------
+//
+// 不再手写死。versionCode 必须单调递增才能覆盖安装，所以取「改动过 android/ 的提交数」：
+// 它只会向上长，而且和代码一一对应——同一个 versionCode 必然对应同一段历史，
+// 排查问题时报个版本号就能定位到具体提交。
+//
+// 取不到 git（在没装 git 的环境里构建）时退回 1 / 0.1.1，不让构建因此失败。
+// 注意：未提交的改动不会推高版本号（构建的是哪个提交，报的就是哪个版本）。
+val dshRepoRoot: File? = generateSequence(rootProject.rootDir) { it.parentFile }
+    .firstOrNull { File(it, ".git").exists() }
+
+val dshVersionCode: Int = if (dshRepoRoot == null) {
+    1
+} else {
+    runCatching {
+        providers.exec {
+            workingDir = dshRepoRoot
+            commandLine("git", "rev-list", "--count", "HEAD", "--", "android")
+        }.standardOutput.asText.get().trim().toInt().coerceAtLeast(1)
+    }.getOrDefault(1)
+}
+
+val dshVersionName: String = "0.1.$dshVersionCode"
+
 android {
     namespace = "com.todo.android"
     compileSdk = 37
@@ -15,8 +40,8 @@ android {
         applicationId = "com.todo.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = dshVersionCode
+        versionName = dshVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
