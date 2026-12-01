@@ -51,6 +51,15 @@ public final class NotifySink {
     public static final String CH_TODO = "dsh_kit_todo_v2";
 
     private static final String GROUP = "dsh_kit";
+    /**
+     * 常驻通知必须单独成组。
+     *
+     * 系统会把同一个 groupKey 下的多条通知折叠成一组（没有 GROUP_SUMMARY 时也一样），
+     * 而提醒通知也挂在 {@link #GROUP} 上——共用的结果是：有几条提醒在，常驻通知就跟着
+     * 被卷进那个折叠卡片里，也就是「被收进更多通知」。
+     * 分开放以后，提醒再怎么堆都折叠不到常驻通知头上。
+     */
+    private static final String GROUP_ONGOING = "dsh_kit.todo";
     /** 常驻通知的排序键：同组内按降序比，取足够大的值保证排在最前。 */
     private static final String SORT_KEY_TOP = "zzzz";
 
@@ -174,14 +183,24 @@ public final class NotifySink {
 
     /** 能不能弹通知：总开关 + 目标渠道重要性两条都要看。 */
     public boolean canNotify(int level) {
+        return canNotifyChannel(channelFor(level));
+    }
+
+    /**
+     * 同上，但按调用方**实际要发的那条渠道**判断。
+     *
+     * 常驻通知走 {@link #CH_TODO}，早年这里调 canNotify(1) 会去查 {@link #CH_CENTER}：
+     * 用户只要关掉「dsh 通知中心」渠道，常驻通知就被误判成「通知权限被关」，
+     * 明明待办渠道还好好的。需要发哪条渠道就查哪条。
+     */
+    public boolean canNotifyChannel(String channel) {
         try {
             NotificationManager nm =
                     (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return false;
             Object enabled = nm.getClass().getMethod("areNotificationsEnabled").invoke(nm);
             if (!Boolean.TRUE.equals(enabled)) return false;
-            if (android.os.Build.VERSION.SDK_INT >= 26) {
-                String channel = channelFor(level);
+            if (android.os.Build.VERSION.SDK_INT >= 26 && channel != null) {
                 Object ch = nm.getClass().getMethod("getNotificationChannel", String.class)
                         .invoke(nm, channel);
                 if (ch == null) return true;
@@ -262,7 +281,7 @@ public final class NotifySink {
 
     /**
      * 常驻通知（待办面板开关）：不可划掉，点击动作由调用方给 PendingIntent。
-     * 用 MIN 渠道，不响不震，只在通知中心常驻。
+     * 用 {@link #CH_TODO} 渠道，不响不震；分组独立于提醒通知，避免被一起折叠。
      */
     public boolean showOngoing(String tag, String title, String text, PendingIntent pending) {
         ensureChannels();
@@ -278,11 +297,12 @@ public final class NotifySink {
             builder.setOngoing(true);
             builder.setAutoCancel(false);
             builder.setShowWhen(false);
-            builder.setGroup(GROUP);
+            builder.setGroup(GROUP_ONGOING);
             // 同一 importance 组内，sortKey 降序优先于时间：设成一个很靠后的值即可长期置顶。
             builder.setSortKey(SORT_KEY_TOP);
             // 只有首次出现才提示；后续重绘（内容变化 / 兜底刷新）不响不亮屏。
             builder.setOnlyAlertOnce(true);
+            setSilentFlag(builder);
             if (pending != null) builder.setContentIntent(pending);
             nm.notify(tag, tag.hashCode(), builder.build());
             log.i("notify", "常驻通知已显示 tag=" + tag);

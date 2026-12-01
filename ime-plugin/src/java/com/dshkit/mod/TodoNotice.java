@@ -139,7 +139,9 @@ public final class TodoNotice {
     // ---------------------------------------------------------------- 内部
 
     private boolean show() {
-        if (!sink.canNotify(1)) {
+        // 按实际要发的渠道查（CH_TODO）。早先写的 canNotify(1) 查的是「dsh 通知中心」，
+        // 用户关掉那条渠道时常驻通知会被误判成「通知权限被关」。
+        if (!sink.canNotifyChannel(NotifySink.CH_TODO)) {
             log.w("todo/notice", "通知权限被关，常驻通知挂不上");
             return false;
         }
