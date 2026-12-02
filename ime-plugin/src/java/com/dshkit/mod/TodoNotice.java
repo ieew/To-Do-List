@@ -1,5 +1,6 @@
 package com.dshkit.mod;
 
+import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -9,6 +10,9 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
 import android.service.notification.StatusBarNotification;
 import android.widget.Toast;
 
@@ -46,6 +50,38 @@ public final class TodoNotice {
     private final SharedPreferences prefs;
     private final boolean primary;
     private boolean receiverRegistered;
+    private static final long REFRESH_INTERVAL_MS = 10 * 60 * 1000L;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean refreshQueued;
+    private boolean closed;
+
+    // 各 Lua 入口可能持有不同的 TodoNotice，但共享同一份偏好。
+    // 主实例监听开关，避免附加实例开启后没有计时、关闭后主实例仍保留任务。
+    private final SharedPreferences.OnSharedPreferenceChangeListener prefsListener =
+            new SharedPreferences.OnSharedPreferenceChangeListener() {
+        @Override
+        public void onSharedPreferenceChanged(SharedPreferences shared, String key) {
+            if (key == null || PREF_ON.equals(key)) updateRefreshSchedule();
+        }
+    };
+
+    private final Runnable refresh = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (TodoNotice.this) {
+                refreshQueued = false;
+                if (closed || !primary || !isEnabled()) return;
+                try {
+                    if (isDeviceUnlocked()) show(true);
+                } catch (Throwable t) {
+                    log.e("todo/notice/refresh", t);
+                } finally {
+                    // 不补跑错过的轮次；锁屏/息屏只跳过本轮，不唤醒设备。
+                    updateRefreshSchedule();
+                }
+            }
+        }
+    };
 
     private final BroadcastReceiver toggleReceiver = new BroadcastReceiver() {
         @Override
@@ -77,6 +113,7 @@ public final class TodoNotice {
         // 每个都注册的话点一次通知会触发多次 toggle（浮窗闪一下又回来），
         // 所以额外实例不注册，只跟着主实例走。
         this.primary = overlay != null && overlay.isPrimary();
+        if (primary) prefs.registerOnSharedPreferenceChangeListener(prefsListener);
         this.receiverRegistered = primary && registerToggleReceiver();
         if (receiverRegistered) System.setProperty("dshkit.toggle.registered", "1");
         log.i("todo/notice", primary
@@ -120,25 +157,62 @@ public final class TodoNotice {
     }
 
     /** 返回是否成功落地（权限被关时 false，但偏好照记，下次启动再试）。 */
-    public boolean setEnabled(boolean on) {
+    public synchronized boolean setEnabled(boolean on) {
+        if (closed) return false;
         prefs.edit().putBoolean(PREF_ON, on).apply();
+        updateRefreshSchedule();
         if (!on) {
             sink.cancel(TAG);
             log.i("todo/notice", "已关闭常驻通知");
             return true;
         }
-        return show();
+        return show(false);
     }
 
-    /** 进程重启后恢复：上次开着就重新挂上。 */
-    public void sync() {
-        if (!isEnabled()) return;
-        show();
+    /** 进程重启后恢复：上次开着就重新挂上；重复 sync 不重置周期。 */
+    public synchronized void sync() {
+        if (closed) return;
+        updateRefreshSchedule();
+        if (isEnabled()) show(false);
+    }
+
+    private synchronized void updateRefreshSchedule() {
+        if (closed || !primary || !isEnabled()) {
+            main.removeCallbacks(refresh);
+            refreshQueued = false;
+        } else if (!refreshQueued) {
+            refreshQueued = main.postDelayed(refresh, REFRESH_INTERVAL_MS);
+        }
+    }
+
+    /** 只有亮屏且不在锁屏界面才允许周期重发；查询失败时保守跳过。 */
+    private boolean isDeviceUnlocked() {
+        PowerManager power = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        KeyguardManager keyguard = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+        return power != null && keyguard != null && power.isInteractive()
+                && !keyguard.isKeyguardLocked();
+    }
+
+    /** 停止周期任务并释放主实例注册的监听；关闭后不可再次启动。 */
+    public synchronized void close() {
+        if (closed) return;
+        closed = true;
+        updateRefreshSchedule();
+        if (primary) prefs.unregisterOnSharedPreferenceChangeListener(prefsListener);
+        if (receiverRegistered) {
+            try {
+                ctx.unregisterReceiver(toggleReceiver);
+            } catch (Throwable t) {
+                log.e("todo/notice/unregister", t);
+            }
+            receiverRegistered = false;
+            System.clearProperty("dshkit.toggle.registered");
+        }
     }
 
     // ---------------------------------------------------------------- 内部
 
-    private boolean show() {
+    private boolean show(boolean replace) {
         // 按实际要发的渠道查（CH_TODO）。早先写的 canNotify(1) 查的是「dsh 通知中心」，
         // 用户关掉那条渠道时常驻通知会被误判成「通知权限被关」。
         if (!sink.canNotifyChannel(NotifySink.CH_TODO)) {
@@ -147,6 +221,8 @@ public final class TodoNotice {
         }
         PendingIntent pending = pendingIntent();
         if (pending == null) return false;
+        // 先准备好权限和点击动作，再定向取消；不触碰普通提醒或宿主的其他通知。
+        if (replace) sink.cancel(TAG);
         return sink.showOngoing(TAG, "待办", "点一下打开 / 收起待办面板", pending);
     }
 
