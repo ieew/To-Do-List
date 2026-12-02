@@ -116,7 +116,7 @@ class TaskDetailViewModel @Inject constructor(
             categoryIds = localState.categoryIds,
             tagIds = localState.tagIds,
             subtasks = task?.subtasks.orEmpty(),
-            lists = projection.lists,
+            lists = projection.taskLists,
             tags = projection.tags,
             projection = projection,
             toast = localState.toast,
@@ -140,7 +140,7 @@ class TaskDetailViewModel @Inject constructor(
         val now = TimeText.now()
         if (taskId == null) {
             waitingForProjection = false
-            val listId = projection.lists.firstOrNull { it.smart }?.id ?: projection.lists.firstOrNull()?.id
+            val listId = projection.taskListId()
             local.value = Local(
                 isNew = true,
                 taskId = null,
@@ -306,15 +306,15 @@ class TaskDetailViewModel @Inject constructor(
             showToast("请输入任务标题")
             return
         }
-        val workspaceId = projectionHolder.projection.value.activeWorkspaceId
+        val projection = projectionHolder.projection.value
+        val workspaceId = projection.activeWorkspaceId
         if (workspaceId.isEmpty()) {
             showToast("请先创建工作区")
             return
         }
         viewModelScope.launch {
             if (state.isNew) {
-                val listId = state.listId
-                    ?: projectionHolder.projection.value.lists.firstOrNull()?.id
+                val listId = projection.taskListId(state.listId)
                 if (listId == null) {
                     showToast("请先创建清单")
                     return@launch
@@ -327,7 +327,8 @@ class TaskDetailViewModel @Inject constructor(
                     dueAtIso = state.dueAt ?: TimeText.isoAfterDays(7),
                     priority = state.priority,
                     remindAtIso = state.remindAt,
-                    categoryIds = state.categoryIds,
+                    categoryIds = state.categoryIds.filter { id -> projection.taskLists.any { it.id == id } }
+                        .ifEmpty { listOf(listId) },
                 )
                 close()
             } else {
