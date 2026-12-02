@@ -11,6 +11,7 @@ import {
   seedWorkspaces
 } from './demo-data';
 import { errorMessage, ipc, isTauri } from './ipc';
+import { taskCategoryOptions, taskCategorySelection, taskTagOptions } from './task-options';
 import type {
   AiOperation,
   AiPlanItem,
@@ -522,12 +523,12 @@ class TodoStore {
 
   /** 系统级分类（由清单派生），用于任务详情与快速新建的分类多选。 */
   get categoryTags(): Tag[] {
-    return this.tags.filter((tag) => tag.kind === 'category');
+    return taskCategoryOptions(this.lists, this.tags);
   }
 
   /** 用户附加标签，标签管理界面只允许操作这一组。 */
   get userTags(): Tag[] {
-    return this.tags.filter((tag) => tag.kind === 'tag');
+    return taskTagOptions(this.tags);
   }
 
   get sidebarTags(): Tag[] {
@@ -989,6 +990,14 @@ class TodoStore {
     // 所有创建入口（快速新建 / 便利贴 / AI）统一在 store 层补齐开始时间，
     // Rust 侧的默认值仅作为防御性兜底。
     const startAt = input.startAt ?? new Date().toISOString();
+    const categoryIds = taskCategorySelection(this.lists, input.categoryIds, input.listId ?? this.activeListId);
+    const listId = categoryIds[0];
+    if (!listId) {
+      this.showToast('请先创建清单', 'error');
+      return null;
+    }
+    const allowedTagIds = new Set(this.userTags.map((tag) => tag.id));
+    const tagIds = [...new Set((input.tagIds ?? []).filter((id) => allowedTagIds.has(id)))];
 
     if (isTauri) {
       try {
@@ -999,9 +1008,9 @@ class TodoStore {
           dueAt: input.dueAt ?? null,
           remindAt: input.remindAt ?? null,
           priority: input.priority ?? this.settings.defaultPriority,
-          listId: input.listId,
-          categoryIds: input.categoryIds ?? (input.listId ? [input.listId] : []),
-          tagIds: input.tagIds ?? [],
+          listId,
+          categoryIds,
+          tagIds,
           source,
           subtasks: input.subtasks ?? [],
           model: input.model
@@ -1023,15 +1032,9 @@ class TodoStore {
       remindAt: input.remindAt ?? null,
       priority: input.priority ?? this.settings.defaultPriority,
       status: 'todo',
-      listId:
-        input.listId ??
-        (this.activeListId === this.todayListId
-          ? this.lists.find((list) => !list.smart)?.id ?? this.todayListId
-          : this.activeListId),
-      categoryIds:
-        input.categoryIds ??
-        (input.listId ? [input.listId] : [this.todayListId]),
-      tagIds: input.tagIds ?? [],
+      listId,
+      categoryIds,
+      tagIds,
       subtasks: (input.subtasks ?? []).map((text) => ({ id: uid('sub'), text, done: false })),
       source,
       createdAt: new Date().toISOString(),

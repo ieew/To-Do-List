@@ -246,9 +246,10 @@ class TasksViewModel @Inject constructor(
             showToast("请先创建或登录工作区")
             return false
         }
-        val listId = projection.lists.firstOrNull { it.smart }?.id
-            ?: projection.lists.firstOrNull()?.id
-            ?: return false
+        val listId = projection.taskListId() ?: run {
+            showToast("请先创建清单")
+            return false
+        }
         val now = TimeText.now()
         val dueIso = TimeText.isoAfterDays(7, now)
         viewModelScope.launch {
