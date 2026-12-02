@@ -710,6 +710,10 @@ public final class Kit {
 
     public void shutdown() {
         try {
+            todoNotice.close();
+        } catch (Throwable ignored) {
+        }
+        try {
             session.stop();
         } catch (Throwable ignored) {
         }
