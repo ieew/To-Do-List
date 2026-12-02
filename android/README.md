@@ -11,6 +11,8 @@ cd android
 .\gradlew.bat :core:domain:test         # 三端一致性向量 + 性质测试
 .\gradlew.bat :core:data:testDebugUnitTest
 .\gradlew.bat :core:network:testDebugUnitTest
+
+.\gradlew.bat --console=plain --offline :app:assembleRelease :app:testDebugUnitTest    # (推荐)构建 Release 版 app，产物 app\build\outputs\apk\release\app-release.apk
 ```
 
 - 版本：AGP 9.5.1、Gradle 9.7.1、Kotlin 2.4.10（AGP 内置，**不要**应用 `kotlin-android`）、KSP 2.3.13、Hilt 2.60.1、Compose BOM 2026.09.00、Room 2.8.5。
