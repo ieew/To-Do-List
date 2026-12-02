@@ -77,11 +77,11 @@ Release 构建与数据位置见 [`windows/README.md`](windows/README.md)。
 ```powershell
 cd android
 .\gradlew.bat :app:assembleDebug
-.\gradlew.bat :app:assembleRelease
+.\gradlew.bat --console=plain --offline :app:assembleRelease :app:testDebugUnitTest    # (推荐)构建 Release 版 app，产物 app\build\outputs\apk\release\app-release.apk
 .\gradlew.bat test
 ```
 
-一键构建稳定版（单元测试 → release 构建 → KSP 校验 → qianxue 正式签名验签 → 归档到 `android/dist`，含 `release-info.json` 与 `SHA256SUMS.txt`）：
+一键构建稳定版（单元测试 → release 构建 → KSP 校验 → 正式签名验签 → 归档到 `android/dist`，含 `release-info.json` 与 `SHA256SUMS.txt`）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\build-stable.ps1
