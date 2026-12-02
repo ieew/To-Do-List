@@ -41,6 +41,7 @@ export const commands = {
 	dshSendClipboard: (options?: InvokeOptions) => __TAURI_INVOKE<string>("dsh_send_clipboard", undefined, options),
 	dshTestNotification: (options?: InvokeOptions) => __TAURI_INVOKE<null>("dsh_test_notification", undefined, options),
 	openLogsFolder: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_logs_folder", undefined, options),
+	openTaskLocalFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_task_local_file", { path }, options),
 	authRegister: (serverUrl: string, username: string, password: string, email: string | null, displayName: string | null, workspaceName: string | null, inviteCode: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AuthResult_Serialize>("auth_register", { serverUrl, username, password, email, displayName, workspaceName, inviteCode }, options),
 	authLogin: (serverUrl: string, username: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<AuthResult_Serialize>("auth_login", { serverUrl, username, password }, options),
 	authLogout: (options?: InvokeOptions) => __TAURI_INVOKE<null>("auth_logout", undefined, options),

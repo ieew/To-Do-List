@@ -5,6 +5,8 @@
   import { store } from '../lib/store.svelte';
   import type { Priority } from '../lib/types';
   import { defaultDueAt, defaultStartAt } from '../lib/utils';
+  import { saveTaskAttachments, type LocalTaskAttachment } from '../lib/task-attachments';
+  import TaskAttachments from './TaskAttachments.svelte';
   import DateTimePicker from './DateTimePicker.svelte';
 
   interface Props {
@@ -25,12 +27,17 @@
   let remindTouched = $state(false);
   let titleInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
+  let attachments = $state<LocalTaskAttachment[]>([]);
+  let submitting = $state(false);
+  let createdId = $state<string | null>(null);
 
   $effect(() => {
     if (store.quickAddOpen === lastOpen) return;
     lastOpen = store.quickAddOpen;
     if (store.quickAddOpen) {
       title = '';
+      attachments = [];
+      createdId = null;
       notes = '';
       listId =
         store.activeListId === store.todayListId
@@ -54,6 +61,7 @@
   ];
 
   function close(): void {
+    if (submitting) return;
     store.quickAddOpen = false;
     void Promise.resolve(onClose?.()).catch((error) => {
       store.showToast(errorMessage(error), 'error');
@@ -82,23 +90,36 @@
   }
 
   async function submit(): Promise<void> {
-    if (!title.trim()) {
+    if (submitting) return;
+    if (!createdId && !title.trim()) {
       store.showToast('先写一个任务标题', 'error');
       return;
     }
-    const task = await store.createTask({
-      title,
-      notes: notes.trim(),
-      priority,
-      listId: categories[0] ?? listId,
-      categoryIds: categories,
-      tagIds,
-      startAt: start,
-      dueAt: due,
-      remindAt: remind,
-      source: 'human'
-    });
-    if (!task) return;
+    submitting = true;
+    try {
+      if (!createdId) {
+        const task = await store.createTask({
+          title,
+          notes: notes.trim(),
+          priority,
+          listId: categories[0] ?? listId,
+          categoryIds: categories,
+          tagIds,
+          startAt: start,
+          dueAt: due,
+          remindAt: remind,
+          source: 'human'
+        });
+        if (!task) return;
+        createdId = task.id;
+      }
+      if (attachments.length) await saveTaskAttachments(createdId, attachments);
+    } catch (error) {
+      store.showToast(createdId ? `任务已创建，但附件保存失败，可重试：${errorMessage(error)}` : errorMessage(error), 'error');
+      return;
+    } finally {
+      submitting = false;
+    }
     store.showToast('已创建任务');
     close();
   }
@@ -138,7 +159,8 @@
   function handleKeydown(event: KeyboardEvent): void {
     if (!store.quickAddOpen) return;
     // 备注是多行输入，回车换行不该触发创建
-    if (event.target instanceof HTMLTextAreaElement) return;
+    if (event.isComposing || event.target instanceof HTMLTextAreaElement ||
+        (event.target instanceof Element && event.target.closest('button, select, [data-task-attachments]'))) return;
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submit();
@@ -295,13 +317,14 @@
             bind:value={notes}
           ></textarea>
         </label>
+        <TaskAttachments bind:items={attachments} disabled={submitting} />
       </div>
 
       <div class="modal-actions">
         <button class="btn" onclick={close}>取消</button>
-        <button class="btn btn-primary" onclick={submit}>
+        <button class="btn btn-primary" disabled={submitting} onclick={submit}>
           <Plus size="14" />
-          创建任务
+          {createdId ? '重试保存附件' : '创建任务'}
         </button>
       </div>
     </div>
@@ -330,6 +353,9 @@
   }
 
   .modal {
+    display: flex;
+    flex-direction: column;
+    max-height: 100%;
     width: 440px;
     max-width: 100%;
     border: 1px solid var(--color-border);
@@ -351,7 +377,7 @@
     box-shadow: none;
   }
 
-  .modal.window-sized .modal-body {
+  .modal-body {
     flex: 1;
     min-height: 0;
     overflow-y: auto;

@@ -4,6 +4,7 @@
   import type { Priority, Task } from '../lib/types';
   import { cloneTask } from '../lib/utils';
   import DateTimePicker from './DateTimePicker.svelte';
+  import TaskAttachments from './TaskAttachments.svelte';
   import HistoryTimeline from './HistoryTimeline.svelte';
 
   let draft = $state<Task | null>(null);
@@ -347,6 +348,10 @@
           <div class="detail-section-title"><span>备注</span></div>
           <textarea class="field-textarea notes-input" placeholder="点击添加备注…" bind:value={draft.notes}></textarea>
         </div>
+
+        {#key draft.id}
+          <TaskAttachments taskId={draft.id} disabled={store.quickAddOpen} />
+        {/key}
 
         <div class="detail-actions">
           <button class="btn btn-danger" onclick={requestDelete}>
