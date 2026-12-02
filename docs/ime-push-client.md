@@ -33,6 +33,50 @@
 - 不替代系统推送（FCM/厂商通道）：那需要 APK 与厂商资质，选型理由见 2.2。
 - 不接管待办业务数据：dsh 只读写 `dsh_*` 表，**不碰 `op_log`、不参与投影**。
 
+### 1.4 发布版本与构建号（2026-12）
+
+App 与插件各自维护 `major.minor.patch`，不要求两者同号，不再用 Git 提交数决定发布版本：
+
+- `patch`：修复问题，例如 `0.3.34 → 0.3.35`；
+- `minor`：功能迭代，例如 `0.3.35 → 0.4.0`（修订号归零）；
+- `major`：重大升级或不兼容变更，例如 `0.4.0 → 1.0.0`（次版本、修订号归零）。
+
+版本来源：
+
+- App：[`android/version.properties`](../android/version.properties) 的 `versionName` 与
+  `versionCode`。后者是独立正整数，**每次发布都加一**，主版本变化也不归零。
+  迁移起点为 `0.1.63 / 63`，高于迁移前当前完整仓库算出的 `0.1.62 / 62`；
+- 插件：[`Session.PLUGIN_VERSION`](../ime-plugin/src/java/com/dshkit/core/Session.java)，
+  仍为唯一版本常量，供 `Kit.VERSION`、日志及状态上报共用，不额外引入生成类。
+  本次管理方式调整保留 `0.3.34`，不伪造功能升级；
+- `PROTOCOL` 是协议能力编号，不是发布版本；大版本升级也不应自动改协议号。
+
+仓库根目录执行（普通构建**只读**版本，发布前显式运行一次）：
+
+```bash
+# 修复 / 新功能 / 重大升级，选其中一个级别
+python3 tools/bump-version.py android patch
+python3 tools/bump-version.py android minor
+python3 tools/bump-version.py android major
+
+# 插件独立迭代，级别同样可选 patch / minor / major
+python3 tools/bump-version.py ime minor
+
+# 只预览，不改文件
+python3 tools/bump-version.py android major --dry-run
+```
+
+以上是不同升级方式的示例，**不是一次发布连续执行全部命令**。
+脚本位于 [`tools/bump-version.py`](../tools/bump-version.py)，只用 Python 标准库；
+它不构建、不部署、不提交，也不读 Git。App 每次升级任意一位都会同时将 `versionCode +1`；
+插件只更新自己的版本常量，不修改 App。
+
+App 构建缺少版本配置、格式不合法或构建号超出 `1..2100000000` 时必须失败，不能退回 `1`。
+发布前需将版本变更与代码一同提交；同一次发布重复构建保持相同版本。
+不同分支并行发布时，必须对照最新已发布构建号分配更大的编号，不能依靠这个脚本
+自动协调跨分支发版。若设备已装过更大的构建号，应先把配置提高到更大的值再发版。
+Git 短哈希可作为排查时的附加信息，但不能替代发布版本或安装构建号。
+
 ## 二、为什么外挂输入法
 
 ### 2.1 宿主提供的东西

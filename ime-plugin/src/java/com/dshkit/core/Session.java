@@ -1240,7 +1240,11 @@ public final class Session {
     /** 当前插件实现的协议版本；只增不改，新能力走新字段（§3.0.1）。 */
     public static final int PROTOCOL = 1;
 
-    /** dex 版本号。放在 core 层，JVM 测试才能编译（Kit 依赖 Android，core 不能反向依赖它）。 */
+    /**
+     * dex 发布版本（major.minor.patch），独立于 App 版本和协议号 PROTOCOL。
+     * 仓库根运行 python3 tools/bump-version.py ime patch|minor|major 显式升级；构建不改号。
+     * 放在 core 层，JVM 测试才能编译（Kit 依赖 Android，core 不能反向依赖它）。
+     */
     public static final String PLUGIN_VERSION = "0.3.34";
 
     public Map<String, Object> status() {
