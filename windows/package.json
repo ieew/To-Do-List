@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test:task-creation": "node --test scripts/task-options.test.mjs scripts/task-creation.test.mjs",
     "gen:bindings": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ipc-bindings.ps1",
     "check:bindings": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ipc-bindings.ps1 -Check",
     "tauri": "tauri",

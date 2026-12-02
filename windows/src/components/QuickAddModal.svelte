@@ -3,6 +3,7 @@
   import { errorMessage } from '../lib/ipc';
   import { stickyWindowDrag } from '../lib/sticky-drag';
   import { store } from '../lib/store.svelte';
+  import { taskCategorySelection } from '../lib/task-options';
   import type { Priority } from '../lib/types';
   import { defaultDueAt, defaultStartAt } from '../lib/utils';
   import { saveTaskAttachments, type LocalTaskAttachment } from '../lib/task-attachments';
@@ -40,11 +41,8 @@
       attachments = [];
       createdId = null;
       notes = '';
-      listId =
-        store.activeListId === store.todayListId
-          ? store.lists.find((list) => !list.smart)?.id ?? store.todayListId
-          : store.activeListId;
-      categories = [listId];
+      categories = taskCategorySelection(store.lists, [], store.activeListId);
+      listId = categories[0] ?? '';
       tagIds = [];
       priority = store.settings.defaultPriority;
       start = defaultStartAt();
@@ -283,7 +281,7 @@
             <span class="form-label">标签</span>
             <div class="tag-picker">
               {#each tagIds as tagId (tagId)}
-                {@const tag = store.tags.find((item) => item.id === tagId)}
+                {@const tag = store.userTags.find((item) => item.id === tagId)}
                 {#if tag}
                   <span class="tag-chip" style="--tag-bg:{tag.bg};--tag-fg:{tag.fg}">
                     <span class="tag-dot"></span>
@@ -296,10 +294,10 @@
                   </span>
                 {/if}
               {/each}
-              {#if store.tags.some((tag) => !tagIds.includes(tag.id))}
+              {#if store.userTags.some((tag) => !tagIds.includes(tag.id))}
                 <select class="field-select tag-add-select" value="" onchange={addTag} aria-label="添加标签">
                   <option value="">＋ 添加标签</option>
-                  {#each store.tags.filter((tag) => !tagIds.includes(tag.id)) as tag (tag.id)}
+                  {#each store.userTags.filter((tag) => !tagIds.includes(tag.id)) as tag (tag.id)}
                     <option value={tag.id}>{tag.name}</option>
                   {/each}
                 </select>

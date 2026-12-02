@@ -95,6 +95,12 @@ data class WorkspaceProjection(
     /** 默认「今天」清单 id：注册种子为 `today`，新建工作区为 `<workspaceId>-today`。 */
     val todayListId: String get() = TodoListIds.today(activeWorkspaceId)
 
+    /** 任务实际归属只能选择普通清单；智能清单（今天）仅用于浏览筛选。 */
+    val taskLists: List<TodoList> get() = lists.filterNot { it.smart }
+
+    fun taskListId(preferredId: String? = null): String? =
+        taskLists.firstOrNull { it.id == preferredId }?.id ?: taskLists.firstOrNull()?.id
+
     fun listById(id: String?): TodoList? = lists.firstOrNull { it.id == id }
 
     fun tagById(id: String): TagItem? = tags.firstOrNull { it.id == id }
