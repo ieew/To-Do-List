@@ -1,19 +1,23 @@
 <script lang="ts">
+  import { FileText } from 'lucide-svelte';
   import { commands } from '../lib/ipc-bindings.generated';
   import { errorMessage, isTauri } from '../lib/ipc';
   import { loadTaskAttachments, saveTaskAttachments, type LocalTaskAttachment } from '../lib/task-attachments';
 
-  let { taskId, items = $bindable([]), disabled = false }: {
+  let { taskId, items = $bindable([]), pasting = $bindable(false), disabled = false }: {
     taskId?: string;
     items?: LocalTaskAttachment[];
     disabled?: boolean;
+    pasting?: boolean;
   } = $props();
   let path = $state('');
   let error = $state('');
   let busy = $state(false);
+  let opening = $state(false);
   let loadedTaskId = $state<string>();
   const ready = $derived(!taskId || loadedTaskId === taskId);
-  let expanded = $state<string | null>(null);
+  let thumbnails = $state<Record<string, string>>({});
+  const requested = new Set<string>();
   let previews = $state<Record<string, string>>({});
   const allowed = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif'];
 
@@ -39,6 +43,19 @@
     }
     previews = urls;
     return () => Object.values(urls).forEach((url) => URL.revokeObjectURL(url));
+  });
+
+  $effect(() => {
+    if (!isTauri) return;
+    for (const item of items) {
+      if (item.kind !== 'file' || requested.has(item.id)) continue;
+      requested.add(item.id);
+      void commands.getTaskLocalFileThumbnail(item.path).then((image) => {
+        if (image?.startsWith('data:image/png;base64,') && items.some((entry) => entry.id === item.id)) {
+          thumbnails[item.id] = image;
+        }
+      }).catch(() => {}); // 没有系统缩略图时显示通用文件图标。
+    }
   });
 
   async function update(next: LocalTaskAttachment[]): Promise<boolean> {
@@ -73,34 +90,79 @@
     if (skipped) error = '部分图片未添加：每个任务最多 8 张，每张最多 10 MB，仅支持常见位图格式。';
   }
 
-  function paste(event: ClipboardEvent): void {
-    if (event.defaultPrevented || disabled || busy || !ready) return;
-    const files = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith('image/'));
-    if (!files.length) return;
-    event.preventDefault();
-    void addImages(files);
+  function normalizePath(raw: string): string | null {
+    const value = raw.trim().replace(/^"(.*)"$/, '$1').replaceAll('/', '\\');
+    if (!/^[a-z]:\\[^\\]/i.test(value) || /[:<>"|?*\x00-\x1f]/.test(value.slice(2)) || value.endsWith('\\')) return null;
+    return value;
+  }
+
+  async function addPaths(paths: string[]): Promise<boolean> {
+    const next = [...items];
+    const existing = new Set(items.flatMap((item) => item.kind === 'file' ? [item.path.toLowerCase()] : []));
+    let skipped = false;
+    for (const raw of paths) {
+      const value = normalizePath(raw);
+      if (!value || existing.has(value.toLowerCase())) { skipped = true; continue; }
+      existing.add(value.toLowerCase());
+      next.push({ id: crypto.randomUUID(), kind: 'file', name: value.split('\\').at(-1) ?? value, path: value });
+    }
+    const changed = next.length > items.length;
+    const saved = changed && await update(next);
+    if (skipped && (saved || !changed)) error = '已跳过重复或无效的路径。请使用带盘符的 Windows 本地文件完整路径。';
+    return saved;
   }
 
   async function addPath(): Promise<void> {
-    const value = path.trim().replace(/^"(.*)"$/, '$1').replaceAll('/', '\\');
-    if (!/^[a-z]:\\[^\\]/i.test(value) || /[:<>"|?*\x00-\x1f]/.test(value.slice(2)) || value.endsWith('\\')) {
-      error = '请输入带盘符的 Windows 文件完整路径，例如 C:\\文档\\计划.pdf。';
-      return;
-    }
-    if (items.some((item) => item.kind === 'file' && item.path.toLowerCase() === value.toLowerCase())) {
-      error = '该路径已添加。';
-      return;
-    }
-    if (await update([...items, { id: crypto.randomUUID(), kind: 'file', name: value.split('\\').at(-1) ?? value, path: value }])) path = '';
+    if (await addPaths([path])) path = '';
   }
 
-  async function open(path: string): Promise<void> {
+  async function readClipboard(images: File[], textPaths: string[], explicit = false): Promise<void> {
+    if (pasting || busy || disabled || !ready) return;
+    pasting = true;
+    let nativeError: unknown;
+    try {
+      let paths: string[] = [];
+      if (isTauri) {
+        try { paths = await commands.readTaskClipboardFiles(); }
+        catch (e) { nativeError = e; }
+      }
+      if (disabled || !ready) return;
+      if (paths.length) await addPaths(paths);
+      else if (images.length) await addImages(images);
+      else if (textPaths.length) await addPaths(textPaths);
+      else if (explicit) error = nativeError ? `读取剪贴板失败：${errorMessage(nativeError)}` : '剪贴板里没有复制的文件。请在资源管理器选中文件并按 Ctrl+C。';
+    } finally {
+      pasting = false;
+    }
+  }
+
+  function paste(event: ClipboardEvent): void {
+    if (event.defaultPrevented || disabled || busy || !ready) return;
+    const files = [...(event.clipboardData?.files ?? [])];
+    const images = files.filter((file) => file.type.startsWith('image/'));
+    const rawPaths = (event.clipboardData?.getData('text/plain') ?? '').trim().split(/\r?\n/);
+    const textPaths = rawPaths.every((entry) => normalizePath(entry) !== null) ? rawPaths : [];
+    const inAttachments = event.target instanceof Element && !!event.target.closest('[data-task-attachments]');
+    const editable = event.target instanceof Element && !!event.target.closest('input, textarea, [contenteditable]');
+    if (files.length || (textPaths.length && (inAttachments || !editable))) event.preventDefault();
+    // WebView 可能不暴露 CF_HDROP；即使没有 files 也查询原生剪贴板。
+    if (isTauri || images.length || (textPaths.length && (inAttachments || !editable))) {
+      void readClipboard(images, inAttachments || !editable ? textPaths : []);
+    }
+  }
+
+  async function open(item: LocalTaskAttachment): Promise<void> {
+    if (opening) return;
+    opening = true;
     error = '';
     try {
       if (!isTauri) throw new Error('请在 Windows 桌面应用中打开。');
-      await commands.openTaskLocalFile(path);
+      if (item.kind === 'file') await commands.openTaskLocalFile(item.path);
+      else await commands.openTaskImage(item.blob.type, Array.from(new Uint8Array(await item.blob.arrayBuffer())));
     } catch (e) {
-      error = `无法打开文件：${errorMessage(e)}`;
+      error = `无法打开附件：${errorMessage(e)}`;
+    } finally {
+      opening = false;
     }
   }
 </script>
@@ -120,26 +182,28 @@
           input.value = '';
         }} />
     </label>
-    <span>也可按 Ctrl+V 粘贴截图</span>
+    {#if isTauri}
+      <button type="button" class="btn" disabled={disabled || busy || !ready} onclick={() => void readClipboard([], [], true)}>粘贴文件</button>
+    {/if}
+    <span>Ctrl+V 可粘贴截图或复制的文件</span>
   </div>
-  {#if items.some((item) => item.kind === 'image')}
-    <div class="images">
+  {#if items.length}
+    <div class="attachment-grid">
       {#each items as item (item.id)}
-        {#if item.kind === 'image' && previews[item.id]}
-          <div class="image">
-            <button type="button" title={item.name} aria-label={'预览 ' + item.name} onclick={() => expanded = expanded === item.id ? null : item.id}>
-              <img src={previews[item.id]} alt={item.name} />
-            </button>
-            <button type="button" class="remove" aria-label={'移除 ' + item.name} disabled={disabled || busy} onclick={() => void update(items.filter((entry) => entry.id !== item.id))}>×</button>
-          </div>
-        {/if}
+        {@const src = item.kind === 'image' ? previews[item.id] : thumbnails[item.id]}
+        <div class="attachment-card">
+          <button type="button" class="attachment-open" title={item.kind === 'file' ? item.path : item.name}
+            aria-label={'用系统默认程序打开 ' + item.name} onclick={() => void open(item)}>
+            <span class="thumbnail">
+              {#if src}<img {src} alt="" />{:else}<FileText size={28} aria-hidden="true" />{/if}
+            </span>
+            <span class="attachment-name">{item.name}</span>
+          </button>
+          <button type="button" class="remove" aria-label={'移除 ' + item.name} disabled={disabled || busy}
+            onclick={() => void update(items.filter((entry) => entry.id !== item.id))}>×</button>
+        </div>
       {/each}
     </div>
-  {/if}
-  {#if expanded && previews[expanded]}
-    <button type="button" class="preview" aria-label="收起图片预览" onclick={() => expanded = null}>
-      <img src={previews[expanded]} alt="附件大图，点击收起" />
-    </button>
   {/if}
   <div class="path-row">
     <input class="field-input" placeholder="粘贴本地文件完整路径" aria-label="本地文件完整路径" bind:value={path}
@@ -148,20 +212,12 @@
       }} />
     <button type="button" class="btn" disabled={disabled || busy || !ready || !path.trim()} onclick={addPath}>添加路径</button>
   </div>
-  {#each items as item (item.id)}
-    {#if item.kind === 'file'}
-      <div class="file">
-        <button type="button" class="file-link" title={item.path} onclick={() => void open(item.path)}>{item.name}</button>
-        <button type="button" class="remove" aria-label={'移除 ' + item.name} disabled={disabled || busy} onclick={() => void update(items.filter((entry) => entry.id !== item.id))}>×</button>
-      </div>
-    {/if}
-  {/each}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </section>
 
 <style>
   .attachments { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--color-border); border-radius: var(--radius-md); font-size: 12px; }
-  .attachment-head, .controls, .path-row, .file { display: flex; align-items: center; gap: 8px; }
+  .attachment-head, .controls, .path-row { display: flex; align-items: center; gap: 8px; }
   .attachment-head { justify-content: space-between; }
   .attachment-head span, .controls span { opacity: .7; }
   .import { cursor: pointer; position: relative; overflow: hidden; padding: 5px 8px; border: 1px solid var(--color-border); border-radius: 6px; }
@@ -170,13 +226,14 @@
   .import:has(input:disabled) { opacity: .5; }
   .path-row input { flex: 1; min-width: 0; }
   .path-row button { white-space: nowrap; }
-  .images { display: flex; gap: 8px; flex-wrap: wrap; }
-  .image { position: relative; }
-  .image img { width: 64px; height: 52px; object-fit: cover; border-radius: 5px; display: block; }
-  .remove { padding: 2px 6px; border-radius: 4px; background: var(--color-card); }
-  .image .remove { position: absolute; right: 0; top: 0; }
-  .preview img { object-fit: contain; width: 100%; max-height: 320px; display: block; }
-  .file-link { text-align: left; text-decoration: underline; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .controls { flex-wrap: wrap; }
+  .attachment-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); gap: 8px; }
+  .attachment-card { position: relative; min-width: 0; }
+  .attachment-open { display: grid; gap: 4px; width: 100%; min-width: 0; text-align: left; }
+  .thumbnail { display: grid; place-items: center; width: 100%; height: 64px; border-radius: 6px; background: var(--color-border); overflow: hidden; }
+  .thumbnail img { width: 100%; height: 64px; object-fit: contain; }
+  .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .remove { position: absolute; right: 3px; top: 3px; padding: 2px 6px; border-radius: 4px; background: var(--color-card); }
   .error { color: var(--color-danger, #b42318); overflow-wrap: anywhere; }
   p { margin: 0; }
 </style>
