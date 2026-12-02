@@ -10,6 +10,8 @@ pub mod reminder;
 pub mod services;
 pub mod storage;
 pub mod sync;
+#[cfg(any(feature = "desktop", test))]
+mod task_local_file;
 #[cfg(feature = "desktop")]
 mod windows;
 
@@ -115,6 +117,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::dsh_send_clipboard,
         commands::dsh_test_notification,
         commands::open_logs_folder,
+        task_local_file::open_task_local_file,
         commands::auth_register,
         commands::auth_login,
         commands::auth_logout,
