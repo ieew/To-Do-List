@@ -56,6 +56,19 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 构建会：javac 编译 `src/java` → 复制一份 Paho jar 并删掉其 `NetworkModuleService.class`
 （`META-INF/services` 在 dex 里不生效，改用我们自己的实现）→ d8 合并成单 dex。
 
+## 发布版本
+
+插件发布版本独立于 App 与协议号，使用 `major.minor.patch`。普通构建不改版本；
+发版前在仓库根目录执行一次（选择合适级别）：
+
+```bash
+python3 tools/bump-version.py ime patch
+# 新功能用 minor；重大升级用 major；加 --dry-run 可只预览
+```
+
+脚本更新 `Session.PLUGIN_VERSION`（唯一来源），不影响 Windows/PowerShell 构建方式。
+完整规则及 App 独立构建号见 [设计文档 §1.4](../docs/ime-push-client.md#14-发布版本与构建号2026-12)。
+
 ## 测试
 
 ```bash
