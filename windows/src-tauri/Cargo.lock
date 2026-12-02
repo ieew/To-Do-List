@@ -4522,7 +4522,9 @@ name = "todo-windows"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
+ "image",
  "keyring",
  "reqwest 0.12.28",
  "rumqttc",
@@ -4540,6 +4542,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-specta",
  "tauri-winrt-notification",
+ "tempfile",
  "thiserror 2.0.21",
  "todo-ai-core",
  "tokio",

@@ -29,6 +29,7 @@
   let lastOpen = false;
   let attachments = $state<LocalTaskAttachment[]>([]);
   let submitting = $state(false);
+  let pasting = $state(false);
   let createdId = $state<string | null>(null);
 
   $effect(() => {
@@ -61,7 +62,7 @@
   ];
 
   function close(): void {
-    if (submitting) return;
+    if (submitting || pasting) return;
     store.quickAddOpen = false;
     void Promise.resolve(onClose?.()).catch((error) => {
       store.showToast(errorMessage(error), 'error');
@@ -90,7 +91,7 @@
   }
 
   async function submit(): Promise<void> {
-    if (submitting) return;
+    if (submitting || pasting) return;
     if (!createdId && !title.trim()) {
       store.showToast('先写一个任务标题', 'error');
       return;
@@ -317,12 +318,12 @@
             bind:value={notes}
           ></textarea>
         </label>
-        <TaskAttachments bind:items={attachments} disabled={submitting} />
+        <TaskAttachments bind:items={attachments} bind:pasting disabled={submitting} />
       </div>
 
       <div class="modal-actions">
         <button class="btn" onclick={close}>取消</button>
-        <button class="btn btn-primary" disabled={submitting} onclick={submit}>
+        <button class="btn btn-primary" disabled={submitting || pasting} onclick={submit}>
           <Plus size="14" />
           {createdId ? '重试保存附件' : '创建任务'}
         </button>
