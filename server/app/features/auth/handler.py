@@ -5,9 +5,13 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import get_current_user, get_services
-from app.features.auth import usecase
+from app.features.auth import reauth, reauth_cloud, usecase
+from app.features.auth.reauth_schemas import (
+    CloudActivate, CloudPage, CloudStart, MergeRequest, ResolveRequest,
+)
 from app.features.auth.schemas import (
     CapabilitiesResponse,
     LoginRequest,
@@ -41,6 +45,36 @@ async def login(
     services: Annotated[Services, Depends(get_services)],
 ) -> dict:
     return await usecase.login(services, payload)
+
+
+_SERVICES = Annotated[Services, Depends(get_services)]
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+@router.post("/reauth")
+async def start_reauth(payload: MergeRequest, services: _SERVICES) -> JSONResponse:
+    code, result = await reauth.start_merge(services, payload)
+    return JSONResponse(result, status_code=code, headers=_NO_STORE)
+
+
+@router.post("/reauth/resolve")
+async def resolve_reauth(payload: ResolveRequest, services: _SERVICES) -> JSONResponse:
+    code, result = await reauth.resolve(services, payload)
+    return JSONResponse(result, status_code=code, headers=_NO_STORE)
+
+
+@router.post("/reauth/cloud")
+async def cloud_reauth(payload: CloudStart | CloudPage, services: _SERVICES) -> JSONResponse:
+    if isinstance(payload, CloudStart):
+        result = await reauth_cloud.start(services, payload)
+    else:
+        result = await reauth_cloud.page(services, payload)
+    return JSONResponse(result, headers=_NO_STORE)
+
+
+@router.post("/reauth/cloud/activate")
+async def activate_cloud_reauth(payload: CloudActivate, services: _SERVICES) -> JSONResponse:
+    return JSONResponse(await reauth_cloud.activate(services, payload), headers=_NO_STORE)
 
 
 @router.post("/refresh", response_model=RefreshResponse)

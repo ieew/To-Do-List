@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 const KEYRING_SERVICE: &str = "com.todo.windows.session";
+const AUTH_EXPIRED_KEY: &str = "sync_auth_expired";
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -124,8 +125,27 @@ pub fn clear_tokens(account: &AccountRecord) -> Result<(), String> {
     Ok(())
 }
 
+pub fn is_expired(conn: &Connection) -> bool {
+    account(conn).is_some_and(|account| {
+        storage::pref_get(conn, AUTH_EXPIRED_KEY).as_deref() == Some(keyring_user(&account).as_str())
+            || storage::pref_get(conn, "sync_cloud_install").is_some_and(|raw| !raw.is_empty())
+    })
+}
+
+pub fn set_expired(conn: &Connection, expired: bool) -> Result<(), String> {
+    let value = if expired {
+        keyring_user(&account(conn).ok_or("原账号不存在")?)
+    } else {
+        String::new()
+    };
+    storage::pref_set(conn, AUTH_EXPIRED_KEY, &value).map_err(|err| err.to_string())
+}
+
 /// 读取「账户快照 + 令牌」；任缺一视为未登录。
 pub fn load_session(conn: &Connection) -> Result<Option<Session>, String> {
+    if is_expired(conn) {
+        return Ok(None);
+    }
     let Some(account) = account(conn) else {
         return Ok(None);
     };
@@ -133,6 +153,40 @@ pub fn load_session(conn: &Connection) -> Result<Option<Session>, String> {
         return Ok(None);
     };
     Ok(Some(Session { account, tokens }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiry_is_persistent_and_scoped_to_original_account() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE preferences (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);").unwrap();
+        let mut account = AccountRecord {
+            server_url: "https://original.example".into(),
+            user_id: "original".into(),
+            username: "original".into(),
+            display_name: "原账号".into(),
+        };
+        save_account(&conn, &account).unwrap();
+        assert!(!is_expired(&conn));
+        set_expired(&conn, true).unwrap();
+        assert!(is_expired(&conn));
+        assert!(load_session(&conn).unwrap().is_none());
+        account.server_url = "https://other.example".into();
+        save_account(&conn, &account).unwrap();
+        assert!(!is_expired(&conn));
+        set_expired(&conn, false).unwrap();
+        account.server_url = "https://original.example".into();
+        save_account(&conn, &account).unwrap();
+        assert!(!is_expired(&conn));
+        // 即使旧版本未留下过期标记，待激活的已安装快照也不能启用普通会话。
+        storage::pref_set(&conn, "sync_cloud_install", r#"{"token":null,"backup":"old.sqlite3"}"#).unwrap();
+        assert!(is_expired(&conn));
+        assert!(load_session(&conn).unwrap().is_none());
+    }
 }
 
 pub fn signed_in(conn: &Connection) -> bool {

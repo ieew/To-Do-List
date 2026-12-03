@@ -7,6 +7,9 @@ import com.todo.android.core.data.db.OpSyncState
 import com.todo.android.core.data.db.TodoDatabase
 import com.todo.android.core.data.repository.OpRepositoryImpl
 import com.todo.android.core.data.repository.PulledOp
+import com.todo.android.core.data.repository.ReauthCloudLocalChangedException
+import com.todo.android.core.data.repository.ReauthCloudLocalSnapshot
+import com.todo.android.core.data.repository.ReauthReceipt
 import com.todo.android.core.data.repository.SyncTrigger
 import com.todo.android.core.data.repository.WallClock
 import com.todo.android.core.domain.EntityType
@@ -184,6 +187,99 @@ class OpRepositoryTest {
         val projection = repository.observeProjection().first()
         assertEquals("ws-1", projection.activeWorkspaceId)
         assertEquals(listOf("写文档"), projection.tasks.map { it.title })
+    }
+
+    @Test
+    fun `恢复提交完整快照并仅处理快照内的回执`() = runBlocking {
+        repository.setSyncCursor(8)
+        repository.appendOps("ws-1") { clock ->
+            (1..105).map { op("op-$it", clock.next(), Fields.TITLE, "$it") }
+        }
+        val snapshot = repository.reauthPendingSnapshot()
+        assertEquals(8L, snapshot.baseSeq)
+        assertEquals(105, snapshot.ops.size)
+        repository.appendOp("ws-1") { op("late", it.next(), Fields.TITLE, "新修改") }
+        val receipts = snapshot.ops.mapIndexed { i, pending ->
+            when (i) {
+                0 -> ReauthReceipt(pending.op.opId, "discarded")
+                1 -> ReauthReceipt(pending.op.opId, "replaced", 20, "replacement")
+                2 -> ReauthReceipt(pending.op.opId, "duplicate", 21)
+                else -> ReauthReceipt(pending.op.opId, "accepted", 22L + i)
+            }
+        }
+        assertTrue(runCatching { repository.applyReauthReceipts(snapshot, receipts.dropLast(1), null) }.isFailure)
+        assertTrue(runCatching {
+            repository.applyReauthReceipts(snapshot, receipts.dropLast(1) + receipts.last().copy(status = "invalid"), null)
+        }.isFailure)
+        assertEquals(106, repository.counts().pending)
+        repository.applyReauthReceipts(snapshot, receipts, Hlc(2_000_000, 0, "srv"))
+        assertEquals(8L, repository.syncCursor())
+        assertEquals(listOf("late"), repository.pendingOps().map { it.op.opId })
+        assertEquals(null, db.opLogDao().loadById("op-1"))
+        assertEquals(null, db.opLogDao().loadById("op-2"))
+        assertEquals(21L, db.opLogDao().loadById("op-3")?.serverSeq)
+        assertEquals(0, repository.retryRejected())
+    }
+
+    @Test
+    fun `待提交行损坏时拒绝整个恢复快照`() = runBlocking {
+        repository.appendOp("ws-1") { op("valid", it.next(), Fields.TITLE, "正常") }
+        val row = db.opLogDao().loadAll().single()
+        db.opLogDao().insertIgnore(row.copy(rowId = 0, opId = "invalid", valueJson = "{"))
+        assertEquals(2, repository.counts().pending)
+        assertTrue(runCatching { repository.reauthPendingSnapshot() }.isFailure)
+        assertEquals(2, repository.counts().pending)
+    }
+
+    @Test
+    fun `无效云端快照保留原数据 完整快照一次替换`() = runBlocking {
+        repository.setSyncAccount("server|u-1")
+        repository.setCurrentUserId("u-1")
+        repository.setActiveWorkspaceId("old")
+        repository.setSyncCursor(2)
+        val device = repository.deviceId()
+        repository.appendOp("ws-1") { op("local", it.next(), Fields.TITLE, "旧") }
+        val cloud = PulledOp(op("cloud", Hlc(2_000_000, 2, "srv"), Fields.TITLE, "云端"), 10)
+        val original = repository.reauthCloudLocalSnapshot()
+        assertTrue(runCatching {
+            repository.replaceFromReauthCloud(original, listOf(cloud), 9, null, "u-1", "server|u-1", listOf("ws-1"), "snapshot-token")
+        }.isFailure)
+        assertEquals(listOf("local"), repository.loadAllOps().map { it.opId })
+        assertEquals(2L, repository.syncCursor())
+        assertEquals(null, repository.reauthCloudToken())
+        repository.replaceFromReauthCloud(original, listOf(cloud), 12, null, "u-1", "server|u-1", listOf("ws-1"), "snapshot-token")
+        assertEquals("snapshot-token", repository.reauthCloudToken())
+        repository.clearReauthCloudToken()
+        assertEquals(null, repository.reauthCloudToken())
+        assertEquals(listOf("cloud"), repository.loadAllOps().map { it.opId })
+        assertEquals(12L, repository.syncCursor())
+        assertEquals("ws-1", repository.activeWorkspaceId())
+        assertEquals(device, repository.deviceId())
+        assertEquals(0, repository.counts().pending)
+        assertEquals(2_000_000L, repository.currentHlc().physicalMs)
+    }
+
+    @Test
+    fun `备份前快照之后的操作及同步状态变化均阻止替换`() = runBlocking {
+        repository.setSyncAccount("server|u-1")
+        repository.setCurrentUserId("u-1")
+        repository.setSyncCursor(2)
+        repository.appendOp("ws-1") { op("local", it.next(), Fields.TITLE, "旧") }
+        val original = repository.reauthCloudLocalSnapshot()
+        repository.markRejected("local", "failed")
+        suspend fun install(expected: ReauthCloudLocalSnapshot) =
+            repository.replaceFromReauthCloud(expected, emptyList(), 12, null, "u-1", "server|u-1", emptyList(), "snapshot-token")
+        assertTrue(runCatching { install(original) }.exceptionOrNull() is
+            ReauthCloudLocalChangedException)
+        val afterRejection = repository.reauthCloudLocalSnapshot()
+        repository.appendOp("ws-1") { op("later", it.next(), Fields.TITLE, "新增") }
+        assertTrue(runCatching { install(afterRejection) }.exceptionOrNull() is
+            ReauthCloudLocalChangedException)
+        assertEquals(listOf("local", "later"), repository.loadAllOps().map { it.opId })
+        assertEquals(1, repository.counts().rejected)
+        assertEquals(1, repository.counts().pending)
+        assertEquals(2L, repository.syncCursor())
+        assertEquals(null, repository.reauthCloudToken())
     }
 
     private fun op(

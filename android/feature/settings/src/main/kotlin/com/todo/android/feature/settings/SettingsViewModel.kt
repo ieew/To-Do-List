@@ -28,6 +28,10 @@ import com.todo.android.core.reminder.KeepAliveStats
 import com.todo.android.core.reminder.ReminderScheduler
 import com.todo.android.core.sync.AccountManager
 import com.todo.android.core.sync.LoginOutcome
+import com.todo.android.core.sync.RecoveryManager
+import com.todo.android.core.sync.RecoveryOutcome
+import com.todo.android.core.network.wire.RecoveryChoice
+import com.todo.android.core.network.wire.RecoveryConflict
 import com.todo.android.core.sync.SwitchPreview
 import com.todo.android.core.sync.SyncEngine
 import com.todo.android.core.sync.SyncState
@@ -69,6 +73,7 @@ class SettingsViewModel @Inject constructor(
     private val settingsStore: SettingsStore,
     private val syncEngine: SyncEngine,
     private val accountManager: AccountManager,
+    private val recoveryManager: com.todo.android.core.sync.RecoveryManager,
     private val projectionHolder: ProjectionHolder,
     private val aiKeyStore: AiKeyStore,
     private val reminderScheduler: ReminderScheduler,
@@ -222,6 +227,10 @@ class SettingsViewModel @Inject constructor(
         val normalized = BaseUrl.normalize(raw)
         viewModelScope.launch {
             val previous = sessionManager.load()
+            if (local.value.busy || previous?.hasCredentials == false) {
+                local.value = local.value.copy(toast = "请先恢复原账号，或退出登录后再修改服务器地址")
+                return@launch
+            }
             settingsStore.update { it.copy(serverUrl = normalized) }
             serverConfig.update(normalized)
             // 令牌是按旧服务器签发的，换地址后必须重新登录，否则会一直 401。
@@ -291,6 +300,60 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    data class RecoveryUi(val conflicts: List<RecoveryConflict>, val choices: Map<String, String> = emptyMap()) {
+        val complete get() = conflicts.isNotEmpty() && conflicts.all { it.id in choices }
+    }
+
+    private val _recovery = MutableStateFlow<RecoveryUi?>(null)
+    val recovery: StateFlow<RecoveryUi?> = _recovery
+
+    fun chooseRecovery(id: String, choice: String) {
+        if (local.value.busy) return
+        val current = _recovery.value ?: return
+        val conflict = current.conflicts.firstOrNull { it.id == id } ?: return
+        if (choice != "cloud" && !(choice == "local" && conflict.canKeepLocal)) return
+        _recovery.value = current.copy(choices = current.choices + (id to choice))
+    }
+
+    fun dismissRecovery() { if (!local.value.busy) _recovery.value = null }
+
+    fun relogin(password: String) = performRecovery { recoveryManager.start(password) }
+
+    fun recoverCloud(password: String) = performRecovery { recoveryManager.useCloud(password) }
+
+    fun submitRecovery() {
+        val current = _recovery.value ?: return
+        if (!current.complete) return
+        performRecovery {
+            recoveryManager.resolve(current.conflicts.map { RecoveryChoice(it.id, it.version, current.choices.getValue(it.id)) })
+        }
+    }
+
+    private fun performRecovery(action: suspend () -> RecoveryOutcome) {
+        if (local.value.busy || syncEngine.state.value.status != SyncStatus.AUTH_REQUIRED) return
+        local.value = local.value.copy(busy = true)
+        viewModelScope.launch {
+            try {
+                when (val result = action()) {
+                    RecoveryOutcome.Success -> {
+                        _recovery.value = null
+                        local.value = local.value.copy(toast = "已重新登录")
+                    }
+                    is RecoveryOutcome.Review -> {
+                        val previous = _recovery.value
+                        val unchanged = previous?.conflicts.orEmpty().associateBy { it.id }
+                        _recovery.value = RecoveryUi(result.conflicts, previous?.choices.orEmpty().filterKeys { id ->
+                            result.conflicts.any { it.id == id && it == unchanged[id] }
+                        })
+                    }
+                    is RecoveryOutcome.Failure -> local.value = local.value.copy(toast = result.message)
+                }
+            } finally {
+                local.value = local.value.copy(busy = false)
+            }
+        }
+    }
+
     /** 换账号确认框点「仍然切换」：清库（同事务记住新 accountKey）后完成登录。 */
     fun confirmAccountSwitch() {
         viewModelScope.launch {
@@ -353,8 +416,18 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun logout() {
+        if (local.value.busy) return
         viewModelScope.launch {
+            val cloudRecoveryPending = repository.reauthCloudToken() != null
+            if (cloudRecoveryPending && sessionManager.load()?.hasCredentials != true) {
+                local.value = local.value.copy(toast = "云端恢复尚未完成，请先重新登录以继续恢复")
+                return@launch
+            }
+            if (cloudRecoveryPending) repository.clearReauthCloudToken()
             accountManager.logout()
+            recoveryManager.cancel()
+            syncEngine.bootstrap()
+            _recovery.value = null
             local.value = local.value.copy(toast = "已退出登录（本地数据保留）")
         }
     }

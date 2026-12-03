@@ -39,7 +39,9 @@ internal object OpMapper {
         syncError = syncError,
     )
 
-    fun toDomain(entity: OpLogEntity): Op? {
+    fun toDomain(entity: OpLogEntity): Op? = toDomain(entity, strict = false)
+
+    private fun toDomain(entity: OpLogEntity, strict: Boolean): Op? {
         val entityType = EntityType.fromWire(entity.entityType) ?: return null
         val operation = OpOperation.fromWire(entity.operation) ?: return null
         return Op(
@@ -51,11 +53,20 @@ internal object OpMapper {
             deviceId = entity.deviceId,
             operation = operation,
             field = entity.field,
-            value = decodeValue(entity.valueJson),
+            value = if (strict) Json.parseToJsonElement(entity.valueJson) else decodeValue(entity.valueJson),
             hlc = Hlc(entity.physicalMs, entity.counter, entity.nodeId),
-            source = OpSource.fromWire(entity.source) ?: OpSource.HUMAN,
+            source = OpSource.fromWire(entity.source) ?: if (strict) {
+                error("无法解码操作来源 ${entity.opId}")
+            } else {
+                OpSource.HUMAN
+            },
             model = entity.model,
         )
+    }
+
+    /** 恢复请求不能像普通投影那样跳过行或将损坏的字段替换为默认值。 */
+    fun toStrictDomain(entity: OpLogEntity): Op = requireNotNull(toDomain(entity, strict = true)) {
+        "无法解码待提交操作 ${entity.opId}"
     }
 
     private fun decodeValue(raw: String): JsonElement = runCatching {

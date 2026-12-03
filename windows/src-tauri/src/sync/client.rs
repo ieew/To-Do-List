@@ -111,7 +111,7 @@ pub struct TokenPair {
     pub refresh_expires_at: i64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct WorkspaceSummary {
     pub workspace_id: String,
     #[allow(dead_code)]
@@ -136,6 +136,32 @@ pub struct LoginResponse {
     pub user: UserOut,
     pub workspaces: Vec<WorkspaceSummary>,
     pub tokens: TokenPair,
+}
+
+#[derive(Deserialize)]
+pub struct RecoverySnapshot {
+    pub snapshot_token: String,
+    pub server_seq: i64,
+    pub server_hlc: WireHlc,
+    pub workspaces: Vec<WorkspaceSummary>,
+    pub ops: Vec<WireOp>,
+    pub next_after_seq: i64,
+    pub has_more: bool,
+}
+
+#[derive(Deserialize)]
+pub struct RecoverySuccess {
+    #[serde(flatten)]
+    pub login: LoginResponse,
+    pub server_seq: i64,
+    pub server_hlc: WireHlc,
+    pub results: Vec<PushResult>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct RecoveryConflict {
+    pub resolution_token: String,
+    pub conflicts: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -227,6 +253,7 @@ impl Api {
         let http = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(TOTAL_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(ApiError::network)?;
         Ok(Self {
@@ -287,6 +314,28 @@ impl Api {
             "device_id": device_id,
         })))
         .await
+    }
+
+    pub async fn recovery(&self, resolve: bool, body: &serde_json::Value) -> Result<Result<RecoverySuccess, RecoveryConflict>, ApiError> {
+        let path = if resolve { "/auth/reauth/resolve" } else { "/auth/reauth" };
+        let response = self.http.post(self.url(path)).json(body).send().await.map_err(ApiError::network)?;
+        let status = response.status().as_u16();
+        let text = response.text().await.map_err(ApiError::network)?;
+        if status == 409 {
+            return serde_json::from_str(&text).map(Err).map_err(|_| parse_error(status, &text));
+        }
+        if !(200..300).contains(&status) {
+            return Err(parse_error(status, &text));
+        }
+        serde_json::from_str(&text).map(Ok).map_err(|_| ApiError::local("重登回执格式错误"))
+    }
+
+    pub async fn recovery_snapshot(&self, body: &serde_json::Value) -> Result<RecoverySnapshot, ApiError> {
+        self.send(self.http.post(self.url("/auth/reauth/cloud")).json(body)).await
+    }
+
+    pub async fn recovery_activate(&self, token: &str) -> Result<RecoverySuccess, ApiError> {
+        self.send(self.http.post(self.url("/auth/reauth/cloud/activate")).json(&json!({"snapshot_token": token}))).await
     }
 
     pub async fn refresh(

@@ -189,7 +189,10 @@ fun SettingsScreen(
         )
     }
 
-    if (loginOpen) {
+    val recovery by viewModel.recovery.collectAsStateWithLifecycle()
+    var cloudConfirm by remember { mutableStateOf(false) }
+    val expiredAccount = state.sync.account?.takeIf { state.sync.status == SyncStatus.AUTH_REQUIRED }
+    if (loginOpen && state.sync.status == SyncStatus.SIGNED_OUT) {
         LoginDialog(
             defaultServer = state.settings.serverUrl,
             onDismiss = { loginOpen = false },
@@ -198,6 +201,31 @@ fun SettingsScreen(
                 loginOpen = false
             },
         )
+    }
+
+    if (expiredAccount != null && (loginOpen || recovery != null)) {
+        RecoveryDialog(
+            account = expiredAccount,
+            review = recovery,
+            busy = state.busy,
+            error = state.toast,
+            confirmCloud = cloudConfirm,
+            onDismiss = {
+                if (cloudConfirm) cloudConfirm = false
+                else { loginOpen = false; viewModel.dismissRecovery() }
+            },
+            onRelogin = viewModel::relogin,
+            onCloudRequested = { cloudConfirm = true },
+            onCloudConfirmed = viewModel::recoverCloud,
+            onChoice = viewModel::chooseRecovery,
+            onSubmit = viewModel::submitRecovery,
+        )
+    }
+    LaunchedEffect(expiredAccount) {
+        if (expiredAccount == null) {
+            cloudConfirm = false
+            if (state.signedIn) loginOpen = false
+        }
     }
 
     // A15：换账号会清空本地未推送修改，必须先让用户看见条数，默认取消。
@@ -227,16 +255,15 @@ private fun CommonPanel(
         if (state.sync.status == SyncStatus.AUTH_REQUIRED) {
             SettingRow(
                 title = "登录已过期 · ${state.sync.pendingCount} 条修改待推送",
-                description = "修改已保存在本地，重新登录后自动推送",
+                description = "修改已保存在本地，重新登录时处理待同步修改",
                 danger = true,
-                onClick = onLogin,
             )
             SettingDivider()
         }
         SettingRow(
             title = if (state.signedIn) "我的账号" else "登录 / 注册",
             description = if (state.signedIn) state.accountName else "登录后离线修改会按 HLC 顺序推送",
-            onClick = onLogin,
+            onClick = { if (!state.signedIn && !state.busy) onLogin() },
         )
         // A19：被拒的 op 只标记不删除，这里给一个批量重试入口。
         if (state.sync.rejectedCount > 0) {
@@ -295,6 +322,14 @@ private fun CommonPanel(
     }
     if (state.signedIn) {
         SettingsGroup(title = "登录状态") {
+            if (state.sync.status == SyncStatus.AUTH_REQUIRED) {
+                SettingRow(
+                    title = "重新登录",
+                    description = "验证原账号并处理本地待同步修改",
+                    onClick = { if (!state.busy) onLogin() },
+                )
+                SettingDivider()
+            }
             SettingRow(
                 title = "退出登录",
                 description = "保留本地数据与同步账户，仅清除令牌",

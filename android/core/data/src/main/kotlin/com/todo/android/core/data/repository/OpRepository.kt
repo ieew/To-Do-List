@@ -19,6 +19,25 @@ data class PulledOp(
     val seq: Long,
 )
 
+data class ReauthPendingSnapshot internal constructor(
+    val baseSeq: Long?,
+    val ops: List<PendingOp>,
+    internal val accountKey: String?,
+    internal val userId: String,
+)
+
+/** 安装时用于比较备份前原库的业务数据；调用方不需要了解 Room 行结构。 */
+interface ReauthCloudLocalSnapshot
+
+class ReauthCloudLocalChangedException : IllegalStateException("本机数据已变化，请重新确认使用云端版本")
+
+data class ReauthReceipt(
+    val opId: String,
+    val status: String,
+    val seq: Long? = null,
+    val replacementOpId: String? = null,
+)
+
 data class ImportResult(
     val inserted: Int,
     val skipped: Int,
@@ -91,6 +110,26 @@ interface OpRepository {
     suspend fun loadAllOps(): List<Op>
 
     suspend fun pendingOps(limit: Int = 100): List<PendingOp>
+
+    /** 无上限、严格解码，并在同一事务内读取真实拉取游标。 */
+    suspend fun reauthPendingSnapshot(): ReauthPendingSnapshot
+
+    /** 回执必须精确覆盖提交快照；不推进拉取游标。 */
+    suspend fun applyReauthReceipts(snapshot: ReauthPendingSnapshot, receipts: List<ReauthReceipt>, serverHlc: Hlc?)
+
+    /** 在备份前读取业务快照，安装时在写事务内再次比对。 */
+    suspend fun reauthCloudLocalSnapshot(): ReauthCloudLocalSnapshot
+
+    /** 仅接收完整、已验证且远端已激活的快照；token 用于安装后恢复尚未保存的会话。 */
+    suspend fun replaceFromReauthCloud(
+        expected: ReauthCloudLocalSnapshot,
+        ops: List<PulledOp>, serverSeq: Long, serverHlc: Hlc?,
+        userId: String, accountKey: String, workspaceIds: List<String>, snapshotToken: String,
+    )
+
+    suspend fun reauthCloudToken(): String?
+
+    suspend fun clearReauthCloudToken()
 
     suspend fun counts(): OpCounts
 

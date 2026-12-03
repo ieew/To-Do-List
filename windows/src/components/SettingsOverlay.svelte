@@ -16,6 +16,7 @@
     Sparkles,
     Users
   } from 'lucide-svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import { ipc, isTauri } from '../lib/ipc';
   import { store } from '../lib/store.svelte';
   import type { Priority, Role, Settings, SyncPreflight } from '../lib/types';
@@ -42,6 +43,68 @@
     { id: 'shortcuts', label: '快捷键', icon: Keyboard },
     { id: 'about', label: '关于', icon: Info }
   ];
+
+  type Conflict = { id: string; version: string | number; entity_name?: string; entity_id: string; field: string; reason: string; can_keep_local: boolean; local_value?: unknown; cloud_value?: unknown };
+  let recovering = $state(false);
+  let recoveryBusy = $state(false);
+  let recoveryPassword = $state('');
+  let recoveryError = $state('');
+  let conflicts = $state<Conflict[]>([]);
+  let decisions = $state<Record<string, 'local' | 'cloud'>>({});
+  const conflictKey = (item: Conflict) => JSON.stringify([item.id, item.version]);
+  const displayConflictValue = (value: unknown) => value === undefined ? '不可查看或无值' : JSON.stringify(value);
+  function closeRecovery() {
+    recovering = false;
+    recoveryPassword = '';
+    recoveryError = '';
+    conflicts = [];
+    decisions = {};
+  }
+  async function recoverCloud() {
+    if (recoveryBusy || !window.confirm('会放弃此账号全部未同步修改，包括没有冲突的修改，不会删除云端数据。安装前会备份旧库。确定继续？')) return;
+    recoveryBusy = true;
+    recoveryError = '';
+    const password = recoveryPassword || null;
+    recoveryPassword = '';
+    try {
+      const result = await invoke<{ backup_path: string }>('auth_recover_cloud', { password });
+      closeRecovery();
+      store.showToast(`已使用云端数据；原库备份：${result.backup_path}`);
+    } catch (error) {
+      recoveryError = String(error);
+    } finally {
+      recoveryBusy = false;
+    }
+  }
+  async function recover(resolve: boolean) {
+    if (recoveryBusy) return;
+    recoveryBusy = true;
+    recoveryError = '';
+    const password = resolve ? null : recoveryPassword;
+    recoveryPassword = '';
+    try {
+      const result = await invoke<{ conflicts?: Conflict[]; auth?: unknown }>('auth_recover', {
+        password,
+        choices: resolve ? conflicts.map((item) => ({ id: item.id, version: item.version, choice: decisions[conflictKey(item)] })) : null
+      });
+      if (result.conflicts) {
+        const next: typeof decisions = {};
+        for (const item of result.conflicts) {
+          const key = conflictKey(item);
+          if (decisions[key] === 'cloud' || (item.can_keep_local && decisions[key] === 'local')) next[key] = decisions[key];
+        }
+        conflicts = result.conflicts;
+        decisions = next;
+      } else {
+        closeRecovery();
+        store.showToast('已恢复原账号登录');
+      }
+    } catch (error) {
+      recoveryError = String(error);
+    } finally {
+      recoveryBusy = false;
+    }
+  }
 
   let active = $state<SectionId>('appearance');
   let draft = $state<Settings>({ ...store.settings });
@@ -956,7 +1019,7 @@
                   <div class="setting-desc">上次同步：{lastSyncedText(store.sync.lastSyncedAt)}</div>
                 </div>
                 <div class="setting-control">
-                  <button class="btn" onclick={() => store.syncNow()}>
+                  <button class="btn" onclick={() => store.syncNow()} disabled={store.sync.status === 'auth_required'}>
                     <RefreshCw size="13" />
                     立即同步
                   </button>
@@ -966,7 +1029,8 @@
                       重试被拒操作（{store.sync.rejectedCount}）
                     </button>
                   {/if}
-                  <button class="btn danger-outline" onclick={logout} disabled={authBusy}>
+                  <button class="btn" onclick={() => (recovering = true)} disabled={!isTauri || store.sync.status !== 'auth_required' || recoveryBusy}>重新登录</button>
+                  <button class="btn danger-outline" onclick={logout} disabled={authBusy || recoveryBusy}>
                     <LogOut size="13" />
                     退出登录
                   </button>
@@ -976,8 +1040,29 @@
                 <div class="info-banner warning">
                   <Info size="13" class="info-icon" />
                   <span>
-                    登录已过期 · {store.sync.pendingCount} 条修改待推送，重新登录后自动推送
+                    登录已过期 · {store.sync.pendingCount} 条修改待确认，本地任务仍可编辑
                   </span>
+                </div>
+              {/if}
+              {#if recovering && store.sync.status === 'auth_required'}
+                <div class="setting-row vertical">
+                  <div class="setting-title">重新验证 @{account.username}</div>
+                  <input class="field-input" type="password" autocomplete="current-password" placeholder="原账号密码" bind:value={recoveryPassword} />
+                  <button class="btn" disabled={recoveryBusy || !recoveryPassword} onclick={() => recover(false)}>验证并恢复</button>
+                  {#each conflicts as item (conflictKey(item))}
+                    <div class="setting-title">{item.entity_name ?? item.entity_id} · {item.field}</div>
+                    <div class="setting-desc">{item.reason} · 本机：{displayConflictValue(item.local_value)} · 云端：{displayConflictValue(item.cloud_value)}</div>
+                    <div class="setting-control">
+                      <button class="btn" aria-pressed={decisions[conflictKey(item)] === 'local'} disabled={!item.can_keep_local || recoveryBusy} onclick={() => (decisions[conflictKey(item)] = 'local')}>保留本机</button>
+                      <button class="btn" aria-pressed={decisions[conflictKey(item)] === 'cloud'} disabled={recoveryBusy} onclick={() => (decisions[conflictKey(item)] = 'cloud')}>使用云端</button>
+                    </div>
+                  {/each}
+                  {#if conflicts.length > 0}
+                    <button class="btn" disabled={recoveryBusy || conflicts.some((item) => !decisions[conflictKey(item)])} onclick={() => recover(true)}>提交冲突选择</button>
+                  {/if}
+                  <button class="btn danger-outline" disabled={recoveryBusy} onclick={recoverCloud}>放弃本机数据，使用云端</button>
+                  <button class="btn" disabled={recoveryBusy} onclick={closeRecovery}>取消</button>
+                  {#if recoveryError}<div role="alert">{recoveryError}</div>{/if}
                 </div>
               {/if}
               {#if store.sync.lastError}

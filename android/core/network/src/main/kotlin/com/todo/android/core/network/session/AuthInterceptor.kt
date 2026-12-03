@@ -50,5 +50,6 @@ class TokenAuthenticator @Inject constructor(
 
 private fun Request.isAuthEndpoint(): Boolean =
     url.encodedPath.contains("/auth/login") ||
+        url.encodedPath.contains("/auth/reauth") ||
         url.encodedPath.contains("/auth/register") ||
         url.encodedPath.contains("/auth/refresh")

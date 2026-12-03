@@ -7,6 +7,7 @@ import com.todo.android.core.data.db.LocalPrefEntity
 import com.todo.android.core.data.db.MetaEntity
 import com.todo.android.core.data.db.MetaDao
 import com.todo.android.core.data.db.OpLogDao
+import com.todo.android.core.data.db.OpLogEntity
 import com.todo.android.core.data.db.OpSyncState
 import com.todo.android.core.data.db.PreferenceDao
 import com.todo.android.core.data.db.PreferenceEntity
@@ -123,6 +124,124 @@ class OpRepositoryImpl @Inject constructor(
     override suspend fun pendingOps(limit: Int): List<PendingOp> = opLogDao.loadPending(limit).mapNotNull { row ->
         OpMapper.toDomain(row)?.let { PendingOp(it, row.createdAt, row.rowId) }
     }
+
+    override suspend fun reauthPendingSnapshot(): ReauthPendingSnapshot = db.withTransaction {
+        ReauthPendingSnapshot(
+            baseSeq = metaDao.get(KEY_SYNC_CURSOR)?.toLong()?.also { require(it >= 0) },
+            ops = opLogDao.loadAllPending().map { row ->
+                PendingOp(OpMapper.toStrictDomain(row), row.createdAt, row.rowId)
+            },
+            accountKey = syncAccount(),
+            userId = currentUserId(),
+        )
+    }
+
+    override suspend fun applyReauthReceipts(
+        snapshot: ReauthPendingSnapshot,
+        receipts: List<ReauthReceipt>,
+        serverHlc: Hlc?,
+    ) {
+        val submitted = snapshot.ops.associateBy { it.op.opId }
+        require(submitted.size == snapshot.ops.size && receipts.size == submitted.size &&
+            receipts.map { it.opId }.toSet() == submitted.keys
+        ) { "恢复回执未精确覆盖提交快照" }
+        db.withTransaction {
+            check(syncAccount() == snapshot.accountKey && currentUserId() == snapshot.userId) {
+                "提交期间本机账号已变化"
+            }
+            receipts.forEach { receipt ->
+                val expected = submitted.getValue(receipt.opId)
+                val row = opLogDao.loadById(receipt.opId)
+                if (row != null) {
+                    check(row.rowId == expected.rowId && OpMapper.toStrictDomain(row) == expected.op) {
+                        "待提交操作 ${receipt.opId} 已变化"
+                    }
+                }
+                require(receipt.seq == null || receipt.seq > 0) { "无效恢复序号" }
+                when (receipt.status) {
+                    "accepted", "duplicate" -> {
+                        checkNotNull(row) { "待确认操作 ${receipt.opId} 不存在" }
+                        opLogDao.confirmReauth(receipt.opId, receipt.seq ?: row.serverSeq)
+                    }
+                    "discarded", "replaced" -> {
+                        if (receipt.status == "replaced") {
+                            require(!receipt.replacementOpId.isNullOrBlank() && receipt.replacementOpId != receipt.opId) {
+                                "替代回执缺少有效的新操作 ID"
+                            }
+                        }
+                        // 永久移出投影和重试队列；替代操作由正常 pull 落库。
+                        opLogDao.deleteById(receipt.opId)
+                    }
+                    else -> error("未知恢复回执状态 ${receipt.status}")
+                }
+            }
+            serverHlc?.let { observeHlc(it) }
+        }
+        if (receipts.isNotEmpty()) {
+            signalDataChanged()
+            dataChangeListener.onChanged()
+        }
+    }
+
+    private data class CloudLocalSnapshot(
+        val rows: List<OpLogEntity>,
+        val cursor: String?,
+        val account: String?,
+        val user: String,
+        val activeWorkspace: String?,
+        val token: String?,
+        val hlc: LocalHlcEntity?,
+    ) : ReauthCloudLocalSnapshot
+
+    override suspend fun reauthCloudLocalSnapshot(): ReauthCloudLocalSnapshot = db.withTransaction {
+        readCloudLocalSnapshot()
+    }
+
+    private suspend fun readCloudLocalSnapshot() = CloudLocalSnapshot(
+        opLogDao.loadAll(), metaDao.get(KEY_SYNC_CURSOR), syncAccount(), currentUserId(),
+        activeWorkspaceId(), reauthCloudToken(), localHlcDao.get(),
+    )
+
+    override suspend fun replaceFromReauthCloud(
+        expected: ReauthCloudLocalSnapshot,
+        ops: List<PulledOp>, serverSeq: Long, serverHlc: Hlc?,
+        userId: String, accountKey: String, workspaceIds: List<String>, snapshotToken: String,
+    ) {
+        require(userId.isNotBlank() && accountKey.isNotBlank() && serverSeq >= 0)
+        require(snapshotToken.isNotBlank())
+        require(ops.map { it.op.opId }.toSet().size == ops.size) { "云端快照包含重复操作" }
+        var previousSeq = 0L
+        val now = wallClock.nowMs()
+        val rows = ops.map { pulled ->
+            require(pulled.seq > previousSeq && pulled.seq <= serverSeq) { "云端快照操作序号无效" }
+            previousSeq = pulled.seq
+            OpMapper.toEntity(pulled.op, now, OpSyncState.SYNCED, pulled.seq)
+        }
+        require(workspaceIds.none { it.isBlank() } && workspaceIds.toSet().size == workspaceIds.size)
+        db.withTransaction {
+            val current = readCloudLocalSnapshot()
+            if (current != expected ||
+                current.account != null && current.account != accountKey ||
+                current.user.isNotBlank() && current.user != userId
+            ) throw ReauthCloudLocalChangedException()
+            val active = activeWorkspaceId()?.takeIf { it in workspaceIds } ?: workspaceIds.firstOrNull()
+            opLogDao.deleteAll()
+            rows.forEach { check(opLogDao.insertIgnore(it) >= 0) }
+            setSyncAccount(accountKey)
+            setCurrentUserId(userId)
+            if (active == null) preferenceDao.delete(KEY_ACTIVE_WORKSPACE) else setActiveWorkspaceId(active)
+            setSyncCursor(serverSeq)
+            metaDao.put(MetaEntity(KEY_REAUTH_CLOUD_TOKEN, snapshotToken))
+            val highestHlc = listOfNotNull(serverHlc, ops.maxOfOrNull { it.op.hlc }).maxOrNull()
+            highestHlc?.let { observeHlc(it) }
+        }
+        signalDataChanged()
+        dataChangeListener.onChanged()
+    }
+
+    override suspend fun reauthCloudToken(): String? = metaDao.get(KEY_REAUTH_CLOUD_TOKEN)
+
+    override suspend fun clearReauthCloudToken() = metaDao.delete(KEY_REAUTH_CLOUD_TOKEN)
 
     override suspend fun counts(): OpCounts = OpCounts(
         pending = opLogDao.pendingCount(),
@@ -290,17 +409,22 @@ class OpRepositoryImpl @Inject constructor(
     private fun backupDatabase(): String? = runCatching {
         val dbFile = context.getDatabasePath(TodoDatabase.NAME)
         if (!dbFile.exists()) return null
-        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").use { it.moveToFirst() }
+        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").use {
+            check(it.moveToFirst() && it.getInt(0) == 0 && it.getInt(1) == it.getInt(2)) {
+                "数据库备份前未能完成 WAL 检查点"
+            }
+        }
         val dir = File(context.filesDir, "backups").apply { mkdirs() }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(wallClock.nowMs()))
-        val target = File(dir, "todo-$stamp.db")
-        dbFile.copyTo(target, overwrite = true)
+        val target = File(dir, "todo-$stamp-${UUID.randomUUID()}.db")
+        dbFile.copyTo(target, overwrite = false)
         target.absolutePath
     }.getOrNull()
 
     companion object {
         const val KEY_SYNC_CURSOR = "sync_cursor"
         const val KEY_SYNC_ACCOUNT = "sync_account"
+        private const val KEY_REAUTH_CLOUD_TOKEN = "reauth_cloud_token"
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_ACTIVE_WORKSPACE = "active_workspace_id"
         const val KEY_CURRENT_USER = "current_user_id"

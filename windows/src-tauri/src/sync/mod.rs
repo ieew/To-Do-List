@@ -59,6 +59,16 @@ pub struct Runtime {
 
 impl Runtime {
     fn new(conn: &Connection) -> Self {
+        if session::is_expired(conn) {
+            return Self {
+                signed_in: true,
+                status: SyncStatus::AuthRequired,
+                last_synced_at: None,
+                last_error: None,
+                notice: None,
+                last_notice_key: None,
+            };
+        }
         match session::load_session(conn) {
             Ok(Some(_)) => Self {
                 signed_in: true,

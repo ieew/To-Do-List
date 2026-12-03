@@ -6,6 +6,7 @@ import aiosqlite
 
 from app.core_domain.errors import AppError
 from app.db import ops as ops_repo
+from app.features.auth.reauth_support import encode, one, permission_epoch, record_baseline
 from app.features.sync_pull.port import ServicesPort as Services
 
 
@@ -17,7 +18,7 @@ async def pull(
     since_seq: int,
     limit: int,
 ) -> dict:
-    async with services.read.acquire() as conn:
+    async def load(conn):
         if workspace_id is not None:
             await _require_membership(conn, workspace_id, user_id)
             rows = await _fetch_page(conn, workspace_id, since_seq, limit)
@@ -34,6 +35,22 @@ async def pull(
 
         server_seq = await ops_repo.latest_seq(conn)
         server_hlc = await ops_repo.server_hlc_snapshot(conn)
+        if workspace_id is None and rows:
+            scope = await permission_epoch(conn, user_id)
+            previous = await one(
+                conn,
+                'SELECT permission_epoch FROM reauth_pull_baselines WHERE user_id = ? AND seq = ?',
+                (user_id, since_seq),
+            )
+            if since_seq == 0 or (previous and previous[0] == encode(scope)):
+                await record_baseline(conn, user_id, last_seq, scope)
+        return rows, last_seq, has_more, server_seq, server_hlc
+
+    if workspace_id is None:
+        rows, last_seq, has_more, server_seq, server_hlc = await services.writer.submit(load)
+    else:
+        async with services.read.acquire() as conn:
+            rows, last_seq, has_more, server_seq, server_hlc = await load(conn)
 
     return {
         "ops": [ops_repo.row_to_op(row).to_wire() for row in rows],

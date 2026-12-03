@@ -15,6 +15,7 @@ data class ApiFailure(
     val serverHlc: WireHlc? = null,
     val httpStatus: Int = 0,
     val details: kotlinx.serialization.json.JsonElement? = null,
+    val recoveryConflicts: com.todo.android.core.network.wire.RecoveryConflicts? = null,
 ) {
     fun toDomainError(): DomainError = DomainError.fromCode(code, message)
 }
@@ -107,6 +108,9 @@ fun parseHttpError(json: Json, error: HttpException): ApiFailure {
         serverHlc = body?.serverHlc,
         httpStatus = status,
         details = body?.details,
+        recoveryConflicts = raw?.takeIf { status == 409 }?.let {
+            runCatching { json.decodeFromString(com.todo.android.core.network.wire.RecoveryConflicts.serializer(), it) }.getOrNull()
+        },
     )
 }
 
