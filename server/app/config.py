@@ -25,7 +25,7 @@ class ServerSettings(BaseSettings):
     bootstrap_admin: str = ""
 
     access_ttl_minutes: int = 30
-    refresh_ttl_days: int = 30
+    refresh_ttl_days: int = Field(default=30, ge=15)
 
     max_ops_per_push: int = 500
     max_body_bytes: int = 1_048_576

@@ -26,6 +26,8 @@ pub struct Tokens {
     pub refresh_token: String,
     pub access_expires_at: i64,
     pub refresh_expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_retry_id: Option<String>,
 }
 
 impl From<&TokenPair> for Tokens {
@@ -35,6 +37,7 @@ impl From<&TokenPair> for Tokens {
             refresh_token: pair.refresh_token.clone(),
             access_expires_at: pair.access_expires_at,
             refresh_expires_at: pair.refresh_expires_at,
+            refresh_retry_id: None,
         }
     }
 }

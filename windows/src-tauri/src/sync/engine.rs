@@ -115,15 +115,23 @@ async fn ensure_fresh_token(
     device: &str,
 ) -> Result<(), ApiError> {
     let now = storage::now_ms();
-    if session.tokens.access_expires_at - now > REFRESH_AHEAD_MS {
+    if session.tokens.refresh_retry_id.is_none()
+        && session.tokens.access_expires_at - now > REFRESH_AHEAD_MS
+    {
         return Ok(());
     }
     refresh_tokens(api, session, device).await
 }
 
 async fn refresh_tokens(api: &Api, session: &mut Session, device: &str) -> Result<(), ApiError> {
+    if session.tokens.refresh_retry_id.is_none() {
+        // 请求前先把重试标识写入凭据库，断网或进程退出后仍可恢复本次轮换。
+        session.tokens.refresh_retry_id = Some(uuid::Uuid::new_v4().simple().to_string());
+        session::save_tokens(&session.account, &session.tokens).map_err(local)?;
+    }
+    let retry_id = session.tokens.refresh_retry_id.as_deref().unwrap_or_default();
     let response = api
-        .refresh(&session.tokens.refresh_token, device)
+        .refresh(&session.tokens.refresh_token, device, retry_id)
         .await
         .map_err(|error| {
             if error.is_refresh_invalid() || error.is_unauthorized() {

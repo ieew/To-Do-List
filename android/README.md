@@ -2,6 +2,20 @@
 
 Jetpack Compose + Room + Hilt + Retrofit + WorkManager 的离线优先客户端，与 `docs/安卓端设计文档.md`、`docs/android-ui-demo.html` 对齐。
 
+## Linux 构建
+
+在仓库根目录运行：
+
+```bash
+bash android/build-linux.sh                # 使用本机 JDK 和 Android SDK
+bash android/build-docker.sh               # 仅使用本地工具链镜像
+bash android/build-docker.sh --build-image # 先构建镜像，再构建客户端
+```
+
+生成签名 Release APK，默认输出到 `android/out-linux/`，可通过 `TODO_ANDROID_OUTPUT` 覆盖。运行前请导出 `DSH_KEYSTORE`（可读密钥库文件路径）、`DSH_KEYSTORE_PASS`、`DSH_KEY_PASS`；`DSH_KEY_ALIAS` 可选，默认为 `qianxue`。Docker 构建只读挂载签名文件，不把它加入镜像。
+
+容器默认使用 `todo-android-build:local`，可通过 `TODO_ANDROID_DOCKER_IMAGE` 覆盖。缺少镜像默认只提示并退出；显式传入 `--build-image` 才可能下载基础镜像。Gradle 首次构建可能联网获取依赖。
+
 ## 构建与运行
 
 ```powershell

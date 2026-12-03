@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class _StrictModel(BaseModel):
@@ -31,6 +31,7 @@ class LoginRequest(_StrictModel):
 class RefreshRequest(_StrictModel):
     refresh_token: str
     device_id: str | None = None
+    retry_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class LogoutRequest(_StrictModel):
