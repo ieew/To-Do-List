@@ -123,6 +123,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         task_local_file::open_task_image,
         commands::auth_register,
         commands::auth_login,
+        commands::auth_recover,
+        commands::auth_recover_cloud,
         commands::auth_logout,
         commands::sync_now,
         commands::sync_preflight,

@@ -24,6 +24,18 @@ interface OpLogDao {
     @Query("SELECT * FROM op_log WHERE sync_state = 'pending' ORDER BY created_at, row_id LIMIT :limit")
     suspend fun loadPending(limit: Int): List<OpLogEntity>
 
+    @Query("SELECT * FROM op_log WHERE sync_state = 'pending' ORDER BY created_at, row_id")
+    suspend fun loadAllPending(): List<OpLogEntity>
+
+    @Query("SELECT * FROM op_log WHERE op_id = :opId")
+    suspend fun loadById(opId: String): OpLogEntity?
+
+    @Query("DELETE FROM op_log WHERE op_id = :opId")
+    suspend fun deleteById(opId: String)
+
+    @Query("UPDATE op_log SET sync_state = 'synced', server_seq = :seq, sync_error = NULL WHERE op_id = :opId")
+    suspend fun confirmReauth(opId: String, seq: Long?)
+
     @Query("SELECT COUNT(*) FROM op_log WHERE sync_state = 'pending'")
     suspend fun pendingCount(): Int
 
@@ -96,6 +108,9 @@ interface PreferenceDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(entity: PreferenceEntity)
+
+    @Query("DELETE FROM preferences WHERE key = :key")
+    suspend fun delete(key: String)
 }
 
 @Dao

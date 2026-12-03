@@ -7,7 +7,7 @@ use crate::core_domain::Op;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WireHlc {
     pub physical_ms: i64,
     pub counter: u64,

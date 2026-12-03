@@ -946,6 +946,26 @@ pub fn seed_if_empty(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// 云恢复授权的是开始下载时的本地日志，而不是之后任何同样大小的日志。
+/// 按主键比较数据库原值（含同步状态、错误、序号和原始 JSON），避免计数或摘要漏检。
+#[derive(Debug, PartialEq)]
+pub(crate) struct CloudLocalSnapshot(Vec<Vec<Vec<rusqlite::types::Value>>>);
+
+pub(crate) fn cloud_local_snapshot(conn: &Connection) -> Result<CloudLocalSnapshot> {
+    let rows = |sql: &str| -> Result<Vec<Vec<rusqlite::types::Value>>> {
+        let mut stmt = conn.prepare(sql)?;
+        let columns = stmt.column_count();
+        let rows = stmt.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    Ok(CloudLocalSnapshot(vec![
+        rows("SELECT * FROM op_log ORDER BY op_id")?,
+        rows("SELECT * FROM local_hlc ORDER BY id")?,
+        rows("SELECT * FROM meta WHERE key IN ('sync_cursor', 'sync_account') ORDER BY key")?,
+        rows("SELECT * FROM preferences WHERE key IN ('active_workspace_id', 'current_user_id', 'device_id', 'sync_auth_expired', 'sync_cloud_install', 'sync_recovery_attempt') ORDER BY key")?,
+    ]))
+}
+
 /// 在单事务内执行一组写入；任一步失败整体回滚，避免留下半成品工作区。
 pub fn with_transaction<T>(
     conn: &Connection,
@@ -1242,6 +1262,18 @@ fn seed_tag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_local_snapshot_detects_same_count_log_changes() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        seed_if_empty(&conn).unwrap();
+        let before = cloud_local_snapshot(&conn).unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM op_log", [], |row| row.get(0)).unwrap();
+        conn.execute("UPDATE op_log SET sync_error = 'test change' WHERE op_id = (SELECT MIN(op_id) FROM op_log)", []).unwrap();
+        assert_eq!(count, conn.query_row("SELECT COUNT(*) FROM op_log", [], |row| row.get::<_, i64>(0)).unwrap());
+        assert_ne!(before, cloud_local_snapshot(&conn).unwrap());
+    }
     use crate::core_domain::{Projection, ProjectionCache};
 
     fn build_for(conn: &Connection, workspace: &str) -> Projection {

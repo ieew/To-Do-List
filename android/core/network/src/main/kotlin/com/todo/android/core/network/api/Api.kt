@@ -53,6 +53,21 @@ interface AuthApi {
     @POST("v1/auth/login")
     suspend fun login(@Body body: LoginRequest): LoginResponse
 
+    @POST("v1/auth/reauth")
+    suspend fun reauth(@Body body: com.todo.android.core.network.wire.RecoveryRequest): com.todo.android.core.network.wire.RecoveryResponse
+
+    @POST("v1/auth/reauth/resolve")
+    suspend fun resolveReauth(@Body body: com.todo.android.core.network.wire.RecoveryResolveRequest): com.todo.android.core.network.wire.RecoveryResponse
+
+    @POST("v1/auth/reauth/cloud")
+    suspend fun startCloudRecovery(@Body body: com.todo.android.core.network.wire.RecoveryCloudRequest): com.todo.android.core.network.wire.RecoveryCloudPage
+
+    @POST("v1/auth/reauth/cloud")
+    suspend fun pageCloudRecovery(@Body body: com.todo.android.core.network.wire.RecoveryCloudPageRequest): com.todo.android.core.network.wire.RecoveryCloudPage
+
+    @POST("v1/auth/reauth/cloud/activate")
+    suspend fun activateCloudRecovery(@Body body: com.todo.android.core.network.wire.RecoveryCloudActivation): com.todo.android.core.network.wire.RecoveryResponse
+
     @POST("v1/auth/refresh")
     suspend fun refresh(@Body body: RefreshRequest): RefreshResponse
 

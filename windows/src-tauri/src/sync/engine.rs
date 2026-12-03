@@ -51,11 +51,24 @@ pub async fn run_once(state: &AppState) -> Result<RoundOutcome, ApiError> {
         }
         return Ok(RoundOutcome::default());
     }
+    let expired = {
+        let conn = state.db.lock().map_err(|_| db_error())?;
+        session::is_expired(&conn)
+    };
+    if expired {
+        return Err(ApiError::auth_required());
+    }
     if let Ok(mut runtime) = state.sync.runtime.lock() {
         runtime.status = SyncStatus::Syncing;
     }
 
-    let result = run_round(state).await;
+    let mut result = run_round(state).await;
+    if result.as_ref().is_err_and(|error| error.code == "auth_required") {
+        let conn = state.db.lock().map_err(|_| db_error())?;
+        if let Err(error) = session::set_expired(&conn, true) {
+            result = Err(local(error));
+        }
+    }
 
     if let Ok(mut runtime) = state.sync.runtime.lock() {
         match &result {

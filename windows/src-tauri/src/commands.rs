@@ -667,6 +667,10 @@ pub async fn auth_register(
     workspace_name: Option<String>,
     invite_code: Option<String>,
 ) -> Result<AuthResult, String> {
+    let guard = state.sync.round.lock().await;
+    if session::is_expired(&*lock_db(&state)?) {
+        return Err("原账号登录已过期，请使用重新登录".into());
+    }
     let username = username.trim().to_string();
     if username.is_empty() || password.is_empty() {
         return Err("用户名和密码不能为空".to_string());
@@ -702,6 +706,7 @@ pub async fn auth_register(
         save_server_url(&conn, &api.base_url)?;
         path
     };
+    drop(guard);
     Ok(finish_login(&state, account, backup_path).await)
 }
 
@@ -713,6 +718,10 @@ pub async fn auth_login(
     username: String,
     password: String,
 ) -> Result<AuthResult, String> {
+    let guard = state.sync.round.lock().await;
+    if session::is_expired(&*lock_db(&state)?) {
+        return Err("原账号登录已过期，请使用重新登录".into());
+    }
     let username = username.trim().to_string();
     if username.is_empty() || password.is_empty() {
         return Err("用户名和密码不能为空".to_string());
@@ -741,14 +750,309 @@ pub async fn auth_login(
         save_server_url(&conn, &api.base_url)?;
         path
     };
+    drop(guard);
     Ok(finish_login(&state, account, backup_path).await)
 }
 
 #[tauri::command]
 #[specta::specta]
+pub async fn auth_recover(
+    state: State<'_, AppState>,
+    password: Option<String>,
+    choices: Option<Value>,
+) -> Result<Value, String> {
+    const KEY: &str = "sync_recovery_attempt";
+    let guard = state.sync.round.lock().await;
+    let (account, attempt) = {
+        let conn = lock_db(&state)?;
+        if !session::is_expired(&conn) {
+            return Err("仅原账号明确过期时可重新登录".into());
+        }
+        if storage::pref_get(&conn, "sync_cloud_install").is_some_and(|value| !value.is_empty()) {
+            return Err("已安装完整云端快照，请继续云端激活".into());
+        }
+        let account = session::account(&conn).ok_or("原账号不存在")?;
+        let device = storage::device_id(&conn).map_err(|err| err.to_string())?;
+        let existing = storage::pref_get(&conn, KEY)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        let attempt = if let Some(attempt) = existing {
+            if attempt["expected_user_id"] != account.user_id.as_str()
+                || attempt["server_url"] != account.server_url.as_str()
+                || attempt["device_id"] != device.as_str()
+            {
+                return Err("恢复尝试与原账号、设备或服务器不匹配".into());
+            }
+            attempt
+        } else {
+            if choices.is_some() || password.as_deref().map_or(true, str::is_empty) {
+                return Err("请输入原账号密码".into());
+            }
+            let ops = storage::pending_ops(&conn, i64::MAX as usize).map_err(|err| err.to_string())?;
+            let attempt = json!({
+                "server_url": account.server_url,
+                "expected_user_id": account.user_id,
+                "device_id": device,
+                "request_id": Uuid::new_v4().to_string(),
+                "base_seq": storage::cursor(&conn),
+                "ops": ops.iter().map(crate::sync::wire::to_wire).collect::<Vec<_>>(),
+            });
+            storage::pref_set(&conn, KEY, &attempt.to_string()).map_err(|err| err.to_string())?;
+            attempt
+        };
+        (account, attempt)
+    };
+    let api = Api::new(&account.server_url).map_err(|err| err.message)?;
+    let resolve = choices.is_some();
+    let body = if let Some(choices) = choices {
+        let token = attempt["resolution_token"].as_str().ok_or("请重新验证原账号")?;
+        json!({"resolution_token": token, "choices": choices})
+    } else {
+        let password = password.filter(|p| !p.is_empty()).ok_or("请输入原账号密码")?;
+        json!({
+            "username": account.username, "password": password,
+            "expected_user_id": attempt["expected_user_id"], "device_id": attempt["device_id"],
+            "request_id": attempt["request_id"], "base_seq": attempt["base_seq"], "ops": attempt["ops"],
+        })
+    };
+    let result = match api.recovery(resolve, &body).await {
+        Ok(result) => result,
+        Err(err) if err.code == "reauth_expired" => {
+            let conn = lock_db(&state)?;
+            storage::pref_set(&conn, KEY, "").map_err(|err| err.to_string())?;
+            return Err("恢复凭证已过期，请重新输入原账号密码验证".into());
+        }
+        Err(err) => return Err(err.message),
+    };
+    let response = match result {
+        Ok(response) => response,
+        Err(conflict) => {
+            let mut attempt = attempt;
+            attempt["resolution_token"] = json!(conflict.resolution_token);
+            let conn = lock_db(&state)?;
+            storage::pref_set(&conn, KEY, &attempt.to_string()).map_err(|err| err.to_string())?;
+            return Ok(json!({"conflicts": conflict.conflicts}));
+        }
+    };
+    if response.login.user.user_id != account.user_id {
+        return Err("重登响应不是原账号".into());
+    }
+    let mut expected: std::collections::HashSet<&str> = attempt["ops"].as_array()
+        .ok_or("恢复尝试不完整")?.iter()
+        .map(|op| op["op_id"].as_str().ok_or("恢复操作缺少标识"))
+        .collect::<Result<_, _>>()?;
+    for result in &response.results {
+        if !expected.remove(result.op_id.as_str()) || !matches!(result.status.as_str(),
+            "accepted" | "duplicate" | "discarded" | "replaced") {
+            return Err("重登回执不匹配".into());
+        }
+    }
+    if !expected.is_empty() {
+        return Err("重登回执不完整".into());
+    }
+    let needs_another_batch = {
+        let conn = lock_db(&state)?;
+        // 拉取游标保留在实际应用的位置；不能采用此提交的服务器序号。
+        session::save_tokens(&account, &Tokens::from(&response.login.tokens))?;
+        storage::with_transaction(&conn, |tx| {
+            for result in &response.results {
+                if matches!(result.status.as_str(), "discarded" | "replaced") {
+                    tx.execute("DELETE FROM op_log WHERE op_id = ?1 AND sync_state = 'pending'", [&result.op_id])?;
+                } else {
+                    tx.execute("UPDATE op_log SET sync_state = 'synced', server_seq = ?2, sync_error = NULL WHERE op_id = ?1", rusqlite::params![result.op_id, result.seq])?;
+                }
+            }
+            storage::observe_hlc(tx, response.server_hlc.physical_ms, response.server_hlc.counter)?;
+            storage::pref_set(tx, KEY, "")?;
+            let remaining = storage::pending_count(tx)? > 0;
+            if !remaining {
+                session::set_expired(tx, false).map_err(|err| anyhow!(err))?;
+            }
+            Ok(remaining)
+        }).map_err(|err| err.to_string())?
+    };
+    state.clear_projection_cache();
+    if needs_another_batch {
+        sync::publish(&state, &engine::RoundOutcome { changed: true, ..Default::default() });
+        return Err("已确认上批操作；恢复期间还有新的本机修改，请重新验证以处理剩余修改".into());
+    }
+    state.sync.set_signed_in(true);
+    state.dsh.reset();
+    state.dsh.wake();
+    sync::publish(&state, &engine::RoundOutcome { changed: true, ..Default::default() });
+    drop(guard);
+    Ok(json!({"recovered": true}))
+}
+
+#[derive(Clone, serde::Deserialize, Serialize)]
+struct CloudInstall {
+    #[serde(default)]
+    token: Option<String>,
+    backup: String,
+    device_id: String,
+    user_id: String,
+    server_url: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn auth_recover_cloud(state: State<'_, AppState>, password: Option<String>) -> Result<Value, String> {
+    const INSTALL: &str = "sync_cloud_install";
+    const REQUEST: &str = "sync_cloud_request";
+    let _guard = state.sync.round.lock().await;
+    let password = password.filter(|p| !p.is_empty());
+    let (account, device, existing, before, installed_cursor) = {
+        let conn = lock_db(&state)?;
+        if !session::is_expired(&conn) { return Err("仅原账号明确过期时可恢复".into()); }
+        let account = session::account(&conn).ok_or("原账号不存在")?;
+        let device = storage::device_id(&conn).map_err(|err| err.to_string())?;
+        let existing = storage::pref_get(&conn, INSTALL).filter(|raw| !raw.is_empty())
+            .map(|raw| serde_json::from_str::<CloudInstall>(&raw).map_err(|_| "快照激活记录损坏"))
+            .transpose()?;
+        let before = if password.is_some() {
+            Some(storage::with_transaction(&conn, storage::cloud_local_snapshot).map_err(|err| err.to_string())?)
+        } else { None };
+        (account, device, existing, before, storage::cursor(&conn))
+    };
+    let api = Api::new(&account.server_url).map_err(|err| err.message)?;
+    let (response, backup) = if let Some(install) = existing.as_ref().filter(|_| password.is_none()) {
+        if install.user_id != account.user_id || install.server_url != account.server_url || install.device_id != device {
+            return Err("快照与原账号、设备或服务器不匹配".into());
+        }
+        let token = install.token.as_deref().filter(|token| !token.is_empty())
+            .ok_or_else(|| format!("请重新输入原账号密码下载云端快照；原库备份：{}", install.backup))?;
+        let response = match api.recovery_activate(token).await {
+            Ok(response) => response,
+            Err(err) if matches!(err.code.as_str(), "reauth_expired" | "reauth_snapshot_stale" | "reauth_snapshot_incomplete" | "device_revoked") => {
+                let mut install = install.clone();
+                install.token = None;
+                let conn = lock_db(&state)?;
+                storage::with_transaction(&conn, |tx| {
+                    storage::pref_set(tx, INSTALL, &serde_json::to_string(&install)?)?;
+                    storage::pref_set(tx, REQUEST, "")?;
+                    Ok(())
+                }).map_err(|err| err.to_string())?;
+                return Err(format!("{}；请重新输入原账号密码下载云端快照；原库备份：{}", err.message, install.backup));
+            }
+            Err(err) => return Err(format!("{}；可不输入密码重试激活；原库备份：{}", err.message, install.backup)),
+        };
+        if response.login.user.user_id != account.user_id || response.server_seq != installed_cursor || !response.results.is_empty() {
+            return Err("激活回执与已安装快照不匹配，请重新下载".into());
+        }
+        (response, install.backup.clone())
+    } else {
+        let password = password.filter(|p| !p.is_empty()).ok_or("请输入原账号密码")?;
+        // 重新验证时必须下载新的快照，不复用旧版本留下的请求标识。
+        let request_id = Uuid::new_v4().to_string();
+        let mut page = match api.recovery_snapshot(&json!({"username": account.username, "password": password,
+            "expected_user_id": account.user_id, "device_id": device, "request_id": request_id, "limit": 200})).await {
+            Ok(page) => page,
+            Err(err) if err.code == "reauth_expired" => {
+                let conn = lock_db(&state)?;
+                storage::pref_set(&conn, "sync_cloud_request", "").map_err(|err| err.to_string())?;
+                return Err("云端恢复凭证已过期，请重新输入原账号密码".into());
+            }
+            Err(err) => return Err(err.message),
+        };
+        let frontier = page.server_seq;
+        let snapshot_hlc = page.server_hlc.clone();
+        let snapshot_token = page.snapshot_token.clone();
+        let workspaces = page.workspaces.clone();
+        let scope: std::collections::HashSet<_> = workspaces.iter().map(|w| w.workspace_id.clone()).collect();
+        if scope.len() != workspaces.len() || scope.contains("") { return Err("快照权限范围无效".into()); }
+        let first_workspace = page.workspaces.first().map(|w| w.workspace_id.clone());
+        let mut ids = std::collections::HashSet::new();
+        let mut ops = Vec::new();
+        let mut last = 0;
+        let (token, hlc) = loop {
+            let previous = last;
+            if page.server_seq != frontier || frontier < 0 || snapshot_token.is_empty()
+                || page.snapshot_token != snapshot_token || page.server_hlc != snapshot_hlc || page.workspaces != workspaces {
+                return Err("快照边界或权限范围变化".into());
+            }
+            for op in page.ops {
+                let seq = op.seq.ok_or("快照缺少操作序号")?;
+                if seq <= last || seq > frontier || !scope.contains(&op.workspace_id) || !ids.insert(op.op_id.clone()) {
+                    return Err("快照操作无效".into());
+                }
+                last = seq;
+                ops.push(storage::PulledOp { op: op.to_local(), seq, received_at: op.received_at });
+            }
+            if page.next_after_seq != last || (page.has_more && (last == previous || last == frontier)) {
+                return Err("快照分页不完整".into());
+            }
+            if !page.has_more { break (page.snapshot_token, page.server_hlc); }
+            page = api.recovery_snapshot(&json!({"snapshot_token": page.snapshot_token,"after_seq": last,"limit": 200}))
+                .await.map_err(|err| err.message)?;
+        };
+        // 激活只取得回执；安装完成前不保存令牌，不启用同步。
+        let response = api.recovery_activate(&token).await
+            .map_err(|err| format!("{}；请重新输入原账号密码下载云端快照", err.message))?;
+        if response.login.user.user_id != account.user_id || response.server_seq != frontier
+            || response.server_hlc != hlc || !response.results.is_empty()
+            || response.login.workspaces.iter().map(|w| w.workspace_id.clone()).collect::<std::collections::HashSet<_>>() != scope {
+            return Err("激活回执与下载的快照不匹配，未安装云端数据".into());
+        }
+        let conn = lock_db(&state)?;
+        let before = before.as_ref().ok_or("本地快照缺失")?;
+        let ensure_unchanged = |db: &Connection| -> AnyResult<()> {
+            anyhow::ensure!(&storage::cloud_local_snapshot(db)? == before,
+                "恢复期间本机数据已变化，未覆盖任何本机修改；请核对后重新发起恢复");
+            Ok(())
+        };
+        ensure_unchanged(&conn).map_err(|err| err.to_string())?;
+        let dir = backup_dir(&state);
+        std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let path = dir.join(format!("todo-recovery-{}.sqlite3", Uuid::new_v4()));
+        let backup = path.display().to_string();
+        conn.execute("VACUUM INTO ?1", [&backup]).map_err(|err| err.to_string())?;
+        storage::with_transaction(&conn, |tx| {
+            ensure_unchanged(tx)?;
+            tx.execute("DELETE FROM op_log", [])?;
+            anyhow::ensure!(storage::insert_pulled_ops(tx, &ops)? == ops.len(), "云端快照操作未完整安装");
+            storage::set_cursor(tx, frontier)?;
+            storage::observe_hlc(tx, hlc.physical_ms, hlc.counter)?;
+            storage::pref_set(tx, "active_workspace_id", first_workspace.as_deref().unwrap_or_default())?;
+            storage::pref_set(tx, "sync_recovery_attempt", "")?;
+            storage::pref_set(tx, REQUEST, "")?;
+            let install = CloudInstall { token: Some(token), backup: backup.clone(), device_id: device,
+                user_id: account.user_id.clone(), server_url: account.server_url.clone() };
+            storage::pref_set(tx, INSTALL, &serde_json::to_string(&install)?)?;
+            Ok(())
+        }).map_err(|err| err.to_string())?;
+        drop(conn);
+        state.clear_projection_cache();
+        sync::publish(&state, &engine::RoundOutcome { changed: true, ..Default::default() });
+        (response, backup)
+    };
+    {
+        let conn = lock_db(&state)?;
+        // 安装已提交；放行之前仍由持久过期标记拦截会话读取。
+        session::save_tokens(&account, &Tokens::from(&response.login.tokens)).map_err(|err| {
+            format!("{err}；可不输入密码重试激活；原库备份：{}", backup)
+        })?;
+        storage::with_transaction(&conn, |tx| {
+            storage::pref_set(tx, INSTALL, "")?;
+            storage::pref_set(tx, REQUEST, "")?;
+            session::set_expired(tx, false).map_err(|err| anyhow!(err))?;
+            Ok(())
+        }).map_err(|err| err.to_string())?;
+    }
+    state.sync.set_signed_in(true);
+    state.dsh.reset();
+    state.dsh.wake();
+    sync::emit_state(&state);
+    Ok(json!({"backup_path": backup}))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn auth_logout(state: State<'_, AppState>) -> Result<(), String> {
+    let _guard = state.sync.round.lock().await;
     let session = {
         let conn = lock_db(&state)?;
+        if session::is_expired(&conn) {
+            return Err("原账号登录已过期，请先完成重新登录，不能通过退出跳过恢复".into());
+        }
         session::load_session(&conn)?
     };
     if let Some(session) = session {
@@ -756,6 +1060,13 @@ pub async fn auth_logout(state: State<'_, AppState>) -> Result<(), String> {
             let _ = api.logout(&session.tokens.refresh_token).await;
         }
         session::clear_tokens(&session.account)?;
+    }
+    {
+        let conn = lock_db(&state)?;
+        session::set_expired(&conn, false)?;
+        storage::pref_set(&conn, "sync_recovery_attempt", "").map_err(|err| err.to_string())?;
+        storage::pref_set(&conn, "sync_cloud_install", "").map_err(|err| err.to_string())?;
+        storage::pref_set(&conn, "sync_cloud_request", "").map_err(|err| err.to_string())?;
     }
     // 保留本地数据与 sync_account：同账户再次登录时不会重复清库。
     state.sync.set_signed_in(false);
@@ -778,7 +1089,10 @@ pub async fn sync_now(state: State<'_, AppState>) -> Result<sync::SyncStateDto, 
 #[tauri::command]
 #[specta::specta]
 pub async fn retry_rejected(state: State<'_, AppState>) -> Result<usize, String> {
-    let count = with_db(&state, |conn| Ok(storage::retry_rejected(conn)?))?;
+    let count = with_db(&state, |conn| {
+        anyhow::ensure!(!session::is_expired(conn), "登录已过期，请先重新登录");
+        storage::retry_rejected(conn)
+    })?;
     if count > 0 {
         if let Ok(outcome) = engine::run_once(&state).await {
             sync::publish(&state, &outcome);

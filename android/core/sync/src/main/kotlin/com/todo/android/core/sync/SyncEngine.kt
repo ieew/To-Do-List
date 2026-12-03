@@ -88,6 +88,8 @@ class SyncEngine @Inject constructor(
         }
     }
 
+    internal suspend fun <T> withRecovery(block: suspend () -> T): T = mutex.withLock { block() }
+
     private suspend fun syncOnce(): SyncState {
         val settings = settingsStore.current()
         var session = sessionManager.load()
@@ -97,13 +99,13 @@ class SyncEngine @Inject constructor(
         if (session == null) {
             return publish(SyncStatus.SIGNED_OUT)
         }
-        publish(SyncStatus.SYNCING, session)
-
-        // ensureFresh 失败返回 null（不再回落到过期令牌），这里直接判定为需要重新登录。
-        session = sessionManager.ensureFresh()
-        if (session == null) {
-            return publish(SyncStatus.AUTH_REQUIRED, error = "登录已过期，请重新登录")
+        if (!session.hasCredentials) {
+            return publish(SyncStatus.AUTH_REQUIRED, session, error = "登录已过期，请重新登录")
         }
+        publish(SyncStatus.SYNCING, session)
+        session = sessionManager.ensureFresh()
+        if (session == null) return publishRefreshFailure()
+
 
         val pushStep = pushAll()
         if (pushStep is Step.Stop) return pushStep.state
@@ -113,6 +115,15 @@ class SyncEngine @Inject constructor(
 
         repairActiveWorkspace()
         return publish(SyncStatus.SYNCED, session, lastSyncedAt = System.currentTimeMillis())
+    }
+
+    private suspend fun publishRefreshFailure(): SyncState {
+        val retained = sessionManager.load()
+        return if (retained?.hasCredentials == true) {
+            publish(SyncStatus.RETRYING, retained, error = "暂时无法刷新登录，请稍后重试")
+        } else {
+            publish(SyncStatus.AUTH_REQUIRED, retained, error = "登录已过期，请重新登录")
+        }
     }
 
     fun cachedToken(): String? = sessionManager.cachedToken()
@@ -140,7 +151,7 @@ class SyncEngine @Inject constructor(
 
             // 每批都重新取会话：上一轮可能刚刷新过令牌。
             val session = sessionManager.ensureFresh()
-                ?: return Step.Stop(publish(SyncStatus.AUTH_REQUIRED, null, error = "登录已过期，请重新登录"))
+                ?: return Step.Stop(publishRefreshFailure())
 
             val request = PushRequest(
                 deviceId = repository.deviceId(),
@@ -195,7 +206,7 @@ class SyncEngine @Inject constructor(
                             }
                             // 刷新也救不回来：只作废 access token，refresh token 留到服务端明确失效为止。
                             sessionManager.invalidateAccess()
-                            return Step.Stop(publish(SyncStatus.AUTH_REQUIRED, session, error = failure.message))
+                            return Step.Stop(publish(SyncStatus.RETRYING, session, error = failure.message))
                         }
 
                         failure.code == "hlc_too_far_ahead" -> {
@@ -288,7 +299,7 @@ class SyncEngine @Inject constructor(
                             }
                         }
                         sessionManager.invalidateAccess()
-                        return Step.Stop(publish(SyncStatus.AUTH_REQUIRED, null, error = failure.message))
+                        return Step.Stop(publish(SyncStatus.RETRYING, null, error = failure.message))
                     }
                     return when {
                         failure.retryable -> {
