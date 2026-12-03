@@ -71,7 +71,7 @@
 - JDK：`.toolchain/jdk`
 - Android SDK：`.toolchain/android-sdk`（platform 37、build-tools 36.0.0）
 - Gradle 缓存：`.toolchain/gradle-home`
-- 签名：`.toolchain/keystore/qianxue.jks`（别名 `qianxue`，密码 `REMOVED_SECRET`，从手机 pull）
+- 签名：`.toolchain/keystore/qianxue.jks`（别名 `qianxue`，密码 `[已移除]`，从手机 pull）
 
 ### 编译
 
@@ -96,7 +96,7 @@ cd ime-plugin && export JAVA_HOME=$PWD/../.toolchain/jdk PATH=$JAVA_HOME/bin:$PA
 cd android/app/build/outputs/apk/release
 zipalign -p -f 4 app-release-unsigned.apk app-aligned.apk   # 名称以实际产物为准
 apksigner sign --ks .toolchain/keystore/qianxue.jks --ks-key-alias qianxue \
-  --ks-pass 'pass:REMOVED_SECRET' --key-pass 'pass:REMOVED_SECRET' --out app-signed.apk app-aligned.apk
+  --ks-pass env:DSH_KEYSTORE_PASS --key-pass env:DSH_KEY_PASS --out app-signed.apk app-aligned.apk
 adb install -r app-signed.apk       # 同签名覆盖安装，保留数据
 ```
 
@@ -117,7 +117,7 @@ adb install -r app-signed.apk       # 同签名覆盖安装，保留数据
 cd server && ../.toolchain/pyenv/bin/python -m pytest tests -q     # 102 项
 ```
 
-- 登录换 JWT：`POST http://127.0.0.1:8001/v1/auth/login`，`{"username":"qianxue","password":"REMOVED_SECRET"}`，token 在 `tokens.access_token`。
+- 登录换 JWT：`POST http://127.0.0.1:8001/v1/auth/login`，`{"username":"qianxue","password":"[已移除]"}`，token 在 `tokens.access_token`。
 
 ## 四、后续阶段的已知坑
 
