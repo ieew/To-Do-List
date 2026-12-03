@@ -220,7 +220,14 @@ export function clearSession() {
 }
 
 export async function signIn({ username, password, inviteCode, register }) {
-  const body = { username, password, device_id: deviceId() };
+  // device_name/platform 让「登录会话」列表和「推送设备」用同一套展示方式。
+  const body = {
+    username,
+    password,
+    device_id: deviceId(),
+    device_name: 'Web 面板',
+    platform: 'web',
+  };
   if (register && inviteCode) body.invite_code = inviteCode;
   const data = await request(register ? '/v1/auth/register' : '/v1/auth/login', {
     method: 'POST',

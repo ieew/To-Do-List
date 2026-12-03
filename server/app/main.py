@@ -95,7 +95,9 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
 
             promoted = await auth_usecase.ensure_bootstrap_admin(services)
             if promoted:
-                logger.warning("已自动提升管理员：%s（可用 TODO_SERVER_BOOTSTRAP_ADMIN 指定用户名）", promoted)
+                logger.warning(
+                    "已自动提升管理员：%s（可用 TODO_SERVER_BOOTSTRAP_ADMIN 指定用户名）", promoted
+                )
         except Exception:  # noqa: BLE001 - 引导失败不应拖垮启动
             logger.exception("管理员引导失败")
         # §4.1：首次升级后从 op_log 回填一次提醒索引（索引非空则跳过，重启幂等）。

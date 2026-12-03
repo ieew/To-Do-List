@@ -67,9 +67,7 @@ def test_foreign_origin_rejected(tmp_path: Path, path: str) -> None:
     app = create_app(_settings(tmp_path))
     with TestClient(app) as tc:
         with pytest.raises((WebSocketDisconnect, WebSocketDenialResponse)):
-            with tc.websocket_connect(
-                path, headers={"origin": "http://evil.example"}
-            ) as websocket:
+            with tc.websocket_connect(path, headers={"origin": "http://evil.example"}) as websocket:
                 websocket.receive_bytes()
 
 
@@ -77,9 +75,7 @@ def test_foreign_origin_rejected(tmp_path: Path, path: str) -> None:
 def test_invalid_ticket_rejected_with_connack(tmp_path: Path, path: str) -> None:
     app = create_app(_settings(tmp_path))
     with TestClient(app) as tc:
-        with tc.websocket_connect(
-            path, headers={"origin": "http://testserver"}
-        ) as websocket:
+        with tc.websocket_connect(path, headers={"origin": "http://testserver"}) as websocket:
             websocket.send_bytes(_connect_packet("unknown-device", "bogus-ticket"))
             assert websocket.receive_bytes() == b"\x20\x02\x00\x05"
 
@@ -118,9 +114,7 @@ def test_sync_signal_delivered(tmp_path: Path, path: str) -> None:
 
             runtime = app.state.services.dsh
             tc.portal.call(
-                functools.partial(
-                    runtime.publish_sync, user_id=user_id, workspaces=[], seq=1
-                )
+                functools.partial(runtime.publish_sync, user_id=user_id, workspaces=[], seq=1)
             )
             # publish_loop 有 150ms 合并窗口，等窗口过去再读推送。
             deadline = time.monotonic() + 3

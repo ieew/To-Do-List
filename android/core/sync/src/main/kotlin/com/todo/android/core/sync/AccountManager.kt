@@ -71,7 +71,12 @@ class AccountManager @Inject constructor(
     suspend fun login(username: String, password: String, serverUrl: String): LoginOutcome {
         serverConfig.update(serverUrl)
         val deviceId = repository.deviceId()
-        return when (val result = apiCall(json) { authApi.login(LoginRequest(username, password, deviceId)) }) {
+        val deviceName = dsh.deviceDisplayName()
+        return when (
+            val result = apiCall(json) {
+                authApi.login(LoginRequest(username, password, deviceId, deviceName, "android"))
+            }
+        ) {
             is ApiResult.Success -> {
                 val body = result.value
                 adopt(body.user, body.tokens, deviceId, body.workspaces.firstOrNull()?.workspaceId)
@@ -95,6 +100,8 @@ class AccountManager @Inject constructor(
             password = password,
             displayName = displayName?.takeIf { it.isNotBlank() },
             deviceId = deviceId,
+            deviceName = dsh.deviceDisplayName(),
+            platform = "android",
             inviteCode = inviteCode?.takeIf { it.isNotBlank() },
         )
         return when (val result = apiCall(json) { authApi.register(request) }) {

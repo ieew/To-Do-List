@@ -26,6 +26,17 @@ from app.infra.security import (
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{3,32}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# 设备名/平台只是展示用：限长并压掉控制字符，避免把不可见内容写进列表。
+DEVICE_NAME_MAX = 48
+PLATFORM_MAX = 24
+
+
+def _clean_device_meta(
+    device_name: str | None, platform: str | None
+) -> tuple[str | None, str | None]:
+    name = " ".join((device_name or "").split())[:DEVICE_NAME_MAX] or None
+    plat = " ".join((platform or "").split())[:PLATFORM_MAX] or None
+    return name, plat
 
 
 def _iso_from_ms(ms: int) -> str:
@@ -86,6 +97,8 @@ async def _issue_tokens(
     *,
     user_id: str,
     device_id: str | None,
+    device_name: str | None = None,
+    platform: str | None = None,
     at_ms: int,
     family_id: str | None = None,
     next_refresh: str | None = None,
@@ -104,15 +117,17 @@ async def _issue_tokens(
     await conn.execute(
         """
         INSERT INTO refresh_tokens (
-            token_id, family_id, user_id, device_id, token_hash,
+            token_id, family_id, user_id, device_id, device_name, platform, token_hash,
             issued_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             token_id,
             family,
             user_id,
             device_id,
+            device_name,
+            platform,
             sha256_hex(raw_refresh),
             at_ms,
             refresh_expires_at,
@@ -178,6 +193,7 @@ def _clean_register(payload: RegisterRequest, services: Services) -> dict[str, A
     device_id = (payload.device_id or "").strip() or None
     if device_id is not None and len(device_id) > 64:
         raise AppError("invalid_value", message="device_id 最长 64 字符")
+    device_name, platform = _clean_device_meta(payload.device_name, payload.platform)
 
     return {
         "username": username,
@@ -185,6 +201,8 @@ def _clean_register(payload: RegisterRequest, services: Services) -> dict[str, A
         "display_name": display_name,
         "workspace_name": workspace_name,
         "device_id": device_id,
+        "device_name": device_name,
+        "platform": platform,
         "password": payload.password,
         "invite_code": payload.invite_code,
     }
@@ -207,8 +225,7 @@ async def _consume_invite(
     if row["expires_at"] is not None and int(row["expires_at"]) <= at_ms:
         raise AppError("invite_expired")
     cursor = await conn.execute(
-        "UPDATE invite_codes SET used_by = ?, used_at = ? "
-        "WHERE code_id = ? AND used_at IS NULL",
+        "UPDATE invite_codes SET used_by = ?, used_at = ? WHERE code_id = ? AND used_at IS NULL",
         (user_id, at_ms, row["code_id"]),
     )
     if cursor.rowcount == 0:
@@ -267,7 +284,13 @@ async def register(services: Services, payload: RegisterRequest) -> dict[str, An
             now_ms=at_ms,
         )
         _, tokens = await _issue_tokens(
-            conn, services, user_id=user_id, device_id=clean["device_id"], at_ms=at_ms
+            conn,
+            services,
+            user_id=user_id,
+            device_id=clean["device_id"],
+            device_name=clean["device_name"],
+            platform=clean["platform"],
+            at_ms=at_ms,
         )
         row = await fetch_user(conn, user_id)
         assert row is not None
@@ -294,10 +317,17 @@ async def login(services: Services, payload: LoginRequest) -> dict[str, Any]:
 
     at_ms = now_ms()
     device_id = (payload.device_id or "").strip() or None
+    device_name, platform = _clean_device_meta(payload.device_name, payload.platform)
 
     async def txn(conn: aiosqlite.Connection) -> dict[str, Any]:
         _, tokens = await _issue_tokens(
-            conn, services, user_id=row["user_id"], device_id=device_id, at_ms=at_ms
+            conn,
+            services,
+            user_id=row["user_id"],
+            device_id=device_id,
+            device_name=device_name,
+            platform=platform,
+            at_ms=at_ms,
         )
         return tokens
 
@@ -368,6 +398,8 @@ async def refresh(services: Services, payload: RefreshRequest) -> dict[str, Any]
             services,
             user_id=row["user_id"],
             device_id=row["device_id"],
+            device_name=row["device_name"] if "device_name" in row.keys() else None,
+            platform=row["platform"] if "platform" in row.keys() else None,
             at_ms=at_ms,
             family_id=row["family_id"],
             next_refresh=next_refresh if device_id == row["device_id"] else None,
@@ -430,21 +462,30 @@ async def capabilities(services: Services, user_id: str) -> dict[str, Any]:
 
 
 async def sessions(services: Services, user_id: str) -> dict[str, Any]:
-    """按刷新令牌家族聚合的登录会话（最近 50 个）。"""
+    """按刷新令牌家族聚合的登录会话（最近 50 个）。
+
+    设备名优先用登录时客户端上报的值；旧会话没有上报时回退到同 id 的推送设备名，
+    让 Web 面板里的「登录会话」和「推送设备」用同一套展示方式。
+    """
     at_ms = now_ms()
     async with services.read.acquire() as conn:
         cursor = await conn.execute(
             """
-            SELECT family_id,
-                   MAX(device_id) AS device_id,
-                   MIN(issued_at) AS created_at,
-                   MAX(issued_at) AS last_used_at,
-                   MAX(expires_at) AS expires_at,
-                   SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? THEN 1 ELSE 0 END) AS active
-            FROM refresh_tokens
-            WHERE user_id = ?
-            GROUP BY family_id
-            ORDER BY MAX(issued_at) DESC
+            SELECT rt.family_id,
+                   MAX(rt.device_id) AS device_id,
+                   MAX(COALESCE(rt.device_name, d.name)) AS device_name,
+                   MAX(COALESCE(rt.platform, d.platform)) AS platform,
+                   MIN(rt.issued_at) AS created_at,
+                   MAX(rt.issued_at) AS last_used_at,
+                   MAX(rt.expires_at) AS expires_at,
+                   SUM(CASE WHEN rt.revoked_at IS NULL AND rt.expires_at > ?
+                            THEN 1 ELSE 0 END) AS active
+            FROM refresh_tokens rt
+            LEFT JOIN dsh_devices d
+                   ON d.device_id = rt.device_id AND d.user_id = rt.user_id
+            WHERE rt.user_id = ?
+            GROUP BY rt.family_id
+            ORDER BY MAX(rt.issued_at) DESC
             LIMIT 50
             """,
             (at_ms, user_id),
@@ -456,6 +497,8 @@ async def sessions(services: Services, user_id: str) -> dict[str, Any]:
             {
                 "family_id": row["family_id"],
                 "device_id": row["device_id"],
+                "device_name": row["device_name"],
+                "platform": row["platform"],
                 "created_at": _iso_from_ms(int(row["created_at"])),
                 "last_used_at": _iso_from_ms(int(row["last_used_at"])),
                 "expires_at": _iso_from_ms(int(row["expires_at"])),
