@@ -683,6 +683,9 @@ pub async fn auth_register(
         email: normalize_optional(email),
         display_name: normalize_optional(display_name),
         device_id: Some(device),
+        // 注册时也带上设备名，登录会话列表才能显示电脑名而不是随机 id。
+        device_name: std::env::var("COMPUTERNAME").ok(),
+        platform: Some("windows".to_string()),
         workspace_name: normalize_optional(workspace_name),
         invite_code: normalize_optional(invite_code),
     };

@@ -314,15 +314,22 @@ async function mountDevices(container) {
     }
     sessionsCard.innerHTML = `
       <table class="table">
-        <thead><tr><th>设备</th><th>创建时间</th><th>最近使用</th><th>过期时间</th><th></th></tr></thead>
+        <thead><tr><th>设备</th><th>平台</th><th>最近使用</th><th>过期时间</th><th></th></tr></thead>
         <tbody>
           ${sessions
             .slice(0, 20)
-            .map(
-              (s) => `
+            .map((s) => {
+              // 与「推送设备」同一套展示：可读名做主行，设备 id 做小字，平台单列。
+              const id = s.device_id || '';
+              const name = s.device_name || id || '未知设备';
+              return `
             <tr>
-              <td class="mono">${escapeHtml(s.device_id || '未知设备')}</td>
-              <td>${escapeHtml(fmtDateTime(s.created_at))}</td>
+              <td>
+                ${escapeHtml(name)}
+                ${id && id === deviceId() ? '<span class="badge">本机</span>' : ''}
+                ${id && id !== name ? `<div class="row-sub mono">${escapeHtml(id)}</div>` : ''}
+              </td>
+              <td>${escapeHtml(s.platform || '—')}</td>
               <td>${escapeHtml(fmtRelative(s.last_used_at))}</td>
               <td>${escapeHtml(fmtDateTime(s.expires_at))}</td>
               <td style="text-align:right">${
@@ -330,8 +337,8 @@ async function mountDevices(container) {
                   ? `<button class="btn btn-sm btn-danger" data-revoke-session="${escapeHtml(s.family_id)}" type="button">吊销</button>`
                   : ''
               }</td>
-            </tr>`,
-            )
+            </tr>`;
+            })
             .join('')}
         </tbody>
       </table>${

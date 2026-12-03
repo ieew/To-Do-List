@@ -126,6 +126,8 @@ data class RegisterRequest(
     val email: String? = null,
     @SerialName("display_name") val displayName: String? = null,
     @SerialName("device_id") val deviceId: String? = null,
+    @SerialName("device_name") val deviceName: String? = null,
+    val platform: String? = null,
     @SerialName("workspace_name") val workspaceName: String? = null,
     @SerialName("invite_code") val inviteCode: String? = null,
 )
@@ -142,6 +144,8 @@ data class LoginRequest(
     val username: String,
     val password: String,
     @SerialName("device_id") val deviceId: String,
+    @SerialName("device_name") val deviceName: String? = null,
+    val platform: String? = null,
 )
 
 @Serializable

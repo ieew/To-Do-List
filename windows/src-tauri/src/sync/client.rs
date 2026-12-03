@@ -85,6 +85,10 @@ pub struct RegisterBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_code: Option<String>,
@@ -312,6 +316,9 @@ impl Api {
             "username": username,
             "password": password,
             "device_id": device_id,
+            // 与推送设备同名：设备列表里看到的名字应是电脑名而不是随机 id。
+            "device_name": std::env::var("COMPUTERNAME").ok(),
+            "platform": "windows",
         })))
         .await
     }

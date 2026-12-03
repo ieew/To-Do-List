@@ -790,6 +790,9 @@ class DshManager @Inject constructor(
             .contains(DshContract.IME_HOST_PACKAGE)
     }.getOrDefault(false)
 
+    /** 登录会话展示用的设备名：与推送设备注册时用同一来源，避免面板里出现随机 id。 */
+    fun deviceDisplayName(): String = androidDeviceName()
+
     private fun androidDeviceName(): String =
         (Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             ?: android.os.Build.MODEL ?: "Android").take(48)

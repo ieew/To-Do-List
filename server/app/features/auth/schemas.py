@@ -17,6 +17,9 @@ class RegisterRequest(_StrictModel):
     email: str | None = None
     display_name: str | None = None
     device_id: str | None = None
+    # 登录会话展示用：设备名（如电脑名、手机型号）与平台标识（windows/android/web）。
+    device_name: str | None = None
+    platform: str | None = None
     workspace_name: str | None = None
     # 邀请制注册：空库（无任何用户）时免码，其余情况必须提供。
     invite_code: str | None = None
@@ -26,6 +29,8 @@ class LoginRequest(_StrictModel):
     username: str
     password: str
     device_id: str | None = None
+    device_name: str | None = None
+    platform: str | None = None
 
 
 class RefreshRequest(_StrictModel):
@@ -96,6 +101,9 @@ class CapabilitiesResponse(_StrictModel):
 class SessionOut(_StrictModel):
     family_id: str
     device_id: str | None
+    # 可读设备名与平台：登录时由客户端上报，旧会话回退到同名推送设备。
+    device_name: str | None = None
+    platform: str | None = None
     created_at: str
     last_used_at: str
     expires_at: str
