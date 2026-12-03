@@ -755,9 +755,9 @@ async def test_clip_persisted_when_enabled(tmp_path: Path) -> None:
 async def test_web_page_served(client: AsyncClient) -> None:
     redirect = await client.get("/dsh", follow_redirects=False)
     assert redirect.status_code in (301, 302, 307, 308)
-    assert redirect.headers["location"] == "/panel/"
+    assert redirect.headers["location"] == "/"
 
-    page = await client.get("/panel/")
+    page = await client.get("/")
     assert page.status_code == 200
     assert page.headers["content-type"].startswith("text/html")
     assert "static/core.js" in page.text

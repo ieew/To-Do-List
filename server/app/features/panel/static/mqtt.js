@@ -1,6 +1,6 @@
 /* 最小 MQTT 3.1.1 over WebSocket 客户端：只做面板需要的 CONNECT/SUBSCRIBE/PUBLISH/PING。
  *
- * 走服务端同源的 /panel/mqtt 桥（Starlette WebSocket → amqtt external listener），
+ * 走服务端同源的 /mqtt 桥（Starlette WebSocket → amqtt external listener），
  * 鉴权沿用 dsh 设备票据：username=device_id、password=ticket。
  */
 import { api, deviceId } from './core.js';
@@ -209,7 +209,7 @@ export function createChannel({ onState, onMessage, onError }) {
     ticket = endpoint.ticket || '';
     topicIn = endpoint.mqtt.topic_in || '';
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${scheme}//${location.host}/panel/mqtt`;
+    const url = `${scheme}//${location.host}/mqtt`;
     let ws;
     try {
       ws = new WebSocket(url, 'mqtt');

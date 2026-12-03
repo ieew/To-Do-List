@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -26,20 +26,23 @@ def _index() -> FileResponse:
     return FileResponse(INDEX, media_type="text/html; charset=utf-8")
 
 
-@router.get("/panel", include_in_schema=False)
-@router.get("/panel/", include_in_schema=False)
-@router.get("/panel/index.html", include_in_schema=False)
+@router.get("/", include_in_schema=False)
 async def panel_index() -> FileResponse:
     return _index()
 
 
+@router.get("/panel", include_in_schema=False)
+@router.get("/panel/", include_in_schema=False)
+@router.get("/panel/index.html", include_in_schema=False)
 @router.get("/dsh", include_in_schema=False)
 @router.get("/dsh/", include_in_schema=False)
 @router.get("/dsh/index.html", include_in_schema=False)
-async def legacy_panel() -> RedirectResponse:
-    """旧的单文件 dsh-kit 页面已由 /panel/ 取代。"""
-    return RedirectResponse(url="/panel/", status_code=302)
+async def legacy_panel(request: Request) -> RedirectResponse:
+    query = request.url.query
+    return RedirectResponse(url=f"/?{query}" if query else "/", status_code=302)
 
 
 def mount_static(app: FastAPI) -> None:
-    app.mount("/panel/static", StaticFiles(directory=str(STATIC_DIR)), name="panel-static")
+    assets = StaticFiles(directory=str(STATIC_DIR))
+    app.mount("/static", assets, name="panel-static")
+    app.mount("/panel/static", assets, name="legacy-panel-static")
