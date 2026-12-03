@@ -36,7 +36,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 | `TODO_SERVER_ADMIN_TOKEN` | 空 | `/v1/admin/backup` 的运维令牌；空 = 关闭该入口（面板管理员 JWT 不受影响） |
 | `TODO_SERVER_BOOTSTRAP_ADMIN` | 空 | 启动时若无管理员，把该用户名提升为管理员；留空则提升最早注册的用户 |
 | `TODO_SERVER_ACCESS_TTL_MINUTES` | 30 | 访问令牌有效期 |
-| `TODO_SERVER_REFRESH_TTL_DAYS` | 30 | 刷新令牌有效期（每次刷新轮换） |
+| `TODO_SERVER_REFRESH_TTL_DAYS` | 30 | 刷新令牌有效期，最低 15 天（每次成功轮换重新计时） |
 | `TODO_SERVER_MAX_OPS_PER_PUSH` | 500 | 单次 push 上限 |
 | `TODO_SERVER_HLC_MAX_FUTURE_MS` | 300000 | 时钟超前阈值 |
 | `TODO_SERVER_SNAPSHOT_EVERY_OPS` | 500 | 自动快照间隔；0 关闭 |

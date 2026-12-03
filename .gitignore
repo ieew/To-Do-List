@@ -36,3 +36,9 @@ android/core/domain/src/test/resources/testvectors/
 
 # 记忆插件数据
 .dsh-meow/
+
+# Linux 交叉编译 Windows 的缓存和产物
+/windows/.cross-win64-cache/
+/windows/out-win64/
+/android/out-linux/
+/ime-plugin/out-linux/

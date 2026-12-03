@@ -88,9 +88,10 @@ async def _issue_tokens(
     device_id: str | None,
     at_ms: int,
     family_id: str | None = None,
+    next_refresh: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     settings = services.settings
-    raw_refresh = new_opaque_token()
+    raw_refresh = next_refresh or new_opaque_token()
     token_id = new_id("rt")
     family = family_id or new_id("rtf")
     access_token, access_expires_at = create_access_token(
@@ -310,6 +311,12 @@ async def refresh(services: Services, payload: RefreshRequest) -> dict[str, Any]
     at_ms = now_ms()
     token_hash = sha256_hex(payload.refresh_token)
     device_id = (payload.device_id or "").strip() or None
+    # 同一续期请求可重建相同的后继令牌，数据库仍只保存令牌哈希。
+    next_refresh = (
+        sha256_hex(f"todo-refresh-v1:{payload.refresh_token}:{payload.retry_id}")
+        if device_id and payload.retry_id
+        else None
+    )
 
     async def txn(conn: aiosqlite.Connection) -> dict[str, Any] | None:
         cursor = await conn.execute(
@@ -319,7 +326,31 @@ async def refresh(services: Services, payload: RefreshRequest) -> dict[str, Any]
         await cursor.close()
         if row is None:
             return None
+        if device_id and row["device_id"] and device_id != row["device_id"]:
+            return None
         if row["used_at"] is not None or row["revoked_at"] is not None:
+            if next_refresh and device_id == row["device_id"] and row["replaced_by"]:
+                async with conn.execute(
+                    "SELECT * FROM refresh_tokens WHERE token_id = ?",
+                    (row["replaced_by"],),
+                ) as successor_cursor:
+                    successor = await successor_cursor.fetchone()
+                if successor and successor["token_hash"] == sha256_hex(next_refresh):
+                    if successor["revoked_at"] is not None or successor["expires_at"] <= at_ms:
+                        return None
+                    access_token, access_expires_at = create_access_token(
+                        services.settings.jwt_secret,
+                        row["user_id"],
+                        ttl_minutes=services.settings.access_ttl_minutes,
+                        now_ms=at_ms,
+                    )
+                    return {
+                        "token_type": "Bearer",
+                        "access_token": access_token,
+                        "access_expires_at": access_expires_at,
+                        "refresh_token": next_refresh,
+                        "refresh_expires_at": successor["expires_at"],
+                    }
             # 家族复用视为泄露：吊销整族后返回失败。
             await conn.execute(
                 """
@@ -331,8 +362,6 @@ async def refresh(services: Services, payload: RefreshRequest) -> dict[str, Any]
             return None
         if int(row["expires_at"]) <= at_ms:
             return None
-        if device_id and row["device_id"] and device_id != row["device_id"]:
-            return None
 
         new_token_id, tokens = await _issue_tokens(
             conn,
@@ -341,6 +370,7 @@ async def refresh(services: Services, payload: RefreshRequest) -> dict[str, Any]
             device_id=row["device_id"],
             at_ms=at_ms,
             family_id=row["family_id"],
+            next_refresh=next_refresh if device_id == row["device_id"] else None,
         )
         await conn.execute(
             "UPDATE refresh_tokens SET used_at = ?, revoked_at = ?, replaced_by = ? "
@@ -363,7 +393,8 @@ async def logout(services: Services, payload: RefreshRequest) -> None:
         await conn.execute(
             """
             UPDATE refresh_tokens SET revoked_at = ?
-            WHERE token_hash = ? AND revoked_at IS NULL
+            WHERE family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = ?)
+              AND revoked_at IS NULL
             """,
             (at_ms, token_hash),
         )

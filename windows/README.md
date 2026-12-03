@@ -27,6 +27,29 @@
 
 Windows 验收：用 `npm run tauri:dev` 启动桌面应用，新建任务并粘贴一张截图、导入一张图片，再从资源管理器复制 PDF 和本地图片文件并粘贴到任务。确认后两项是文件路径，不是导入的图片附件。退出并重启应用，在详情中确认缩略图或文件图标仍能显示，单击截图应启动默认图片查看器，单击 PDF 应启动其默认程序。再移走 PDF 并点击原条目，确认界面提示打不开；添加 `.lnk` 路径并点击，确认不会启动快捷方式。
 
+## 在 Linux 上生成 Windows 安装包
+
+在仓库根目录运行 `bash windows/build-linux.sh`。脚本直接使用本机 Node.js、npm、Rust（含 `x86_64-pc-windows-msvc` 标准库）、`cargo-xwin`、LLVM 和项目中已安装的 npm 依赖；打包还需要 `makensis`。不使用 Docker，也不自动安装工具或执行 `npm ci`。缺少工具会逐项提示并退出；构建工具仍可能联网获取 SDK 或依赖。
+
+- 默认产出未签名的 Windows x64 NSIS 安装包，位于 `windows/out-win64/`。目标电脑缺少 WebView2 时，安装器需要联网下载。
+- 只编译应用、不生成安装器：`bash windows/build-linux.sh --exe-only`。裸 EXE 要求目标电脑已有 WebView2。
+- 自定义产物目录：`TODO_WINDOWS_OUTPUT=/path/to/output bash windows/build-linux.sh`。编译使用当前工作区源码（包含尚未提交的修改）。
+
+### 使用已下载的 Docker 镜像构建
+
+运行 `bash windows/build-docker.sh`（可加 `--exe-only`）。脚本只使用 Docker 本地镜像，缺少默认镜像 `todo-windows-cross:bookworm-xwin0.22` 时会列出名称并退出。若已取得镜像归档，可自行运行 `docker load -i <镜像归档>`；若已有其他兼容的 `linux/amd64` 工具链镜像，可设置 `TODO_WINDOWS_DOCKER_IMAGE` 指定它。
+
+要由脚本先构建工具链镜像，再构建客户端，请显式传入 `--build-image`：
+
+```bash
+bash windows/build-docker.sh --build-image
+bash windows/build-docker.sh --build-image --exe-only
+```
+
+Rust 和 Node 基础镜像默认分别为 `rust:1-bookworm` 和 `node:24-bookworm`。如果 Docker Hub 加速站返回 `401 Unauthorized`，可设置 `TODO_WINDOWS_RUST_BASE_IMAGE` 和 `TODO_WINDOWS_NODE_BASE_IMAGE`，分别指向能访问的非 Docker Hub 仓库中的兼容镜像（两者都需要 `linux/amd64`）。仓库需要认证时，请先自行登录该仓库。
+
+`--build-image` 会执行 Docker 构建（可复用构建缓存），可能联网获取基础镜像；不传该参数时不会自动创建或下载镜像。两种模式启动容器时都禁止拉取镜像，但容器内的 npm、Cargo 和 cargo-xwin 仍可能联网获取项目依赖或 Windows SDK。产物目录与本机构建脚本相同。
+
 ## 快速查看
 
 ### 方式一：浏览器预览（最快）

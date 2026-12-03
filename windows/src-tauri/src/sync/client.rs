@@ -293,10 +293,12 @@ impl Api {
         &self,
         refresh_token: &str,
         device_id: &str,
+        retry_id: &str,
     ) -> Result<RefreshResponse, ApiError> {
         self.send(self.http.post(self.url("/auth/refresh")).json(&json!({
             "refresh_token": refresh_token,
             "device_id": device_id,
+            "retry_id": retry_id,
         })))
         .await
     }

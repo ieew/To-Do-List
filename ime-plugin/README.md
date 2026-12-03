@@ -31,6 +31,18 @@ ime-plugin/
 └── build/ out/                   构建产物（git 忽略）
 ```
 
+## Linux 快速构建
+
+在仓库根目录运行：
+
+```bash
+bash ime-plugin/build-linux.sh                # 使用本机工具
+bash ime-plugin/build-docker.sh               # 仅使用本地工具链镜像
+bash ime-plugin/build-docker.sh --build-image # 先构建镜像，再编译插件
+```
+
+产物是 `ime-plugin/out-linux/dsh-kit.dex`（不是 APK），可通过 `TODO_IME_OUTPUT` 自定义目录。本机构建可通过 `AJAR` 和 `R8` 指定已有的 Android SDK `android.jar` 和 D8 JAR。Docker 默认使用 `todo-ime-build:local`，可通过 `TODO_IME_DOCKER_IMAGE` 覆盖。缺少镜像时只提示并退出；显式传入 `--build-image` 才可能下载基础镜像。
+
 ## 构建
 
 依赖：
