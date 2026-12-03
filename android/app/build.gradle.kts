@@ -53,9 +53,9 @@ android {
                 null
             }
             storeFile = rootProject.file(System.getenv("DSH_KEYSTORE") ?: fromProps ?: fallback)
-            storePassword = System.getenv("DSH_KEYSTORE_PASS") ?: "Fw34r@3468"
+            storePassword = System.getenv("DSH_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
             keyAlias = System.getenv("DSH_KEY_ALIAS") ?: "qianxue"
-            keyPassword = System.getenv("DSH_KEY_PASS") ?: "Fw34r@3468"
+            keyPassword = System.getenv("DSH_KEY_PASS")?.takeIf { it.isNotBlank() }
         }
     }
 

@@ -107,9 +107,11 @@ SHA-256: 47:37:B2:F7:22:C4:81:75:46:3E:60:9A:A7:24:BA:3F:7F:BE:39:06:A1:90:E6:F9
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
 | `DSH_KEYSTORE` | keystore 绝对路径或相对项目根的路径 | `/storage/emulated/0/MT2/keystore/qianxue.jks` |
-| `DSH_KEYSTORE_PASS` | store 密码 | 见 `build.gradle.kts` |
+| `DSH_KEYSTORE_PASS` | store 密码 | 无，签名构建时通过环境变量提供 |
 | `DSH_KEY_ALIAS` | 别名 | `qianxue` |
-| `DSH_KEY_PASS` | key 密码 | 同 store 密码 |
+| `DSH_KEY_PASS` | key 密码 | 无，签名构建时通过环境变量提供 |
+
+请通过本地凭据管理器或 CI 密钥注入密码，不要写进仓库、构建日志或分发目录。
 
 也可以写在 `android/local.properties`（不进 git）：
 
