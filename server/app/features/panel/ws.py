@@ -42,6 +42,7 @@ async def _deny(websocket: WebSocket, status_code: int, *, code: int = 1008) -> 
         await websocket.close(code=code)
 
 
+@router.websocket("/mqtt")
 @router.websocket("/panel/mqtt")
 async def mqtt_over_websocket(websocket: WebSocket) -> None:
     if not _same_origin(websocket.headers.get("origin"), websocket.headers.get("host")):

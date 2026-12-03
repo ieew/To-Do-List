@@ -89,8 +89,8 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 | GET | `/v1/dsh/pull` | 该设备未确认的消息（`since` + `limit` 分页） |
 | POST | `/v1/dsh/ack` | 逐设备确认，幂等 |
 | GET | `/v1/dsh/state` | broker 连接数、待投条数、发布队列深度 |
-| GET | `/panel/` | **Web 面板**：待办、通知、剪贴板、收件箱、设备列表、令牌、管理 |
-| GET | `/panel/mqtt` | 面板用的同源 MQTT over WebSocket（标准 MQTT 3.1.1，子协议 `mqtt`） |
+| GET | `/` | **Web 面板**：待办、通知、剪贴板、收件箱、设备列表、令牌、管理 |
+| GET | `/mqtt` | 面板用的同源 MQTT over WebSocket（标准 MQTT 3.1.1，子协议 `mqtt`） |
 
 ## 开发与验证
 
@@ -121,18 +121,19 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 
 ### Web 面板
 
-服务端自带的多页面板：`http://<host>:8000/panel/`（登录用待办账号，注册需邀请码）。
+服务端自带的多页面板：`http://<host>:8000/`（登录用待办账号，注册需邀请码）。
 
 - **待办**：在线读投影（`GET /v1/projections/{ws}`）、写 `POST /v1/sync/push`；默认只展示最近 5 个已完成任务，
-  点「加载更多」每次 +5。变更靠 MQTT 推送（同源 `/panel/mqtt`，不轮询），断线重连/页面重新可见时补拉一次。
+  点「加载更多」每次 +5。变更靠 MQTT 推送（同源 `/mqtt`，不轮询），断线重连/页面重新可见时补拉一次。
 - **通知 / 剪贴板**：标题正文 + 0–7 级滑杆，或直接发剪贴板；目标可选「全部设备」或某台设备。
 - **收件箱**：面板注册一个 `platform=web` 的设备，拉取并自动 `ACK`，MQTT 收到新消息时自动刷新。
 - **设备列表**：推送设备与登录会话合并成一个列表；只显示未吊销的设备与仍然有效的会话，吊销后立即从列表消失。
 - **长期令牌**：可设权限范围（仅通知 / 仅剪贴板 / 两者），明文只在创建时显示一次。
 - **管理**（仅管理员）：服务器概览、用户禁用/设管理员、邀请码生成与撤销、立即备份。
 
-页面是同源静态文件（`server/app/features/panel/static/`，入口 `/panel/`），不需要额外起服务，也不需要配 CORS。
-旧 `/dsh/` 地址会 302 到 `/panel/`。
+页面与 API 同源，入口为 `/`，资源位于 `/static/`，无需额外服务或 CORS 配置。
+旧 `/panel/` 和 `/dsh/` 入口会 302 到 `/`；旧资源路径 `/panel/static/` 和旧连接路径 `/panel/mqtt` 仍可用。
+若反向代理限制路径，请放行 `/`、`/static/` 及支持 WebSocket 升级的 `/mqtt`。
 
 ## dsh 推送通道
 

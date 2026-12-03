@@ -199,10 +199,10 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         return JSONResponse(status_code=500, content={"error": error_payload("internal_error")})
 
     app.include_router(v1_router)
-    # Web 面板（/panel/）：静态页面 + 旧 /dsh/ 跳转
+    # Web 面板（/）：静态页面 + 旧入口跳转
     app.include_router(panel_page_router)
     mount_panel_static(app)
-    # Web 面板的 MQTT over WebSocket 桥（/panel/mqtt），同源、同端口
+    # Web 面板的 MQTT over WebSocket 桥（/mqtt），同源、同端口
     app.include_router(panel_ws_router)
     return app
 

@@ -1242,13 +1242,13 @@ Content-Type: application/json
 
 面板是服务端托管的静态 SPA：
 
-- `GET /panel/`、`/panel/index.html` 返回面板入口；`/panel/static/*` 是 JS/CSS；
-- 旧入口 `GET /dsh`、`/dsh/`、`/dsh/index.html` 一律 `302` 到 `/panel/`；
+- `GET /` 返回面板入口；`/static/*` 提供 JS/CSS；
+- 旧 `/panel`、`/panel/`、`/panel/index.html` 和对应的 `/dsh` 入口均 `302` 到 `/`，保留查询参数；旧 `/panel/static/*` 与 `/panel/mqtt` 仍可用；
 - 登录沿用 §4（含邀请码）；登录后在浏览器 `localStorage` 保存 `panel.refresh`、`panel.device`、`panel.workspace`。
 
-### 18.1 同源 MQTT over WebSocket：`GET /panel/mqtt`
+### 18.1 同源 MQTT over WebSocket：`GET /mqtt`
 
-不新开端口：面板用 `wss://<同源主机>/panel/mqtt` 连同一个 FastAPI 进程，服务端把 WebSocket
+不新开端口：面板用 `wss://<同源主机>/mqtt` 连同一个 FastAPI 进程，服务端把 WebSocket
 桥接给内嵌 MQTT broker 的 `external` listener（amqtt `Broker.external_connected`）。
 
 - 子协议：`mqtt`（浏览器 `new WebSocket(url, 'mqtt')`）。
