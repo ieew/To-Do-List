@@ -25,7 +25,56 @@ fn main() {
     if let Err(error) = prepare_ascii_icons() {
         println!("cargo:warning=无法准备 ASCII 图标路径: {error}");
     }
-    tauri_build::build()
+    let mut attributes = tauri_build::Attributes::new();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    {
+        println!("cargo:rerun-if-changed=windows-gnu.manifest");
+        attributes = attributes.windows_attributes(
+            tauri_build::WindowsAttributes::new()
+                .app_manifest(include_str!("windows-gnu.manifest")),
+        );
+        configure_gnu_manifest().expect("无法配置 Windows GNU 应用清单");
+    }
+    if let Err(error) = tauri_build::try_build(attributes) {
+        panic!("Tauri 构建配置失败: {error:#}");
+    }
+}
+
+fn configure_gnu_manifest() -> Result<(), Box<dyn std::error::Error>> {
+    // WinLibs 在 endfile 中额外加入默认清单。只移除此项，保留工具链的其余链接规则。
+    const DEFAULT_MANIFEST: &str = "%{!shared:%:if-exists(default-manifest.o%s)}";
+    println!("cargo:rerun-if-env-changed=RUSTC_LINKER");
+    let linker = env::var_os("RUSTC_LINKER").unwrap_or_else(|| "gcc".into());
+    let output = std::process::Command::new(linker)
+        .arg("-dumpspecs")
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "无法读取 GCC 链接规则: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let specs = String::from_utf8(output.stdout)?;
+    let endfile = specs
+        .lines()
+        .skip_while(|line| *line != "*endfile:")
+        .nth(1)
+        .ok_or("缺少 GCC endfile 链接规则")?;
+    if endfile.contains(DEFAULT_MANIFEST) {
+        let path = Path::new(&env::var_os("OUT_DIR").ok_or("缺少 OUT_DIR")?)
+            .join("todo-no-default-manifest.specs");
+        fs::write(
+            &path,
+            format!("*endfile:\n{}\n\n", endfile.replace(DEFAULT_MANIFEST, "")),
+        )?;
+        println!(
+            "cargo:rustc-link-arg-bin=todo-windows=-specs={}",
+            path.display()
+        );
+    }
+    Ok(())
 }
 
 fn prepare_ascii_icons() -> Result<(), String> {
