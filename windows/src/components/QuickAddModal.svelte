@@ -605,15 +605,13 @@
     font-size: var(--text-sm);
   }
 
-  /* 备注吃掉表单剩余高度，窗口底部不留空白 */
+  /* 备注可填充剩余空间，但不能缩到让输入框溢出并盖住附件。 */
   .notes-row {
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
   }
 
   .notes-row .field-textarea {
     flex: 1;
-    height: 100%;
     min-height: 76px;
     resize: none;
   }
