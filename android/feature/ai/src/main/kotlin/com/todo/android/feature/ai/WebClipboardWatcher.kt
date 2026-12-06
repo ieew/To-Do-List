@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import com.todo.android.core.ai.ClipboardCandidate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.coroutines.coroutineContext
@@ -20,6 +21,10 @@ private const val POLL_INTERVAL_MS = 900L
  *
  * 只在用户主动发起一次桥接会话时开启（点了「复制提示词」之后），离开网页标签页就关掉，
  * 不会在后台长期读剪贴板。
+ *
+ * 这里只做「按节奏读剪贴板」这一件 Android 专属的事；
+ * 什么内容算候选、同一条会不会重复触发，全部由 [ClipboardCandidate] 判定——
+ * 那是纯业务规则，放在 core:ai，按 `安卓端设计文档.md` 不得下沉到 feature 层。
  *
  * @param armed 是否处于「等 AI 回复」状态；false 时完全不读剪贴板
  * @param onCandidate 读到疑似意图 JSON 时回调（原始文本）

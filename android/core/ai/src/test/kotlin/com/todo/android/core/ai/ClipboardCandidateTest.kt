@@ -1,4 +1,4 @@
-package com.todo.android.feature.ai
+﻿package com.todo.android.core.ai
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

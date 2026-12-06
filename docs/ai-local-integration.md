@@ -45,6 +45,10 @@
   - 「仅复制」：只复制提示词；
   - 「从剪贴板粘贴并解析」：读取模型输出并立即解析；
   - 手动粘贴文本框与「解析并预览」作为兜底。
+- **剪贴板暂存**：进入网页通道时把用户原剪贴板暂存并清空，关闭面板或切回 API 直连时还原。
+  状态机与读写全部在 Rust（`src-tauri/src/dsh/clipboard.rs`，命令 `clipboard_stash_begin` / `_end` / `_active`），
+  前端只调命令并展示结果——按 `windows-frontend-spec.md` 第三节，业务逻辑不进前端。
+  暂存内容只存内存、不落盘、不参与同步；读不到或清不掉时回滚为未隔离并提示「剪贴板隔离未生效」。
 
 #### 2.2.2 Android（内嵌 WebView）
 
@@ -56,13 +60,18 @@
   - 触发条件三者同时满足：已在本次会话点过「复制提示词」（armed）、内容长度在 32–200000 之间、含 `operations` / `tasks` / `create_task` 等关键字、且与上次处理的文本签名不同。
   - 解析出 0 条操作时**完全静默**，不弹提示，只是停止等待。
   - 离开网页标签页或关闭 AI 助手即停止监听，不在后台读剪贴板。
+  - 判定规则（`ClipboardCandidate`）放在 **`core:ai`**，不依赖 Android 或 Compose；
+    `feature:ai` 的 `WebClipboardWatcher` 只负责按节奏读剪贴板。按 `安卓端设计文档.md`
+    的依赖方向，业务判定不得落在 feature 层。
 - 网页通道写入的 op 记 `model="deepseek-web"`。
 
 #### 2.2.3 记住上次使用的通道
 
 - 两端都持久化「上次用的是 API 直连还是网页版桥接」，再打开 AI 助手直接落到该页。
 - Android 存在 `AppSettings.aiChannel`（`api` / `web`，随设置备份一同导出，但 WebView 登录态不随备份迁移）。
-- Windows 存在 `localStorage` 的 `todo.aiMode`。
+- Windows 存在 Rust 侧 `preferences` 表的 `ai_channel` 键（命令 `ai_channel_get` / `ai_channel_set`）。
+  `windows-frontend-spec.md` 规定前端持久化只允许纯 UI 偏好白名单（当前仅 `todo.theme`），
+  因此**不能**放 `localStorage`。
 
 ## 三、输出 schema
 

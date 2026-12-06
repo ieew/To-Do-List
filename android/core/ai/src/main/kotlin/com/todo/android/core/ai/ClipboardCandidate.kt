@@ -1,4 +1,4 @@
-package com.todo.android.feature.ai
+package com.todo.android.core.ai
 
 /**
  * 剪贴板自动导入的判定规则。
@@ -8,9 +8,10 @@ package com.todo.android.feature.ai
  * 「剪贴板里出现了能解析成合法操作的内容就自动预览」——
  * 判定门槛尽量保守：宁可漏判（用户可手动再复制一次），也不要误判打扰。
  *
- * 判定放在纯函数里，方便单测覆盖；[WebClipboardWatcher] 只负责轮询与调用。
+ * 放在 core:ai 而不是 feature:ai：这是纯业务判定，不依赖 Android 或 Compose，
+ * 按 `安卓端设计文档.md` 的依赖方向，判定逻辑不能落在 feature 层。
  */
-internal object ClipboardCandidate {
+object ClipboardCandidate {
     /** 太短的内容不可能是完整的意图 JSON。 */
     const val MIN_LENGTH = 32
 

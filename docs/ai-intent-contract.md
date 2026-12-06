@@ -127,6 +127,7 @@
 | 危险操作开关 + 二次确认 | 已实现 | 已实现（`requestWrite` 两步确认） | 不参与 |
 | 图片压缩/隐私提示 | 已实现 | 已实现（`ImageCompressor`） | 不参与 |
 | 网页版桥接 | 已实现 | 已实现（内嵌 WebView + 剪贴板自动导入） | 不参与 |
-| 记住上次通道 | 已实现（`todo.aiMode`） | 已实现（`AppSettings.aiChannel`） | 不参与 |
+| 记住上次通道 | 已实现（Rust `preferences.ai_channel`） | 已实现（`AppSettings.aiChannel`） | 不参与 |
+| 剪贴板判定 | 不适用 | 已实现（`core:ai` 的 `ClipboardCandidate`） | 不参与 |
 | 错误码 | 待统一 | 已有 code | 不参与 |
 | 批量撤销 | 已实现 `undo_ops` | 需补 | 不参与 |
