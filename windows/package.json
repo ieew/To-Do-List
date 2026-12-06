@@ -23,8 +23,9 @@
     "verify:dsh": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-dsh.ps1"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/api": "2.12.5",
     "@tauri-apps/plugin-clipboard-manager": "^2.0.0",
+    "@tauri-apps/plugin-dialog": "2.8.4",
     "@tauri-apps/plugin-opener": "^2.0.0",
     "lucide-svelte": "^0.460.0",
     "pdfjs-dist": "^4.10.38"

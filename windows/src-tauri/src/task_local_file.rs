@@ -1,5 +1,5 @@
-//! 本地附件：图片与 PDF 交给内置查看器，其他文件在资源管理器中定位。
-//! 全部通过 Win32 API 完成，不经过命令解释器，也不启动文件关联程序。
+//! 本地附件：图片与 PDF 交给内置查看器，其他文件交给默认关联程序；
+//! 资源管理器定位与另存为同样走 Win32 API，不经过命令解释器。
 
 /// 可以在内置查看器中渲染的扩展名（位图与 PDF）。
 #[cfg(any(all(windows, feature = "desktop"), test))]
@@ -38,6 +38,61 @@ pub async fn prepare_task_local_file(app: tauri::AppHandle, path: String) -> Res
     {
         let _ = (app, path);
         Err("仅支持在 Windows 上查看本地附件。".into())
+    }
+}
+
+/// 用 Windows 默认关联程序打开本地文件。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+#[specta::specta]
+pub async fn open_task_local_file(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || native::open(&path))
+            .await
+            .map_err(|_| "打开本地文件失败：后台任务异常。".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("仅支持在 Windows 上打开本地文件。".into())
+    }
+}
+
+/// 把本地附件复制到用户选择的位置。目标文件名由保存对话框提供，
+/// 从而保留附件存入待办时的原始名称。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+#[specta::specta]
+pub async fn save_task_local_file_as(path: String, target: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || native::copy_as(&path, &target))
+            .await
+            .map_err(|_| "另存附件失败：后台任务异常。".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, target);
+        Err("仅支持在 Windows 上另存本地附件。".into())
+    }
+}
+
+/// 把内存中的图片附件写入用户选择的位置，文件名同样由保存对话框提供。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+#[specta::specta]
+pub async fn save_task_image_as(bytes: Vec<u8>, target: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || native::write_as(&bytes, &target))
+            .await
+            .map_err(|_| "另存图片失败：后台任务异常。".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (bytes, target);
+        Err("仅支持在 Windows 上另存图片附件。".into())
     }
 }
 
@@ -146,7 +201,7 @@ fn checked_path(path: &str) -> Result<String, String> {
 mod native {
     use std::ffi::c_void;
     use std::fs::{File, OpenOptions};
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
     use base64::Engine as _;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
@@ -156,8 +211,9 @@ mod native {
     };
     use windows::Win32::UI::Shell::{
         ILCreateFromPathW, ILFree, IShellItemImageFactory, SHCreateItemFromParsingName,
-        SHOpenFolderAndSelectItems, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+        SHOpenFolderAndSelectItems, ShellExecuteW, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
     };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::PathBuf;
@@ -458,6 +514,67 @@ mod native {
         Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner())))
     }
 
+    pub(super) fn open(path: &str) -> Result<(), String> {
+        let (actual, _handles) = lock_any_file(path)?;
+        shell_open(&actual)
+    }
+
+    pub(super) fn copy_as(source: &str, target: &str) -> Result<(), String> {
+        let (actual, _handles) = lock_any_file(source)?;
+        let target = super::checked_path(target)?;
+        check_local_drive(&target[..3])?;
+        if actual.eq_ignore_ascii_case(&target) {
+            return Ok(());
+        }
+        std::fs::copy(&actual, &target).map_err(|err| format!("无法另存附件：{err}"))?;
+        Ok(())
+    }
+
+    pub(super) fn write_as(bytes: &[u8], target: &str) -> Result<(), String> {
+        if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+            return Err("图片不可为空，且不得超过 10 MiB。".into());
+        }
+        let target = super::checked_path(target)?;
+        check_local_drive(&target[..3])?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&target)
+            .map_err(|err| format!("无法创建要保存的图片文件：{err}"))?;
+        file.write_all(bytes)
+            .and_then(|_| file.flush())
+            .map_err(|err| format!("无法写入图片文件：{err}"))
+    }
+
+    fn shell_open(actual: &str) -> Result<(), String> {
+        let file = wide(actual);
+        let verb = wide("open");
+        let _com = ComGuard::init()?;
+        // SAFETY: 只传 NUL 结尾的文件名和固定 verb，不传命令行参数。
+        let status = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        let code = status.0 as isize;
+        if code > 32 {
+            Ok(())
+        } else {
+            Err(match code {
+                2 | 3 => "文件或目录不存在。".into(),
+                5 => "Windows 拒绝访问此文件。".into(),
+                27 | 31 => "Windows 没有为此文件设置可用的默认应用。".into(),
+                code => format!("Windows 无法打开文件（错误码 {code}）。"),
+            })
+        }
+    }
+
     pub(super) fn reveal(path: &str) -> Result<(), String> {
         let (actual, _handles) = lock_any_file(path)?;
         let _com = ComGuard::init()?;
@@ -467,11 +584,10 @@ mod native {
         if pidl.is_null() {
             return Err("无法在资源管理器中定位文件。".into());
         }
-        // SAFETY: pidl 是有效的文件 PIDL；数组只在本次调用期间借用。
-        let result = unsafe {
-            let items = [pidl as *const _];
-            SHOpenFolderAndSelectItems(pidl, Some(&items), 0)
-        };
+        // cidl 必须为 0：第一个参数在这里是文件 PIDL，Shell 会打开父文件夹并选中它。
+        // 之前传 cidl=1 会把文件 PIDL 同时当成文件夹和子项，调用失败。
+        // SAFETY: pidl 是有效的文件 PIDL，调用期间保持存活。
+        let result = unsafe { SHOpenFolderAndSelectItems(pidl, None, 0) };
         // SAFETY: pidl 由 ILCreateFromPathW 分配，只释放一次。
         unsafe { ILFree(Some(pidl as *const _)) };
         result.map_err(|err| format!("无法在资源管理器中定位文件：{err}"))

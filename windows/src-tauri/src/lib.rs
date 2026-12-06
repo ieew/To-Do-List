@@ -122,6 +122,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::ai_channel_get,
         commands::ai_channel_set,
         commands::open_logs_folder,
+        task_local_file::open_task_local_file,
+        task_local_file::save_task_local_file_as,
+        task_local_file::save_task_image_as,
         task_local_file::prepare_task_local_file,
         task_local_file::reveal_task_local_file,
         task_local_file::read_task_clipboard_files,
@@ -257,6 +260,7 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // 数据默认放在「软件同目录/data」；若该目录不可写（如安装在 Program Files），

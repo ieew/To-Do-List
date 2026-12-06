@@ -32,6 +32,7 @@ desktop = [
     "dep:tauri-plugin-notification",
     "dep:tauri-plugin-single-instance",
     "dep:tauri-plugin-autostart",
+    "dep:tauri-plugin-dialog",
     "dep:tauri-specta",
     # dsh 实时通道（MQTT nudge）只在桌面端编译。
     "dep:rumqttc",
@@ -57,6 +58,7 @@ tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
 # dsh 推送通道：MQTT 只做「唤醒信号」，权威数据仍走 HTTP pull。
 # 用 native-tls（Windows 上是 schannel），避免引入 ring 在 MinGW 下的编译风险；
 # 服务端默认不启用 MQTT TLS，tls=true 时客户端会降级为 HTTP 轮询。
@@ -69,7 +71,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 tauri-winrt-notification = "0.8"
 # 自建 Toast XML（activationType=protocol），让进程退出后点击通知仍能唤起应用。
 # 版本与 Tauri 依赖树中的 windows 0.62 对齐，避免重复编译。
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # 注册 HKCU\Software\Classes\AppUserModelId\<id>，让未打包应用也能弹 Toast。
 winreg = "0.56"
 # 固定 RC 版本：specta 2 生态仍在 beta，必须用 = 锁定，避免升级漂移。

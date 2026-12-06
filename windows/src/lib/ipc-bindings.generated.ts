@@ -57,6 +57,15 @@ export const commands = {
 	/**  记住上次使用的 AI 通道；非法值一律归回默认，避免脏数据卡住入口。 */
 	aiChannelSet: (channel: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_channel_set", { channel }, options),
 	openLogsFolder: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_logs_folder", undefined, options),
+	/**  用 Windows 默认关联程序打开本地文件。 */
+	openTaskLocalFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_task_local_file", { path }, options),
+	/**
+	 *  把本地附件复制到用户选择的位置。目标文件名由保存对话框提供，
+	 *  从而保留附件存入待办时的原始名称。
+	 */
+	saveTaskLocalFileAs: (path: string, target: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_task_local_file_as", { path, target }, options),
+	/**  把内存中的图片附件写入用户选择的位置，文件名同样由保存对话框提供。 */
+	saveTaskImageAs: (bytes: number[], target: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_task_image_as", { bytes, target }, options),
 	/**
 	 *  校验路径并把它加入 asset 协议白名单，返回规范化后的真实路径。
 	 *  前端用 `convertFileSrc` 把该路径变成查看器可加载的 URL。
