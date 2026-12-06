@@ -114,11 +114,13 @@ if (-not $keystore) {
 }
 if (-not (Test-Path $keystore)) { Fail "签名库不存在：$keystore" }
 
-$gradleFile = Join-Path $base 'app\build.gradle.kts'
-$gradleText = Get-Content $gradleFile -Raw
-$versionName = [regex]::Match($gradleText, 'versionName\s*=\s*"([^"]+)"').Groups[1].Value
-$versionCode = [regex]::Match($gradleText, 'versionCode\s*=\s*(\d+)').Groups[1].Value
-if (-not $versionName) { Fail '未能从 app\build.gradle.kts 解析 versionName' }
+$versionFile = Join-Path $base 'version.properties'
+if (-not (Test-Path $versionFile)) { Fail '缺少 android\version.properties，不能确定发布版本' }
+$versionText = Get-Content $versionFile -Raw
+$versionName = [regex]::Match($versionText, '(?m)^\s*versionName\s*=\s*([^\r\n#]+)').Groups[1].Value.Trim()
+$versionCode = [regex]::Match($versionText, '(?m)^\s*versionCode\s*=\s*(\d+)').Groups[1].Value.Trim()
+if (-not $versionName) { Fail '未能从 android\version.properties 解析 versionName' }
+if (-not $versionCode) { Fail '未能从 android\version.properties 解析 versionCode' }
 
 $gitCommit = (& git -C $root rev-parse --short HEAD 2>$null) -join ''
 $buildTime = Get-Date
