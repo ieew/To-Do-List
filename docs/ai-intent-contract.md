@@ -110,17 +110,23 @@
 
 ## 八、网页桥接
 
-- `SHOW_WEB_BRIDGE = false` 时界面只显示「API 直连」；改为 `true` 恢复双通道。
-- 网页桥接使用同一份 `INTENT_RULES` 与上下文；解析在本地完成（`ai_parse_intent`），不读取密钥、不发起模型请求。
+- 两端 `SHOW_WEB_BRIDGE = true`，界面显示「API 直连 / 网页版 DeepSeek」双通道。
+- 网页桥接使用同一份 `INTENT_RULES` 与上下文；解析在本地完成，不读取密钥、不发起模型请求。
+  - Windows：`ai_build_intent_prompt` / `ai_parse_intent`。
+  - Android：`AiPromptBuilder.build` / `AiIntentParser.parse(channel = AiChannels.WEB)`。
+- 网页通道写入的 op 记 `model="deepseek-web"`（Android 由 `AiIntentPlan.sourceModel` 提供）。
+- Android 额外实现内嵌 WebView 与剪贴板自动导入；判定边界见 [`ai-local-integration.md`](./ai-local-integration.md) 2.2.2。
 
 ## 九、三端对齐清单
 
-| 项 | Windows | Android（待办） | 服务端 |
+| 项 | Windows | Android | 服务端 |
 |---|---|---|---|
-| intent schema | 已实现（`ai-core/src/intent.rs`） | 需替换 `AiModels/AiPlanner` | 不参与 |
-| 上下文注入 tasks/lists/tags/now | 已实现 | 需补 | 不参与 |
-| 默认清单非 smart | 已实现 | 需改 | 不参与 |
-| 危险操作开关 + 二次确认 | 已实现 | 需补 | 不参与 |
-| 图片压缩/隐私提示 | 已实现 | 已有图片但需压缩与开关生效 | 不参与 |
+| intent schema | 已实现（`ai-core/src/intent.rs`） | 已实现（`AiIntentParser`） | 不参与 |
+| 上下文注入 tasks/lists/tags/now | 已实现 | 已实现（`AiPromptBuilder` + `TaskRetriever`） | 不参与 |
+| 默认清单非 smart | 已实现 | 已实现 | 不参与 |
+| 危险操作开关 + 二次确认 | 已实现 | 已实现（`requestWrite` 两步确认） | 不参与 |
+| 图片压缩/隐私提示 | 已实现 | 已实现（`ImageCompressor`） | 不参与 |
+| 网页版桥接 | 已实现 | 已实现（内嵌 WebView + 剪贴板自动导入） | 不参与 |
+| 记住上次通道 | 已实现（`todo.aiMode`） | 已实现（`AppSettings.aiChannel`） | 不参与 |
 | 错误码 | 待统一 | 已有 code | 不参与 |
 | 批量撤销 | 已实现 `undo_ops` | 需补 | 不参与 |

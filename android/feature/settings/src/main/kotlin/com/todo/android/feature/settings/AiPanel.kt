@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.todo.android.core.data.settings.AiChannels
 import com.todo.android.core.designsystem.EditDialog
 import com.todo.android.core.designsystem.SettingDivider
 import com.todo.android.core.designsystem.SettingRow
@@ -51,6 +52,15 @@ internal fun AiPanel(state: SettingsUiState, viewModel: SettingsViewModel) {
             title = "支持图片输入",
             description = "最多 5 张图片随提示词一起发送",
             trailing = { TodoSwitch(state.settings.aiImageInput, viewModel::setAiImageInput) },
+        )
+        SettingDivider()
+        SettingRow(
+            title = "上次使用的通道",
+            description = if (AiChannels.normalize(state.settings.aiChannel) == AiChannels.WEB) {
+                "网页版 DeepSeek，AI 助手打开时直接进入该页"
+            } else {
+                "API 直连，AI 助手打开时直接进入该页"
+            },
         )
     }
 
