@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import AiIntentModal from './components/AiIntentModal.svelte';
+  import AttachmentViewer from './components/AttachmentViewer.svelte';
   import ContextMenu from './components/ContextMenu.svelte';
   import DetailDrawer from './components/DetailDrawer.svelte';
   import QuickAddModal from './components/QuickAddModal.svelte';
@@ -12,6 +13,7 @@
   import Toast from './components/Toast.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import { ipc } from './lib/ipc';
+  import { attachmentViewer } from './lib/attachment-viewer.svelte';
   import { store } from './lib/store.svelte';
   import { windowFrame } from './lib/window-frame.svelte';
 
@@ -142,6 +144,8 @@
   }
 
   function handleKeydown(event: KeyboardEvent): void {
+    // 附件查看器打开时独占键盘：Esc 由查看器自己处理。
+    if (attachmentViewer.item) return;
     const mod = event.ctrlKey || event.metaKey;
 
     if (event.key === 'Escape') {
@@ -250,6 +254,7 @@
   <QuickAddModal />
   <AiIntentModal />
   <ContextMenu />
+  <AttachmentViewer />
   <Toast />
 </div>
 

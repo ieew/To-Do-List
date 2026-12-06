@@ -1,19 +1,61 @@
-//! 本地附件只能交给 Windows 的默认关联程序，不能交给命令解释器。
+//! 本地附件：图片与 PDF 交给内置查看器，其他文件在资源管理器中定位。
+//! 全部通过 Win32 API 完成，不经过命令解释器，也不启动文件关联程序。
 
+/// 可以在内置查看器中渲染的扩展名（位图与 PDF）。
+#[cfg(any(all(windows, feature = "desktop"), test))]
+const VIEWER_EXTENSIONS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff", "ico", "avif",
+];
+
+/// 允许生成系统缩略图的常见文档与图片；其他类型只显示通用图标。
+#[cfg(all(windows, feature = "desktop"))]
+const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "pdf", "txt", "md", "csv", "docx", "xlsx", "pptx", "odt", "ods", "odp", "png", "jpg", "jpeg",
+    "gif", "bmp", "webp", "tif", "tiff", "ico", "avif",
+];
+
+/// 校验路径并把它加入 asset 协议白名单，返回规范化后的真实路径。
+/// 前端用 `convertFileSrc` 把该路径变成查看器可加载的 URL。
 #[cfg(feature = "desktop")]
 #[tauri::command]
 #[specta::specta]
-pub async fn open_task_local_file(path: String) -> Result<(), String> {
+pub async fn prepare_task_local_file(app: tauri::AppHandle, path: String) -> Result<String, String> {
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(move || native::open(&path))
+        use tauri::Manager as _;
+
+        tauri::async_runtime::spawn_blocking(move || {
+            let actual = native::viewable_path(&path)?;
+            app.asset_protocol_scope()
+                .allow_file(&actual)
+                .map_err(|err| format!("无法准备文件查看：{err}"))?;
+            Ok(actual)
+        })
+        .await
+        .map_err(|_| "准备文件查看失败：后台任务异常。".to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, path);
+        Err("仅支持在 Windows 上查看本地附件。".into())
+    }
+}
+
+/// 在资源管理器中打开文件所在文件夹并选中该文件。
+#[cfg(feature = "desktop")]
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_task_local_file(path: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || native::reveal(&path))
             .await
-            .map_err(|_| "打开本地文件失败：后台任务异常。".to_string())?
+            .map_err(|_| "定位本地文件失败：后台任务异常。".to_string())?
     }
     #[cfg(not(windows))]
     {
         let _ = path;
-        Err("仅支持在 Windows 上打开本地任务文件。".into())
+        Err("仅支持在 Windows 上定位本地文件。".into())
     }
 }
 
@@ -48,56 +90,30 @@ pub async fn get_task_local_file_thumbnail(path: String) -> Result<Option<String
     }
 }
 
-#[cfg(feature = "desktop")]
-#[tauri::command]
-#[specta::specta]
-pub async fn open_task_image(mime: String, bytes: Vec<u8>) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        tauri::async_runtime::spawn_blocking(move || native::open_image(&mime, &bytes))
-            .await
-            .map_err(|_| "打开图片附件失败：后台任务异常。".to_string())?
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (mime, bytes);
-        Err("仅支持在 Windows 上打开图片附件。".into())
+#[cfg(any(all(windows, feature = "desktop"), test))]
+fn extension_of(path: &str) -> Option<String> {
+    path[3..]
+        .rsplit('\\')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .filter(|(stem, _)| !stem.is_empty())
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+fn checked_extension(
+    path: &str,
+    allowed: &[&str],
+    message: &'static str,
+) -> Result<(), String> {
+    match extension_of(path) {
+        Some(extension) if allowed.contains(&extension.as_str()) => Ok(()),
+        _ => Err(message.into()),
     }
 }
 
 #[cfg(any(all(windows, feature = "desktop"), test))]
-fn image_extension(mime: &str, bytes: &[u8]) -> Result<&'static str, String> {
-    if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
-        return Err("图片不可为空，且不得超过 10 MiB。".into());
-    }
-    // 只检查固定格式签名，不在主进程解码不受信任的图片。
-    let extension = match mime {
-        "image/png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "png",
-        "image/jpeg" if bytes.starts_with(b"\xff\xd8\xff") => "jpg",
-        "image/gif" if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => "gif",
-        "image/webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => "webp",
-        "image/bmp" if bytes.starts_with(b"BM") => "bmp",
-        "image/avif" if is_avif(bytes) => "avif",
-        _ => return Err("图片格式不受支持，或内容与声明的图片类型不符。".into()),
-    };
-    Ok(extension)
-}
-
-#[cfg(any(all(windows, feature = "desktop"), test))]
-fn is_avif(bytes: &[u8]) -> bool {
-    let Some(size) = bytes.get(..4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes) else {
-        return false;
-    };
-    let size = size as usize;
-    if size < 16 || size > bytes.len() || bytes.get(4..8) != Some(b"ftyp") {
-        return false;
-    }
-    let is_brand = |brand: &[u8]| brand == b"avif" || brand == b"avis";
-    is_brand(&bytes[8..12]) || bytes[16..size].chunks_exact(4).any(is_brand)
-}
-
-#[cfg(any(all(windows, feature = "desktop"), test))]
-fn checked_path(path: &str, require_openable: bool) -> Result<String, String> {
+fn checked_path(path: &str) -> Result<String, String> {
     let path = path.replace('/', "\\");
     let bytes = path.as_bytes();
     if !matches!(bytes, [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
@@ -123,21 +139,6 @@ fn checked_path(path: &str, require_openable: bool) -> Result<String, String> {
             return Err("不能打开 Windows 设备路径。".into());
         }
     }
-    if !require_openable {
-        return Ok(path);
-    }
-    let extension = path[3..]
-        .rsplit('\\')
-        .next()
-        .and_then(|name| name.rsplit_once('.'))
-        .filter(|(stem, _)| !stem.is_empty())
-        .map(|(_, ext)| ext.to_ascii_lowercase());
-    if !matches!(extension.as_deref(), Some(
-        "pdf" | "txt" | "md" | "csv" | "docx" | "xlsx" | "pptx" | "odt" | "ods"
-        | "odp" | "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico" | "avif"
-    )) {
-        return Err("只允许打开白名单中的文档、纯文本和图片文件。".into());
-    }
     Ok(path)
 }
 
@@ -145,7 +146,7 @@ fn checked_path(path: &str, require_openable: bool) -> Result<String, String> {
 mod native {
     use std::ffi::c_void;
     use std::fs::{File, OpenOptions};
-    use std::io::{Cursor, Write};
+    use std::io::Cursor;
     use base64::Engine as _;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
@@ -154,12 +155,12 @@ mod native {
         BI_RGB, DIB_RGB_COLORS, HBITMAP,
     };
     use windows::Win32::UI::Shell::{
-        IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+        ILCreateFromPathW, ILFree, IShellItemImageFactory, SHCreateItemFromParsingName,
+        SHOpenFolderAndSelectItems, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
     };
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
     use std::path::PathBuf;
-    use std::ptr::null;
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 
     // 使用窄范围的 Win32 FFI；不启动 cmd.exe、PowerShell 或 Explorer 命令行。
@@ -179,8 +180,6 @@ mod native {
     #[link(name = "shell32")]
     extern "system" {
         fn DragQueryFileW(drop: *mut c_void, index: u32, file: *mut u16, length: u32) -> u32;
-        fn ShellExecuteW(window: *mut c_void, operation: *const u16, file: *const u16,
-            parameters: *const u16, directory: *const u16, show: i32) -> isize;
     }
 
     // BY_HANDLE_FILE_INFORMATION，FILETIME 由两个相邻 DWORD 组成。
@@ -204,7 +203,6 @@ mod native {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
-    const SW_SHOWNORMAL: i32 = 1;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -240,21 +238,26 @@ mod native {
         let actual = String::from_utf16(&buffer[..len]).map_err(|_| "文件实际路径编码无效。")?;
         let actual = actual.strip_prefix(r"\\?\").ok_or("文件实际路径不是本地盘符路径。")?;
         // 校验真实名称，不能借 8.3 短文件名绕过扩展名白名单。
-        let actual = super::checked_path(actual, true)?;
+        let actual = super::checked_path(actual)?;
         check_local_drive(&actual[..3])?;
         Ok(actual)
     }
 
-    fn lock_file(path: &str) -> Result<(String, Vec<File>), String> {
-        lock_path(path, false)
-    }
-
-    fn lock_path(path: &str, directory: bool) -> Result<(String, Vec<File>), String> {
+    fn lock_path(
+        path: &str,
+        directory: bool,
+        allowed: Option<&[&str]>,
+    ) -> Result<(String, Vec<File>), String> {
         if directory && matches!(path.as_bytes(), [drive, b':', b'\\'] if drive.is_ascii_alphabetic()) {
             check_local_drive(path)?;
             return Ok((path.to_string(), Vec::new()));
         }
-        let path = super::checked_path(path, !directory)?;
+        let path = super::checked_path(path)?;
+        if !directory {
+            if let Some(allowed) = allowed {
+                super::checked_extension(&path, allowed, "此文件类型不能在内置查看器中打开。")?;
+            }
+        }
         check_local_drive(&path[..3])?;
 
         // 每级路径都不跟随重解析点；不共享删除，并持有句柄直到打开完成，
@@ -286,12 +289,26 @@ mod native {
         } else {
             canonical_file(handles.last().ok_or("文件路径为空。")?)?
         };
+        // 规范化后的真实路径可能来自 8.3 短名，必须再校验一次扩展名。
+        if !directory {
+            if let Some(allowed) = allowed {
+                super::checked_extension(&actual, allowed, "此文件类型不能在内置查看器中打开。")?;
+            }
+        }
         Ok((actual, handles))
     }
 
-    pub(super) fn open(path: &str) -> Result<(), String> {
-        let (actual, _handles) = lock_file(path)?;
-        shell_open(&actual)
+    fn lock_file(path: &str, allowed: &[&str]) -> Result<(String, Vec<File>), String> {
+        lock_path(path, false, Some(allowed))
+    }
+
+    fn lock_any_file(path: &str) -> Result<(String, Vec<File>), String> {
+        lock_path(path, false, None)
+    }
+
+    /// 校验路径后返回真实路径；句柄随函数结束释放。
+    pub(super) fn viewable_path(path: &str) -> Result<String, String> {
+        lock_file(path, super::VIEWER_EXTENSIONS).map(|(actual, _handles)| actual)
     }
 
     struct ClipboardGuard;
@@ -336,7 +353,7 @@ mod native {
                     continue;
                 }
                 if let Ok(path) = String::from_utf16(&path[..length as usize]) {
-                    if let Ok(path) = super::checked_path(&path, false) {
+                    if let Ok(path) = super::checked_path(&path) {
                         paths.push(path);
                     }
                 }
@@ -367,7 +384,7 @@ mod native {
 
     pub(super) fn thumbnail(path: &str) -> Result<Option<String>, String> {
         // 不向 Shell 预览提供快捷方式、可执行文件或其他不在白名单内的类型。
-        let Ok((actual, _handles)) = lock_file(path) else {
+        let Ok((actual, _handles)) = lock_file(path, super::DOCUMENT_EXTENSIONS) else {
             return Ok(None);
         };
         let _com = ComGuard::init()?;
@@ -441,103 +458,50 @@ mod native {
         Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner())))
     }
 
-    pub(super) fn open_image(mime: &str, bytes: &[u8]) -> Result<(), String> {
-        let ext = super::image_extension(mime, bytes)?;
-        let base = std::env::temp_dir();
-        let base_path = base.to_str().ok_or("临时文件夹路径编码无效。")?;
-        let base_path = base_path.trim_end_matches(['\\', '/']);
-        let base_path = if base_path.len() == 2 { format!("{base_path}\\") } else { base_path.to_string() };
-        let (_, _parents) = lock_path(&base_path, true)?;
-        let temp = tempfile::Builder::new()
-            .prefix("todo-attachment-")
-            .tempdir_in(&base)
-            .map_err(|err| format!("无法创建图片临时目录：{err}"))?;
-        let directory = temp.path().to_str().ok_or("图片临时目录路径编码无效。")?;
-        let (_, parents) = lock_path(directory, true)?;
-        let image_path = temp.path().join(format!("attachment.{ext}"));
-        let mut image = OpenOptions::new().write(true).create_new(true)
-            .share_mode(FILE_SHARE_READ).open(&image_path)
-            .map_err(|err| format!("无法创建图片临时文件：{err}"))?;
-        image.write_all(bytes).and_then(|_| image.flush())
-            .map_err(|err| format!("无法保存图片临时文件：{err}"))?;
-        // 在释放写句柄前取得不共享删除的只读句柄，避免两次打开间替换文件。
-        let same_file = OpenOptions::new().read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&image_path)
-            .map_err(|err| format!("无法锁定图片临时文件：{err}"))?;
-        drop(image); // 不将写句柄留给只共享读的查看器。
-        open(image_path.to_str().ok_or("图片临时文件路径编码无效。")?)?;
-        drop(same_file);
-        drop(parents);
-        // ShellExecute 返回并不意味着查看器已读取完成。保留足够时间后再尽力清除。
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
-            drop(temp);
-        });
-        Ok(())
-    }
-
-    fn shell_open(actual: &str) -> Result<(), String> {
-        let file = wide(actual);
-        let verb = wide("open");
+    pub(super) fn reveal(path: &str) -> Result<(), String> {
+        let (actual, _handles) = lock_any_file(path)?;
         let _com = ComGuard::init()?;
-        // SAFETY: 只传 NUL 结尾的文件名和固定 verb，不传命令行参数。
-        let status = unsafe {
-            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL)
-        };
-        if status > 32 {
-            Ok(())
-        } else {
-            Err(match status {
-                2 | 3 => "文件或目录不存在。".into(),
-                5 => "Windows 拒绝访问此文件。".into(),
-                27 | 31 => "Windows 没有为此文件设置可用的默认应用。".into(),
-                _ => format!("Windows 无法打开文件（错误码 {status}）。"),
-            })
+        let actual = wide(&actual);
+        // SAFETY: actual 是存活的 NUL 结尾 UTF-16 字符串；PIDL 由 Shell 分配。
+        let pidl = unsafe { ILCreateFromPathW(PCWSTR(actual.as_ptr())) };
+        if pidl.is_null() {
+            return Err("无法在资源管理器中定位文件。".into());
         }
+        // SAFETY: pidl 是有效的文件 PIDL；数组只在本次调用期间借用。
+        let result = unsafe {
+            let items = [pidl as *const _];
+            SHOpenFolderAndSelectItems(pidl, Some(&items), 0)
+        };
+        // SAFETY: pidl 由 ILCreateFromPathW 分配，只释放一次。
+        unsafe { ILFree(Some(pidl as *const _)) };
+        result.map_err(|err| format!("无法在资源管理器中定位文件：{err}"))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_path, image_extension};
+    use super::{checked_extension, checked_path, extension_of, VIEWER_EXTENSIONS};
 
     #[test]
     fn allows_local_document_and_image_names() {
-        assert_eq!(checked_path("d:/任务目录/我的 照片.JPG", true).unwrap(), r"d:\任务目录\我的 照片.JPG");
-        assert!(checked_path(r"C:\报告.docx", true).is_ok());
+        assert_eq!(checked_path("d:/任务目录/我的 照片.JPG").unwrap(), r"d:\任务目录\我的 照片.JPG");
+        assert!(checked_path(r"C:\报告.docx").is_ok());
+        assert!(checked_path(r"C:\files\example.zip").is_ok());
+        assert!(checked_path(r"C:\files\example.lnk").is_ok());
     }
 
     #[test]
-    fn image_type_controls_extension_without_a_user_filename() {
-        let avif = b"\x00\x00\x00\x14ftypmif1\x00\x00\x00\x00avif";
-        let cases: [(&str, &[u8], &str); 7] = [
-            ("image/png", b"\x89PNG\r\n\x1a\n", "png"),
-            ("image/jpeg", b"\xff\xd8\xff", "jpg"),
-            ("image/gif", b"GIF87a", "gif"),
-            ("image/gif", b"GIF89a", "gif"),
-            ("image/webp", b"RIFF\x00\x00\x00\x00WEBP", "webp"),
-            ("image/bmp", b"BM", "bmp"),
-            ("image/avif", avif, "avif"),
-        ];
-        for (mime, bytes, extension) in cases {
-            assert_eq!(image_extension(mime, bytes).unwrap(), extension);
+    fn viewer_only_accepts_images_and_pdf() {
+        for path in [r"C:\a\photo.PNG", r"C:\a\photo.jpeg", r"C:\a\scan.pdf", r"C:\a\icon.ico"] {
+            assert!(checked_extension(path, VIEWER_EXTENSIONS, "no").is_ok(), "{path}");
         }
-        assert!(image_extension("image/avif", &avif[..15]).is_err());
-        assert!(image_extension("image/avif", b"\x00\x00\x00\x10ftypheic\x00\x00\x00\x00").is_err());
-        assert!(image_extension("image/png", b"MZ").is_err());
-        assert!(image_extension("image/jpeg", b"").is_err());
-        assert!(image_extension("image/svg+xml", b"<svg/>").is_err());
-        let mut oversized = vec![0; 10 * 1024 * 1024 + 1];
-        oversized[..2].copy_from_slice(b"BM");
-        assert!(image_extension("image/bmp", &oversized).is_err());
-    }
-
-    #[test]
-    fn clipboard_paths_do_not_use_the_open_extension_allowlist() {
-        assert!(checked_path(r"C:\files\example.zip", false).is_ok());
-        assert!(checked_path(r"C:\files\example.zip", true).is_err());
-        assert!(checked_path(r"C:\files\example.zip:alt", false).is_err());
-        assert!(checked_path(r"\\server\share\example.zip", false).is_err());
+        for path in [
+            r"C:\a\report.docx", r"C:\a\archive.zip", r"C:\a\report.pdf.exe", r"C:\a\report",
+        ] {
+            assert!(checked_extension(path, VIEWER_EXTENSIONS, "no").is_err(), "{path}");
+        }
+        assert_eq!(extension_of(r"C:\a\report.PDF"), Some("pdf".into()));
+        assert_eq!(extension_of(r"C:\a\report"), None);
     }
 
     #[test]
@@ -546,11 +510,10 @@ mod tests {
             r"C:报告.pdf", r"\报告.pdf", r"\\host\share\报告.pdf", r"\\?\C:\报告.pdf",
             r"\\.\C:\报告.pdf", r"C:\报告.pdf:alt.txt", r"C:\A\..\报告.pdf",
             r"C:\A.\报告.pdf", r"C:\A \\报告.pdf", r"C:\NUL.pdf", r"C:\LPT².pdf",
-            r"C:\CON .pdf", r"C:\报告.pdf.exe", r"C:\报告.ps1", r"C:\报告.lnk",
-            r"C:\报告.url", r"C:\报告.docm", r"C:\报告.html", r"C:\报告.pdf ",
+            r"C:\CON .pdf", r"C:\报告.pdf ", r"C:\报告.pdf.",
             "C:\\NUL\0.pdf",
         ] {
-            assert!(checked_path(path, true).is_err(), "unexpectedly accepted {path:?}");
+            assert!(checked_path(path).is_err(), "unexpectedly accepted {path:?}");
         }
     }
 }

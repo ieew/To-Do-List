@@ -41,7 +41,7 @@ bindings-export = ["desktop", "dep:specta-typescript"]
 
 [dependencies]
 todo-ai-core = { path = "ai-core" }
-tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"], optional = true }
+tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico", "protocol-asset"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -65,7 +65,6 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-native-
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
-tempfile = "3"
 # Windows Toast 直接调用 WinRT：插件会吞掉 show() 的错误，且无法注册 AUMID。
 tauri-winrt-notification = "0.8"
 # 自建 Toast XML（activationType=protocol），让进程退出后点击通知仍能唤起应用。

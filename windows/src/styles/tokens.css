@@ -118,6 +118,19 @@
   --z-modal: 60;
   --z-toast: 70;
   --z-floating: 1000;
+  --z-viewer: 1100;
+
+  /* 八、1 附件查看器：始终使用深色画布，不随主题切换 */
+  --color-viewer-bg: #0b1220;
+  --color-viewer-stage: #05080f;
+  --color-viewer-bar: #111b2e;
+  --color-viewer-fg: #f8fafc;
+  --color-viewer-fg-2: #cbd5e1;
+  --color-viewer-fg-3: #94a3b8;
+  --color-viewer-border: rgba(148, 163, 184, 0.24);
+  --color-viewer-control: rgba(255, 255, 255, 0.08);
+  --color-viewer-control-hover: rgba(255, 255, 255, 0.16);
+  --color-viewer-status: rgba(15, 23, 42, 0.86);
 
   /* 九、尺寸 */
   --window-w: 1120px;

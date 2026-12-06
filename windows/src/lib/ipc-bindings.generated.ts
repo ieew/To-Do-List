@@ -57,10 +57,15 @@ export const commands = {
 	/**  记住上次使用的 AI 通道；非法值一律归回默认，避免脏数据卡住入口。 */
 	aiChannelSet: (channel: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_channel_set", { channel }, options),
 	openLogsFolder: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_logs_folder", undefined, options),
-	openTaskLocalFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_task_local_file", { path }, options),
+	/**
+	 *  校验路径并把它加入 asset 协议白名单，返回规范化后的真实路径。
+	 *  前端用 `convertFileSrc` 把该路径变成查看器可加载的 URL。
+	 */
+	prepareTaskLocalFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("prepare_task_local_file", { path }, options),
+	/**  在资源管理器中打开文件所在文件夹并选中该文件。 */
+	revealTaskLocalFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reveal_task_local_file", { path }, options),
 	readTaskClipboardFiles: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("read_task_clipboard_files", undefined, options),
 	getTaskLocalFileThumbnail: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_task_local_file_thumbnail", { path }, options),
-	openTaskImage: (mime: string, bytes: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("open_task_image", { mime, bytes }, options),
 	authRegister: (serverUrl: string, username: string, password: string, email: string | null, displayName: string | null, workspaceName: string | null, inviteCode: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AuthResult_Serialize>("auth_register", { serverUrl, username, password, email, displayName, workspaceName, inviteCode }, options),
 	authLogin: (serverUrl: string, username: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<AuthResult_Serialize>("auth_login", { serverUrl, username, password }, options),
 	authRecover: (password: string | null, choices: Value | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("auth_recover", { password, choices }, options),

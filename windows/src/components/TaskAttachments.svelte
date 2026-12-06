@@ -1,5 +1,6 @@
 <script lang="ts">
   import { FileText } from 'lucide-svelte';
+  import { attachmentViewer } from '../lib/attachment-viewer.svelte';
   import { commands } from '../lib/ipc-bindings.generated';
   import { errorMessage, isTauri } from '../lib/ipc';
   import { loadTaskAttachments, saveTaskAttachments, type LocalTaskAttachment } from '../lib/task-attachments';
@@ -20,6 +21,9 @@
   const requested = new Set<string>();
   let previews = $state<Record<string, string>>({});
   const allowed = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif'];
+  const viewerImageExtensions = new Set([
+    'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'tif', 'tiff', 'ico'
+  ]);
 
   $effect(() => {
     const id = taskId;
@@ -137,6 +141,7 @@
   }
 
   function paste(event: ClipboardEvent): void {
+    if (attachmentViewer.item) return;
     if (event.defaultPrevented || disabled || busy || !ready) return;
     const files = [...(event.clipboardData?.files ?? [])];
     const images = files.filter((file) => file.type.startsWith('image/'));
@@ -151,16 +156,52 @@
     }
   }
 
+  function fileExtension(name: string): string {
+    const dot = name.lastIndexOf('.');
+    return dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+  }
+
+  /** 图片与 PDF 交给内置查看器；其他文件只在资源管理器中定位。 */
+  function isViewable(item: LocalTaskAttachment): boolean {
+    if (item.kind === 'image') return true;
+    const extension = fileExtension(item.name);
+    return extension === 'pdf' || viewerImageExtensions.has(extension);
+  }
+
+  function openLabel(item: LocalTaskAttachment): string {
+    return isViewable(item) ? '用查看器打开 ' + item.name : '在资源管理器中定位 ' + item.name;
+  }
+
   async function open(item: LocalTaskAttachment): Promise<void> {
     if (opening) return;
-    opening = true;
     error = '';
+    if (!isTauri) {
+      error = '请在 Windows 桌面应用中打开。';
+      return;
+    }
+    if (item.kind === 'image') {
+      const src = previews[item.id];
+      if (!src) {
+        error = '图片预览还在加载，请稍后再试。';
+        return;
+      }
+      attachmentViewer.open({ kind: 'image', name: item.name, src });
+      return;
+    }
+    const extension = fileExtension(item.name);
+    if (extension === 'pdf') {
+      attachmentViewer.open({ kind: 'pdf', name: item.name, path: item.path });
+      return;
+    }
+    if (viewerImageExtensions.has(extension)) {
+      attachmentViewer.open({ kind: 'image', name: item.name, path: item.path });
+      return;
+    }
+    opening = true;
     try {
-      if (!isTauri) throw new Error('请在 Windows 桌面应用中打开。');
-      if (item.kind === 'file') await commands.openTaskLocalFile(item.path);
-      else await commands.openTaskImage(item.blob.type, Array.from(new Uint8Array(await item.blob.arrayBuffer())));
+      await commands.revealTaskLocalFile(item.path);
     } catch (e) {
-      error = `无法打开附件：${errorMessage(e)}`;
+      error = `无法在资源管理器中定位文件：${errorMessage(e)}`;
     } finally {
       opening = false;
     }
@@ -193,7 +234,7 @@
         {@const src = item.kind === 'image' ? previews[item.id] : thumbnails[item.id]}
         <div class="attachment-card">
           <button type="button" class="attachment-open" title={item.kind === 'file' ? item.path : item.name}
-            aria-label={'用系统默认程序打开 ' + item.name} onclick={() => void open(item)}>
+            aria-label={openLabel(item)} onclick={() => void open(item)}>
             <span class="thumbnail">
               {#if src}<img {src} alt="" />{:else}<FileText size={28} aria-hidden="true" />{/if}
             </span>
