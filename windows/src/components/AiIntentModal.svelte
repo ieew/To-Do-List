@@ -15,6 +15,7 @@
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { store } from '../lib/store.svelte';
+  import { ClipboardStash } from '../lib/clipboard-stash';
   import { errorMessage, ipc, isTauri } from '../lib/ipc';
   import type { AiIntentResponse, AiOperation, Priority } from '../lib/types';
   import { formatDueShort } from '../lib/utils';
@@ -22,8 +23,28 @@
   type AiMode = 'api' | 'web';
   type Step = 'input' | 'preview' | 'confirm';
 
-  // 网页版 DeepSeek 桥接：源码完整保留，默认隐藏；恢复时改为 true。
-  const SHOW_WEB_BRIDGE = false;
+  // 网页版 DeepSeek 桥接：入口开关。关闭时界面上只保留「API 直连」。
+  const SHOW_WEB_BRIDGE = true;
+
+  // 记住上次用的通道：下次打开 AI 助手直接落到该页。
+  const AI_MODE_KEY = 'todo.aiMode';
+
+  function readSavedMode(): AiMode | null {
+    try {
+      const raw = localStorage.getItem(AI_MODE_KEY);
+      return raw === 'api' || raw === 'web' ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveMode(next: AiMode): void {
+    try {
+      localStorage.setItem(AI_MODE_KEY, next);
+    } catch {
+      /* 隐私模式等场景写不了，退化为「本次会话内有效」 */
+    }
+  }
   const MAX_IMAGES = 5;
   const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
   const MAX_EDGE = 1568;
@@ -44,6 +65,16 @@
   let fileInput = $state<HTMLInputElement | null>(null);
   let lastOpen = false;
 
+  /**
+   * 网页通道的剪贴板暂存：进入时存下用户原内容并清空，离开时还原。
+   *
+   * 这样 AI 复制来复制去不会覆盖用户原本复制的内容；
+   * 只对网页通道生效，API 直连完全不碰剪贴板。
+   */
+  const clipboardStash = new ClipboardStash();
+  /** 当前暂存是否生效，仅用于界面提示，不参与逻辑判断。 */
+  let stashActive = $state(false);
+
   const chips = ['规划今晚的学习', '整理本周工作重点', '把大目标拆成三步'];
   const destructive = $derived(
     operations.filter((op) => op.op === 'set_status' || op.op === 'delete_task')
@@ -59,9 +90,11 @@
   $effect(() => {
     if (store.aiOpen === lastOpen) return;
     lastOpen = store.aiOpen;
-    if (store.aiOpen) {
-      prompt = '';
-      mode = SHOW_WEB_BRIDGE && !store.aiKeyConfigured ? 'web' : 'api';
+    if (store.aiOpen) {      prompt = '';
+      // 优先用上次的通道；首次打开且没配密钥时直接落到网页通道。
+      mode =
+        readSavedMode() ?? (SHOW_WEB_BRIDGE && !store.aiKeyConfigured ? 'web' : 'api');
+      if (mode === 'web' && !SHOW_WEB_BRIDGE) mode = 'api';
       step = 'input';
       operations = [];
       warnings = [];
@@ -73,6 +106,12 @@
       parsing = false;
       copying = false;
       images = [];
+      // 打开时若直接落在网页通道，同样要进入剪贴板隔离。
+      if (mode === 'web') void beginStash();
+    } else {
+      // 兜底：面板可能被外部代码直接关掉（App.svelte 的全局 Esc 处理），
+      // 不一定走 close()。只要检测到已关闭就还原，避免用户剪贴板停留在 AI 内容上。
+      void endStash();
     }
   });
 
@@ -82,18 +121,46 @@
   });
 
   function close(): void {
+    // 关闭面板时一定还原用户原剪贴板，否则用户之后粘贴拿到的是 AI 内容。
+    void endStash();
     store.aiOpen = false;
+  }
+
+  /** 进入剪贴板隔离；失败只提示，不阻断使用。 */
+  async function beginStash(): Promise<void> {
+    const result = await clipboardStash.begin();
+    stashActive = result.status === 'isolated';
+    if (result.status === 'unavailable') {
+      store.showToast('剪贴板隔离未生效', 'error');
+    }
+  }
+
+  /** 还原用户原剪贴板；幂等，重复调用无副作用。 */
+  async function endStash(): Promise<void> {
+    if (!clipboardStash.active) {
+      stashActive = false;
+      return;
+    }
+    await clipboardStash.end();
+    stashActive = false;
   }
 
   function switchMode(next: AiMode): void {
     if (next === 'web' && !SHOW_WEB_BRIDGE) return;
     if (mode === next) return;
     mode = next;
+    saveMode(next);
     step = 'input';
     operations = [];
     warnings = [];
     rawOutput = '';
     parseError = '';
+    // 只有网页通道需要隔离；切回 API 直连时把用户剪贴板还原。
+    if (next === 'web') {
+      void beginStash();
+    } else {
+      void endStash();
+    }
   }
 
   function priorityText(priority: Priority): string {
@@ -361,6 +428,8 @@
   }
 
   function openKeySettings(): void {
+    // 跳设置同样是「离开 AI 面板」，必须先还原用户剪贴板。
+    void endStash();
     store.aiOpen = false;
     store.settingsSection = 'ai';
     store.settingsOpen = true;
@@ -498,12 +567,16 @@
           </div>
         {/if}
 
-        {#if !store.settings.aiEnabled}
+        {#if !store.settings.aiEnabled && mode === 'api'}
           <div class="banner warning">AI 助手已关闭，请先在设置中开启。</div>
         {:else if mode === 'api' && !store.aiKeyConfigured}
           <div class="banner warning">
             还没有配置 API 密钥。
             <button class="link-btn" onclick={openKeySettings}>去设置密钥</button>
+          </div>
+        {:else if mode === 'web' && !store.settings.aiEnabled}
+          <div class="banner warning">
+            API 直连已关闭，网页桥接仍可作为手动工具使用（不读取密钥、不发起模型请求）。
           </div>
         {/if}
 
@@ -566,6 +639,11 @@
                 <span class="step-index">1</span>
                 <div class="step-body">
                   <div class="step-title">复制提示词并发送给 DeepSeek</div>
+                  {#if stashActive}
+                    <p class="privacy-note">
+                      剪贴板已隔离：原来复制的内容已暂存，关闭面板或切回 API 直连时自动还原。
+                    </p>
+                  {/if}
                   <div class="step-actions">
                     <button class="btn btn-primary" disabled={!prompt.trim() || copying} onclick={() => copyPrompt(true)}>
                       <Copy size="13" />复制并打开

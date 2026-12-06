@@ -175,14 +175,14 @@ await page.evaluate(() => {
 });
 await sleep(200);
 
-// 4. AI 入口：网页版桥接默认隐藏，仅保留 API 直连
+// 4. AI 入口：网页版桥接入口已放开，应看到「API 直连 / 网页版 DeepSeek」双通道
 await page.goto(`${BASE}?demo=ai`, { waitUntil: 'load' });
 await sleep(900);
 results.aiModalVisible = !!(await page.$('.modal'));
 results.aiTabs = await page.$$eval('.mode-tabs button', (els) =>
   els.map((el) => el.textContent.trim())
 );
-results.webBridgeHidden = results.aiTabs.length === 0;
+results.webBridgeVisible = results.aiTabs.length === 2;
 await page.type('.prompt-input', '规划今晚的学习');
 await sleep(150);
 results.apiGenerateEnabled = await page

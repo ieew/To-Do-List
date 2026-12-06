@@ -24,9 +24,8 @@
   type AiMode = 'api' | 'web';
   type AiStep = 'input' | 'preview' | 'confirm';
 
-  // 网页版 DeepSeek 桥接入口开关：源码完整保留，默认在界面上隐藏。
-  // 需要恢复时把 false 改为 true 即可。
-  const SHOW_WEB_BRIDGE = false;
+  // 网页版 DeepSeek 桥接入口开关：源码完整保留，与 AiIntentModal 保持一致（已放开）。
+  const SHOW_WEB_BRIDGE = true;
 
   let prompt = $state('');
   let mode = $state<AiMode>('api');
