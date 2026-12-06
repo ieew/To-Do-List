@@ -40,22 +40,27 @@ android {
     signingConfigs {
         // 统一签名：debug 与 release 共用同一个 keystore，保证两者能互相覆盖安装。
         // 路径优先级：DSH_KEYSTORE 环境变量 > local.properties 的 dsh.keystore > 手机默认路径。
+        // 密码优先级：DSH_KEYSTORE_PASS / DSH_KEY_PASS 环境变量 > local.properties 同名键。
+        // local.properties 已被 .gitignore 忽略，密码只能放在那里或环境变量里，
+        // 绝不能写进本文件 —— 那会把凭据带进仓库历史（bd01c61 就是在清理这种残留）。
         // 换机器构建（如服务器）时用环境变量或 local.properties 指到本地那份副本，
         // 绝不能让 Gradle 自动生成 debug.keystore —— 签名不同会装不上去。
         create("dsh") {
             val fallback = "/storage/emulated/0/MT2/keystore/qianxue.jks"
             val propsFile = rootProject.file("local.properties")
-            val fromProps: String? = if (propsFile.exists()) {
-                val props = Properties()
+            val props = Properties()
+            if (propsFile.exists()) {
                 propsFile.inputStream().use { props.load(it) }
-                props.getProperty("dsh.keystore")
-            } else {
-                null
             }
-            storeFile = rootProject.file(System.getenv("DSH_KEYSTORE") ?: fromProps ?: fallback)
-            storePassword = System.getenv("DSH_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
+            fun secret(envKey: String, propKey: String): String? =
+                System.getenv(envKey)?.takeIf { it.isNotBlank() }
+                    ?: props.getProperty(propKey)?.takeIf { it.isNotBlank() }
+            storeFile = rootProject.file(
+                System.getenv("DSH_KEYSTORE") ?: props.getProperty("dsh.keystore") ?: fallback
+            )
+            storePassword = secret("DSH_KEYSTORE_PASS", "dsh.storePassword")
             keyAlias = System.getenv("DSH_KEY_ALIAS") ?: "qianxue"
-            keyPassword = System.getenv("DSH_KEY_PASS")?.takeIf { it.isNotBlank() }
+            keyPassword = secret("DSH_KEY_PASS", "dsh.keyPassword")
         }
     }
 
