@@ -45,6 +45,19 @@ public final class ClipSource {
     private volatile String lastSentFp = "";
     private volatile long lastSentAt;
 
+    /**
+     * AI 桥接隔离会话是否进行中。
+     *
+     * 待办 App 打开 AI 页面时置位：当场把用户原剪贴板存进 {@link #aiOrigText} 并停掉监听，
+     * 页面关闭时再还原。期间无论 onChanged 还是 pushNow 都不上行，
+     * 让 AI 页面的复制粘贴留在本机、不污染用户原有剪贴板。
+     */
+    private volatile boolean aiSession;
+    /** 进入隔离时用户原本的剪贴板文本；只放内存不落盘（剪贴板内容属隐私）。 */
+    private volatile String aiOrigText = "";
+    /** 原本是否在监听，退出时按这个恢复，避免把用户主动关掉的同步又打开。 */
+    private volatile boolean aiPrevStarted;
+
     public ClipSource(Context ctx, Log log, List<String> ignoreApps, Listener listener,
                       PackageProvider packageProvider) {
         this.ctx = ctx;
@@ -98,6 +111,64 @@ public final class ClipSource {
         return started;
     }
 
+    /* ---------------------- AI 桥接剪贴板隔离 ---------------------- */
+
+    /**
+     * 进入 AI 隔离：记住原剪贴板 → 停监听 → 清空。
+     *
+     * 幂等：已经在会话中就只刷新一次状态，绝不覆盖 {@link #aiOrigText}，
+     * 否则第二次进入会把 AI 内容误当成「用户的原始剪贴板」。
+     *
+     * @return 原剪贴板是否为文本（false 表示非文本，退出时无法还原原文）
+     */
+    public synchronized boolean beginAiSession() {
+        if (aiSession) return true;
+        aiSession = true;
+        aiPrevStarted = started;
+        aiOrigText = currentText();
+        if (started) stop();
+        // 清空剪贴板：让 AI 页面从「空」开始，用户不会误粘贴旧内容，
+        // 同时原件已存在 aiOrigText，退出时还原。
+        try {
+            ClipboardManager manager = cm != null ? cm
+                    : (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager != null) {
+                manager.setPrimaryClip(ClipData.newPlainText("", ""));
+            }
+        } catch (Throwable t) {
+            log.e("clip/ai-clear", t);
+        }
+        log.i("clip", "AI 隔离开始：原剪贴板 " + aiOrigText.length() + " 字，监听已停");
+        return !aiOrigText.isEmpty();
+    }
+
+    /** 退出 AI 隔离：还原原剪贴板 → 按原状恢复监听。 */
+    public synchronized void endAiSession() {
+        if (!aiSession) return;
+        aiSession = false;
+        String orig = aiOrigText;
+        aiOrigText = "";
+        try {
+            ClipboardManager manager = cm != null ? cm
+                    : (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager != null) {
+                manager.setPrimaryClip(ClipData.newPlainText("", orig));
+                // 还原动作本身会触发一次变化回调，记成「对端写入」直接抑制，
+                // 免得刚恢复监听就把用户原内容当成新复制同步出去。
+                lastRemoteFp = Fingerprint.of(orig);
+            }
+        } catch (Throwable t) {
+            log.e("clip/ai-restore", t);
+        }
+        if (aiPrevStarted) start();
+        aiPrevStarted = false;
+        log.i("clip", "AI 隔离结束：已还原 " + orig.length() + " 字");
+    }
+
+    public boolean isAiSession() {
+        return aiSession;
+    }
+
     /** 对端写进来的内容：记住指纹，监听器再看到就丢（防回流）。 */
     public void rememberRemote(String text) {
         lastRemoteFp = Fingerprint.of(text);
@@ -118,9 +189,19 @@ public final class ClipSource {
     }
 
     public void pushNow() {
+        // AI 隔离期间（并且顺带补上既有缺陷：这里原本完全不看 ignore_apps）一律不上行。
+        if (aiSession) {
+            log.i("clip", "主动同步跳过：AI 隔离中");
+            return;
+        }
         String text = currentText();
         if (text.isEmpty()) {
             log.w("clip", "主动同步：仍读不到剪贴板（此时非活跃 IME）");
+            return;
+        }
+        String pkg = currentPackageSafe();
+        if (!pkg.isEmpty() && ignoreApps != null && ignoreApps.contains(pkg)) {
+            log.i("clip", "主动同步命中 ignore_apps，跳过：" + pkg);
             return;
         }
         String fp = Fingerprint.of(text);
@@ -156,9 +237,23 @@ public final class ClipSource {
         }
     }
 
+    /** 当前前台包名；宿主没提供或异常时返回空串（此时 ignore_apps 不生效）。 */
+    public String currentPackageSafe() {
+        try {
+            String pkg = packageProvider == null ? "" : packageProvider.currentPackage();
+            return pkg == null ? "" : pkg;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private void onChanged() {
         if (!started) {
             log.w("clip", "剪贴板回调但监听未启动（started=false）");
+            return;
+        }
+        if (aiSession) {
+            log.i("clip", "剪贴板变化但 AI 隔离中，不上行");
             return;
         }
         String text = currentText();
@@ -182,12 +277,7 @@ public final class ClipSource {
             log.w("clip", "文本超过 " + MAX_BYTES + " 字节，不传");
             return;
         }
-        String pkg = "";
-        try {
-            pkg = packageProvider == null ? "" : packageProvider.currentPackage();
-        } catch (Throwable ignored) {
-        }
-        pkg = pkg == null ? "" : pkg;
+        String pkg = currentPackageSafe();
         if (!pkg.isEmpty() && ignoreApps != null && ignoreApps.contains(pkg)) {
             log.i("clip", "命中 ignore_apps，跳过：" + pkg);
             return;

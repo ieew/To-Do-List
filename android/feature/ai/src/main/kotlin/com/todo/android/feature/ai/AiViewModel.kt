@@ -12,8 +12,10 @@ import com.todo.android.core.ai.AiKeyStore
 import com.todo.android.core.ai.AiPromptBuilder
 import com.todo.android.core.ai.AiRawResult
 import com.todo.android.core.data.ProjectionHolder
+import com.todo.android.core.data.settings.AiChannels
 import com.todo.android.core.data.settings.AppSettings
 import com.todo.android.core.data.settings.SettingsStore
+import com.todo.android.core.dsh.ImeProbe
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -37,8 +39,15 @@ data class AiUiState(
     val imageCount: Int = 0,
     val toast: String? = null,
     val pendingImages: Int = 0,
+    /** 当前通道（[AiChannels]），由用户上次的选择持久化而来。 */
+    val channel: String = AiChannels.API,
+    /** 已复制提示词、正在等网页版 AI 回复（此时才监听剪贴板）。 */
+    val clipboardArmed: Boolean = false,
+    /** 网页通道自己的一句话输入（用于生成提示词与召回相关任务）。 */
+    val webInput: String = "",
+    /** 每次自增都让 WebView 重新加载。 */
+    val webReloadToken: Int = 0,
 )
-
 @HiltViewModel
 class AiViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -56,6 +65,9 @@ class AiViewModel @Inject constructor(
         val confirmPending: Boolean = false,
         val imageDataUrls: List<String> = emptyList(),
         val toast: String? = null,
+        val clipboardArmed: Boolean = false,
+        val webInput: String = "",
+        val webReloadToken: Int = 0,
     )
 
     private val local = MutableStateFlow(Local())
@@ -77,6 +89,10 @@ class AiViewModel @Inject constructor(
             imageCount = localState.imageDataUrls.size,
             toast = localState.toast,
             pendingImages = localState.imageDataUrls.size,
+            channel = AiChannels.normalize(settings.aiChannel),
+            clipboardArmed = localState.clipboardArmed,
+            webInput = localState.webInput,
+            webReloadToken = localState.webReloadToken,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AiUiState())
 
@@ -88,9 +104,124 @@ class AiViewModel @Inject constructor(
         viewModelScope.launch { keyConfigured.value = keyStore.hasKey() }
     }
 
+    /* ----------------------- 剪贴板隔离 ----------------------- */
+
+    private var isolationActive = false
+
+    /**
+     * 进入 AI 页面：请插件把剪贴板切到隔离空间。
+     *
+     * 插件会记住用户原剪贴板、停掉上行监听并清空剪贴板，退出时还原。
+     * 拿不到插件回执说明隔离没生效（插件未升级/未运行），用 Toast 提示即可，
+     * 不阻断使用——用户仍可手动复制，只是那份内容可能被同步出去。
+     */
+    fun enterAiPage() {
+        if (isolationActive) return
+        isolationActive = true
+        viewModelScope.launch {
+            val ok = runCatching {
+                ImeProbe.setAiClipIsolation(context, on = true)
+            }.getOrDefault(false)
+            if (!ok) local.value = local.value.copy(toast = "剪贴板隔离未生效")
+        }
+    }
+
+    /** 离开 AI 页面：请插件还原原剪贴板并恢复上行监听。 */
+    fun leaveAiPage() {
+        if (!isolationActive) return
+        isolationActive = false
+        viewModelScope.launch {
+            runCatching { ImeProbe.setAiClipIsolation(context, on = false) }
+        }
+    }
+
     fun onInputChange(value: String) {
         local.value = local.value.copy(input = value)
     }
+
+    fun onWebInputChange(value: String) {
+        local.value = local.value.copy(webInput = value)
+    }
+
+    /* --------------------------- 通道切换 --------------------------- */
+
+    /** 切换通道并立刻持久化，下次打开 AI 助手直接落到该页。 */
+    fun setChannel(channel: String) {
+        val normalized = AiChannels.normalize(channel)
+        if (AiChannels.normalize(currentSettings().aiChannel) == normalized) return
+        // 离开网页通道即停止等待回复，避免后台继续读剪贴板。
+        if (normalized != AiChannels.WEB) {
+            local.value = local.value.copy(clipboardArmed = false)
+        }
+        viewModelScope.launch { settingsStore.update { it.copy(aiChannel = normalized) } }
+    }
+
+    fun reloadWebPage() {
+        local.value = local.value.copy(webReloadToken = local.value.webReloadToken + 1)
+    }
+
+    /* --------------------------- 网页桥接 --------------------------- */
+
+    /**
+     * 生成与 API 直连通用的提示词交给调用方写剪贴板。
+     *
+     * 返回 null 表示前置条件不足（已通过 toast 提示），UI 不必再复制。
+     * 与 API 通道使用同一份 [AiPromptBuilder] 输出，保证两条通道行为一致。
+     */
+    fun buildWebPrompt(): String? {
+        val input = local.value.webInput.trim()
+        if (input.isEmpty()) {
+            local.value = local.value.copy(toast = "请先描述要做什么")
+            return null
+        }
+        if (!currentSettings().aiEnabled) {
+            local.value = local.value.copy(toast = "AI 助手已在设置中关闭")
+            return null
+        }
+        val projection = projectionHolder.projection.value
+        val built = AiPromptBuilder.build(
+            projection = projection,
+            nowMs = System.currentTimeMillis(),
+            query = input,
+            maxOperations = AiIntentParser.MAX_OPERATIONS,
+            recallLimit = currentSettings().aiRecallLimit,
+        )
+        return built.prompt
+    }
+
+    /** 「复制提示词」成功后调用：进入等待回复状态，开始监听剪贴板。 */
+    fun onPromptCopied() {
+        local.value = local.value.copy(clipboardArmed = true, toast = "提示词已复制，粘贴到下方输入框发送")
+    }
+
+    /**
+     * 剪贴板里出现了疑似 AI 回复：本地解析后进入预览。
+     *
+     * 解析结果为空时**完全静默**（不 toast、不弹窗），只是停止等待，
+     * 避免用户复制任何带 "operations" 字眼的普通文本都被打扰。
+     */
+    fun importFromClipboard(text: String) {
+        val projection = projectionHolder.projection.value
+        val now = System.currentTimeMillis()
+        val plan = AiIntentParser.parse(text, projection, now, channel = AiChannels.WEB)
+        if (plan.operations.isEmpty()) {
+            local.value = local.value.copy(clipboardArmed = false)
+            return
+        }
+        local.value = local.value.copy(
+            intent = plan,
+            error = null,
+            confirmPending = false,
+            clipboardArmed = false,
+            toast = "已导入 ${plan.operations.size} 条操作，确认后写入",
+        )
+    }
+
+    fun disarmClipboard() {
+        local.value = local.value.copy(clipboardArmed = false)
+    }
+
+    /* --------------------------- API 直连 --------------------------- */
 
     fun addImage(uri: Uri) {
         viewModelScope.launch {
@@ -148,7 +279,7 @@ class AiViewModel @Inject constructor(
                 )
             ) {
                 is AiRawResult.Success -> {
-                    val intent = AiIntentParser.parse(result.content, projection, now)
+                    val intent = AiIntentParser.parse(result.content, projection, now, channel = AiChannels.API)
                     local.value = local.value.copy(generating = false, intent = intent, error = null)
                 }
 
@@ -188,7 +319,13 @@ class AiViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            val model = currentSettings().aiModel
+            val settings = currentSettings()
+            // 网页通道的 op 记 deepseek-web，API 通道记设置里的模型名（与 docs/ai-local-integration.md 一致）。
+            val model = if (intent.channel == AiChannels.WEB) {
+                AiIntentPlan.WEB_SOURCE_MODEL
+            } else {
+                settings.aiModel
+            }
             val result = applier.apply(
                 workspaceId = workspaceId,
                 operations = intent.operations,

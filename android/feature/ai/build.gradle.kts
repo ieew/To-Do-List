@@ -18,6 +18,7 @@ android {
 
 dependencies {
     implementation(project(":core:ai"))
+    implementation(project(":core:dsh"))
     implementation(project(":core:data"))
     implementation(project(":core:designsystem"))
     implementation(platform(libs.androidx.compose.bom))

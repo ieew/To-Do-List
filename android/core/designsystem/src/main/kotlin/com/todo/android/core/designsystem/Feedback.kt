@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -107,6 +108,8 @@ fun TodoToast(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    /** 为 true 时气泡区域不拦截触摸，点击会落到下方内容（纯信息提示用）。 */
+    passThroughTouches: Boolean = false,
 ) {
     val colors = TodoTheme.colors
     AnimatedVisibility(
@@ -118,7 +121,16 @@ fun TodoToast(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 40.dp),
+                .padding(horizontal = 40.dp)
+                // 居中的满宽容器会参与命中测试，把下方整行都吃掉；
+                // 纯信息提示不该挡住用户点击，返回 false 即放行给下层。
+                .then(
+                    if (passThroughTouches) {
+                        Modifier.pointerInteropFilter { false }
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Row(

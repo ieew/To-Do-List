@@ -91,11 +91,67 @@ object ImeProbe {
     }
 
     /**
+     * AI 桥接剪贴板隔离开关。
+     *
+     * 交给插件执行：它有系统级剪贴板监听，本进程自己做不了「不上行」这件事。
+     * App 只发信号并等回执，拿不到回执就说明插件没升级或没运行，隔离并未生效。
+     *
+     * @param on true 进入隔离（记住原剪贴板、停监听、清空），false 退出并还原
+     * @return 插件是否确认执行；false 时调用方应提示用户隔离未生效
+     */
+    suspend fun setAiClipIsolation(
+        context: Context,
+        on: Boolean,
+        timeoutMs: Long = TIMEOUT_MS,
+    ): Boolean {
+        val cmd = if (on) "clip.ai:on" else "clip.ai:off"
+        val json = withTimeoutOrNull(timeoutMs) { sendCommand(context, cmd) } ?: run {
+            android.util.Log.w("dsh-probe", "AI 隔离无回执：$cmd")
+            return false
+        }
+        val ok = try {
+            org.json.JSONObject(json).optBoolean("ok", false)
+        } catch (_: Throwable) {
+            // 收到应答但不是 JSON：旧插件不认识这个命令，按未生效处理。
+            false
+        }
+        android.util.Log.i("dsh-probe", "AI 隔离 $cmd ok=$ok")
+        return ok
+    }
+
+    /** 发一条带回执的命令广播；插件在 onReceive 里 setResult(200, extras{"json": …})。 */
+    private suspend fun sendCommand(context: Context, action: String): String =
+        suspendCancellableCoroutine { cont ->
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (!cont.isActive) return
+                    val extras: Bundle? = getResultExtras(false)
+                    cont.resume(extras?.getString("json").orEmpty())
+                }
+            }
+            val intent = Intent(ACTION_CMD)
+                .setPackage(IME_PACKAGE)
+                .putExtra("action", action)
+            try {
+                context.sendOrderedBroadcast(
+                    intent,
+                    null,
+                    receiver,
+                    Handler(Looper.getMainLooper()),
+                    Activity.RESULT_CANCELED,
+                    null,
+                    null,
+                )
+            } catch (_: Throwable) {
+                if (cont.isActive) cont.resume("")
+            }
+        }
+
+    /**
      * 插件 status() 的 JSON。解析失败但确实收到了应答，算「活着、状态未知」——
      * 旧插件不带 version/protocol 字段，不能因此判它不在。
      */
-    private fun parse(json: String, alive: Boolean): Result {
-        if (json.isBlank()) return Result(alive = alive, connected = false)
+    private fun parse(json: String, alive: Boolean): Result {        if (json.isBlank()) return Result(alive = alive, connected = false)
         return try {
             val obj = org.json.JSONObject(json)
             // 老版本插件只有 `state`（"online"/"offline"/"stopped"/"revoked"），没有 `connected`。

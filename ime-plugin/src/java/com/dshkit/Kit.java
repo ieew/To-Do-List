@@ -229,6 +229,14 @@ public final class Kit {
                         if ("dsh.sync".equals(cmd)) session.syncNow();
                         else if ("dsh.reconnect".equals(cmd) || "dsh.login".equals(cmd)) session.kick();
                         else if (cmd != null && cmd.startsWith("clip.set:")) setClipOn(cmd.endsWith(":on"));
+                        else if (cmd != null && cmd.startsWith("clip.ai:")) {
+                            // App 进入/退出 AI 页时的剪贴板隔离开关。
+                            String json = handleAiClip(cmd.substring("clip.ai:".length()));
+                            Bundle b = new Bundle();
+                            b.putString("json", json);
+                            setResult(200, null, b);
+                            log.i("web/ai", "AI 隔离 -> " + json);
+                        }
                     }
                 } catch (Throwable t) {
                     log.e("cmd/recv", t);
@@ -792,8 +800,39 @@ public final class Kit {
         return sb.toString();
     }
 
-    /** 主实例把最新状态写进 prefs，供工具页（附加实例）显示真实连接状态。 */
-    /** 剪贴板同步是否真的在跑（config 开关 + 工具页开关）。附加实例读偏好。 */
+    /**
+     * AI 桥接剪贴板隔离：App 打开 AI 页面时进入，关闭时退出。
+     *
+     * 进入时把用户原剪贴板存进内存并停监听；退出时还原。
+     * 这样 AI 页面里的复制粘贴不会同步到其他设备，也不会污染用户原有剪贴板。
+     *
+     * @param op "on" / "off" / "status"
+     * @return 回执 JSON，App 收到 {@code ok=true} 才算隔离真正生效
+     */
+    private String handleAiClip(String op) {
+        try {
+            if ("on".equals(op)) {
+                boolean hadText = clipSource.beginAiSession();
+                return Json.write(Json.obj(
+                        "ok", true,
+                        "isolated", true,
+                        "text_restored", hadText));
+            }
+            if ("off".equals(op)) {
+                clipSource.endAiSession();
+                return Json.write(Json.obj("ok", true, "isolated", false));
+            }
+            return Json.write(Json.obj(
+                    "ok", true,
+                    "isolated", clipSource.isAiSession(),
+                    "listening", clipSource.isStarted()));
+        } catch (Throwable t) {
+            log.e("clip/ai", t);
+            return Json.write(Json.obj("ok", false, "error", String.valueOf(t.getMessage())));
+        }
+    }
+
+    /** 主实例把最新状态写进 prefs，供工具页（附加实例）显示真实连接状态。 */    /** 剪贴板同步是否真的在跑（config 开关 + 工具页开关）。附加实例读偏好。 */
     public boolean clipOn() {
         if (!primary) return config.clipEnabled && todoPrefs.getBoolean("clip_on", true);
         return clipOn && clipSource.isStarted();
