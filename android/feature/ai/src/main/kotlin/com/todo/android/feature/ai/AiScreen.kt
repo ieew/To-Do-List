@@ -26,10 +26,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -138,13 +141,17 @@ fun AiScreen(
                     clipboard = clipboard,
                     onCopyPrompt = { viewModel.buildWebPrompt() },
                 )
-                // 网页导入的草案复用与 API 通道同一套预览 / 确认 UI。
-                state.intent?.let { intent ->
-                    PlanFooter(
+                // 导入结果用弹窗确认：网页标签页里内嵌 WebView 会占满剩余高度，
+                // 页内预览与底部按钮会被挤到屏幕外（导入后「停在预览」就是这么来的）。
+                // 按 ui-implementation-spec.md 3.14，写入 op 之前必须先让用户确认。
+                // 只对网页通道的导入弹窗：intent 是两条通道共用的 state，
+                // 若用户在 API 直连生成了草案再切过来，不该被这里的弹窗盖住。
+                state.intent?.takeIf { it.channel == AiChannels.WEB }?.let { intent ->
+                    ImportReviewDialog(
                         intent = intent,
                         confirmPending = state.confirmPending,
                         onCancel = viewModel::cancelPlan,
-                        onWrite = viewModel::requestWrite,
+                        onConfirm = viewModel::requestWrite,
                     )
                 }
                 return@Column
@@ -403,6 +410,35 @@ private fun WebBridgePane(
             }
         }
 
+        // 手动导入入口：自动监听要满足「点过复制提示词 + 内容符合判定」才会触发，
+        // 判定失败或用户直接复制了别处的 JSON 时，这里是唯一的送达通道。
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Tokens.Radius.sm))
+                    .border(1.dp, colors.border2, RoundedCornerShape(Tokens.Radius.sm))
+                    .clickable {
+                        val text = runCatching { clipboard.getText()?.text }.getOrNull()
+                        viewModel.importFromClipboard(text.orEmpty(), manual = true)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.ContentPaste,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("从剪贴板导入", style = Tokens.Type.meta, color = colors.primary)
+            }
+        }
+
         if (state.clipboardArmed) {
             Spacer(Modifier.height(6.dp))
             Row(
@@ -454,48 +490,93 @@ private fun WebBridgePane(
             )
         }
 
-        state.intent?.let { intent ->
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("操作预览", style = Tokens.Type.section, color = colors.text2)
-                Spacer(Modifier.width(6.dp))
-                Text("${intent.operations.size} 条", style = Tokens.Type.meta, color = colors.text3)
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (state.confirmPending) "含危险操作，需二次确认" else "确认后写入",
-                    style = Tokens.Type.meta,
-                    color = colors.text3,
-                )
-            }
-            LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
-                items(intent.operations) { op -> OperationCard(op) }
-                if (intent.warnings.isNotEmpty()) {
-                    item {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                                .clip(RoundedCornerShape(Tokens.Radius.sm))
-                                .background(colors.warning50)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            intent.warnings.forEach {
-                                Text("· $it", style = Tokens.Type.meta, color = colors.warningFg)
-                            }
-                        }
-                    }
-                }
-            }
-        }
         Spacer(Modifier.height(8.dp))
     }
 }
 
 /* ------------------------------ 复用组件 ------------------------------ */
+
+/**
+ * 网页导入的确认弹窗。
+ *
+ * 为什么用弹窗而不是页内面板：网页标签页的内嵌 WebView 用 `weight(1f)` 占满剩余高度，
+ * 往里塞预览列表和底部按钮会被挤到屏幕外，用户点完导入就「停在预览」没法继续。
+ *
+ * 交互遵循 `ui-implementation-spec.md` 3.14 与投递清单第 10 条——
+ * 写入 op 之前必须先确认，不允许先写后撤；含危险操作时在同一次交互里二次确认。
+ */
+@Composable
+private fun ImportReviewDialog(
+    intent: com.todo.android.core.ai.AiIntentPlan,
+    confirmPending: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = colors.card,
+        title = {
+            Column {
+                Text(
+                    "导入 ${intent.operations.size} 条操作",
+                    style = Tokens.Type.pageTitle,
+                    color = colors.text,
+                )
+                Text(
+                    if (intent.channel == AiChannels.WEB) {
+                        "来自网页版 DeepSeek，确认后写入本机"
+                    } else {
+                        "确认后写入本机"
+                    },
+                    style = Tokens.Type.meta,
+                    color = colors.text3,
+                )
+            }
+        },
+        text = {
+            Column {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(intent.operations) { op -> OperationCard(op) }
+                    if (intent.warnings.isNotEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                                    .clip(RoundedCornerShape(Tokens.Radius.sm))
+                                    .background(colors.warning50)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                intent.warnings.forEach {
+                                    Text("· $it", style = Tokens.Type.meta, color = colors.warningFg)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (confirmPending) {
+                    Spacer(Modifier.height(8.dp))
+                    InlineWarning("其中包含删除或完成标记，再次点击「确认执行」生效。")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    if (confirmPending) "确认执行" else "确认导入",
+                    color = colors.primary,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) {
+                Text("取消", color = colors.text2)
+            }
+        },
+    )
+}
 
 @Composable
 private fun PlanFooter(

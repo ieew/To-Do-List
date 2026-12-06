@@ -163,10 +163,11 @@ class AiViewModel @Inject constructor(
     /* --------------------------- 网页桥接 --------------------------- */
 
     /**
-     * 生成与 API 直连通用的提示词交给调用方写剪贴板。
+     * 生成网页桥接用的提示词交给调用方写剪贴板。
      *
      * 返回 null 表示前置条件不足（已通过 toast 提示），UI 不必再复制。
-     * 与 API 通道使用同一份 [AiPromptBuilder] 输出，保证两条通道行为一致。
+     * 走 [AiChannels.WEB]：提示词里只有清单/标签与用户输入，**不含任何任务内容**——
+     * 网页通道只用于新建任务，不需要读取用户的历史待办。
      */
     fun buildWebPrompt(): String? {
         val input = local.value.webInput.trim()
@@ -185,6 +186,7 @@ class AiViewModel @Inject constructor(
             query = input,
             maxOperations = AiIntentParser.MAX_OPERATIONS,
             recallLimit = currentSettings().aiRecallLimit,
+            channel = AiChannels.WEB,
         )
         return built.prompt
     }
@@ -197,15 +199,28 @@ class AiViewModel @Inject constructor(
     /**
      * 剪贴板里出现了疑似 AI 回复：本地解析后进入预览。
      *
-     * 解析结果为空时**完全静默**（不 toast、不弹窗），只是停止等待，
-     * 避免用户复制任何带 "operations" 字眼的普通文本都被打扰。
+     * @param manual 用户主动点「从剪贴板导入」时为 true：识别不到任务必须给出提示，
+     *   否则用户不知道自己失败在哪。自动监听传 false，保持静默——
+     *   避免用户复制任何带 "operations" 字眼的普通文本都被打扰。
      */
-    fun importFromClipboard(text: String) {
+    fun importFromClipboard(text: String, manual: Boolean = false) {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            local.value = local.value.copy(
+                clipboardArmed = false,
+                toast = if (manual) "剪贴板是空的，请先复制 AI 返回的 JSON" else local.value.toast,
+            )
+            return
+        }
         val projection = projectionHolder.projection.value
         val now = System.currentTimeMillis()
-        val plan = AiIntentParser.parse(text, projection, now, channel = AiChannels.WEB)
+        val plan = AiIntentParser.parse(clean, projection, now, channel = AiChannels.WEB)
         if (plan.operations.isEmpty()) {
-            local.value = local.value.copy(clipboardArmed = false)
+            local.value = local.value.copy(
+                clipboardArmed = false,
+                // 自动监听静默；手动触发要说清楚，否则用户会以为功能坏了。
+                toast = if (manual) "没能识别出任务：请确认复制的是 AI 返回的 JSON（含 operations）" else local.value.toast,
+            )
             return
         }
         local.value = local.value.copy(
@@ -268,6 +283,8 @@ class AiViewModel @Inject constructor(
                 query = input,
                 maxOperations = AiIntentParser.MAX_OPERATIONS,
                 recallLimit = settings.aiRecallLimit,
+                // API 直连要支持增删改，需要任务快照提供 task_id。
+                channel = AiChannels.API,
             )
             when (
                 val result = client.generateIntent(
