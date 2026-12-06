@@ -1,5 +1,6 @@
 package com.todo.android.core.ai
 
+import com.todo.android.core.data.settings.AiChannels
 import com.todo.android.core.data.time.IsoTime
 import com.todo.android.core.domain.WorkspaceProjection
 import kotlinx.serialization.json.Json
@@ -146,8 +147,21 @@ data class AiIntentPlan(
     val operations: List<AiOperation>,
     val message: String?,
     val warnings: List<String>,
+    /**
+     * 草案来源：`api`（模型接口直连）或 `web`（DeepSeek 网页复制回来）。
+     * 只影响写入 op 时记录的 model 名，不影响解析规则。
+     */
+    val channel: String = AiChannels.API,
 ) {
     val hasDangerous: Boolean get() = operations.any { it.dangerous }
+
+    /** 写 op 时记到 model 字段的来源名，与 Windows 端一致。 */
+    val sourceModel: String
+        get() = if (channel == AiChannels.WEB) WEB_SOURCE_MODEL else ""
+
+    companion object {
+        const val WEB_SOURCE_MODEL = "deepseek-web"
+    }
 }
 
 /** 解析模型输出；未知操作/非法目标只记 warning，不整体失败。 */
@@ -165,10 +179,15 @@ object AiIntentParser {
     private val EDITABLE_FIELDS = linkedSetOf("title", "notes", "start_at", "due_at", "remind_at", "priority", "list_id")
     private val PRIORITIES = setOf("high", "mid", "low")
 
-    fun parse(text: String, projection: WorkspaceProjection, nowMs: Long): AiIntentPlan {
+    fun parse(
+        text: String,
+        projection: WorkspaceProjection,
+        nowMs: Long,
+        channel: String = AiChannels.API,
+    ): AiIntentPlan {
         val raw = extractJson(text)
         val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-            ?: return AiIntentPlan(emptyList(), null, listOf("AI 返回格式不正确，已忽略"))
+            ?: return AiIntentPlan(emptyList(), null, listOf("AI 返回格式不正确，已忽略"), channel)
         val message = (root["message"] as? JsonPrimitive)?.contentOrNull
 
         val warnings = mutableListOf<String>()
@@ -200,7 +219,7 @@ object AiIntentParser {
             val preview = raw.replace("\n", " ").take(160)
             warnings += "AI 没有返回可执行的操作$hint；原始返回：$preview"
         }
-        return AiIntentPlan(operations = operations, message = message, warnings = warnings.distinct())
+        return AiIntentPlan(operations = operations, message = message, warnings = warnings.distinct(), channel = channel)
     }
 
     private fun parseOperation(

@@ -32,8 +32,14 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.TodoApp">
 
+        <!--
+          configChanges 只拦「不影响页面结构」的变更：旋转、分屏、字体缩放、主题切换都会重建 Activity，
+          而重建会连带销毁内嵌的 DeepSeek WebView，让用户被迫重新加载甚至重新登录。
+          深色模式切换走 TodoTheme 的 Compose 重组，不需要重建 Activity。
+        -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="true"
             android:theme="@style/Theme.TodoApp">
             <intent-filter>

@@ -20,6 +20,22 @@ object StartupModes {
 }
 
 /**
+ * AI 助手的两条通道：
+ * - `api` 直连模型接口（需要密钥）；
+ * - `web` 内嵌 DeepSeek 网页，复制提示词 → 粘贴 → 复制回复回来自动解析。
+ *
+ * 记住上次用的通道，用户再打开 AI 助手直接落到该页。
+ */
+object AiChannels {
+    const val API = "api"
+    const val WEB = "web"
+
+    val all = listOf(API, WEB)
+
+    fun normalize(raw: String?): String = if (raw in all) raw!! else API
+}
+
+/**
  * 后台存活强度：
  * - `off` 完全关闭；
  * - `heartbeat`（默认）15 分钟心跳 + WorkManager 兜底，无常驻通知；
@@ -74,4 +90,6 @@ data class AppSettings(
     val aiConfirmThreshold: Int = 10,
     /** AI 召回条数：相关任务按时间排序后最多带多少条进上下文。 */
     val aiRecallLimit: Int = 20,
+    /** 上次使用的 AI 通道（[AiChannels]），决定 AI 助手打开时停在哪个标签页。 */
+    val aiChannel: String = AiChannels.API,
 )

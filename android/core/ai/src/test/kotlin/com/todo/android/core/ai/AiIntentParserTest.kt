@@ -1,5 +1,6 @@
 package com.todo.android.core.ai
 
+import com.todo.android.core.data.settings.AiChannels
 import com.todo.android.core.domain.OpSource
 import com.todo.android.core.domain.SubtaskItem
 import com.todo.android.core.domain.TagItem
@@ -191,5 +192,30 @@ class AiIntentParserTest {
 
         assertTrue("已完成任务也应出现在上下文里", prompt.contains("task-done"))
         assertTrue(prompt.contains("\"status\":\"done\""))
+    }
+
+    @Test
+    fun channelOnlyAffectsSourceModel() {
+        val text = """{"operations":[{"op":"create_task","title":"网页来的任务"}]}"""
+
+        val api = AiIntentParser.parse(text, projection(), now)
+        val web = AiIntentParser.parse(text, projection(), now, channel = AiChannels.WEB)
+
+        // 两条通道解析规则完全相同，只有写入 op 时记录的来源名不同。
+        assertEquals(1, api.operations.size)
+        assertEquals(1, web.operations.size)
+        assertEquals(AiChannels.API, api.channel)
+        assertEquals(AiChannels.WEB, web.channel)
+        assertEquals("", api.sourceModel)
+        assertEquals(AiIntentPlan.WEB_SOURCE_MODEL, web.sourceModel)
+    }
+
+    @Test
+    fun brokenWebReplyStillCarriesChannel() {
+        // 网页通道解析失败时也要标记来源，避免后续写入记错 model。
+        val plan = AiIntentParser.parse("网页版只回了自然语言", projection(), now, channel = AiChannels.WEB)
+
+        assertTrue(plan.operations.isEmpty())
+        assertEquals(AiChannels.WEB, plan.channel)
     }
 }
