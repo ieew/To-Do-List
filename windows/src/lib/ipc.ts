@@ -9,6 +9,7 @@ import type {
   AuthRegisterInput,
   AuthResult,
   BootstrapResponse,
+  ClipboardStashOutcome,
   DshStatus,
   OpenTaskPayload,
   Settings,
@@ -137,6 +138,21 @@ export const ipc = {
 
   dshTestNotification: async (): Promise<void> => {
     await commands.dshTestNotification();
+  },
+
+  /** AI 页面剪贴板暂存：进入网页通道时暂存并清空，离开时还原。 */
+  clipboardStashBegin: async (): Promise<ClipboardStashOutcome> =>
+    narrow(await commands.clipboardStashBegin()),
+
+  clipboardStashEnd: async (): Promise<boolean> => commands.clipboardStashEnd(),
+
+  clipboardStashActive: async (): Promise<boolean> => commands.clipboardStashActive(),
+
+  /** 上次使用的 AI 通道，存在 Rust 侧 preferences 表。 */
+  aiChannelGet: async (): Promise<string> => commands.aiChannelGet(),
+
+  aiChannelSet: async (channel: 'api' | 'web'): Promise<void> => {
+    await commands.aiChannelSet(channel);
   },
 
   openLogsFolder: async (): Promise<void> => {

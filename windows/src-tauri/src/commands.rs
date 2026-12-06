@@ -25,6 +25,9 @@ use uuid::Uuid;
 
 pub use crate::services::CreateTaskInput;
 
+/// AI 助手没有记录时的默认通道：保持历史行为，落回 API 直连。
+const AI_CHANNEL_DEFAULT: &str = "api";
+
 #[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapResponse {
@@ -1282,6 +1285,61 @@ pub fn dsh_reconnect(state: State<'_, AppState>) -> Result<(), String> {
 #[specta::specta]
 pub async fn dsh_send_clipboard(app: AppHandle) -> Result<String, String> {
     crate::dsh::worker::send_clipboard_now(&app).await
+}
+
+/* ----------------------- AI 页面剪贴板暂存 ----------------------- */
+
+/// 进入网页通道：暂存用户原剪贴板并清空。
+#[tauri::command]
+#[specta::specta]
+pub fn clipboard_stash_begin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> crate::dsh::clipboard::StashOutcome {
+    state.dsh.clipboard_stash.begin(&app)
+}
+
+/// 离开网页通道：把原内容放回去，返回是否真的还原过。
+#[tauri::command]
+#[specta::specta]
+pub fn clipboard_stash_end(app: AppHandle, state: State<'_, AppState>) -> bool {
+    state.dsh.clipboard_stash.end(&app)
+}
+
+/// 当前是否处于暂存状态（窗口重建或事件丢失时用来对齐 UI）。
+#[tauri::command]
+#[specta::specta]
+pub fn clipboard_stash_active(state: State<'_, AppState>) -> bool {
+    state.dsh.clipboard_stash.active()
+}
+
+/* -------------------- AI 助手上次使用的通道 -------------------- */
+
+/// 读取上次使用的 AI 通道：`api` 或 `web`。
+///
+/// 放在 Rust 侧而不是前端 localStorage：`windows-frontend-spec.md` 规定
+/// 前端持久化只允许纯 UI 偏好白名单（当前仅 `todo.theme`），其余一律走 Rust。
+#[tauri::command]
+#[specta::specta]
+pub fn ai_channel_get(state: State<'_, AppState>) -> Result<String, String> {
+    let value = with_db(&state, |conn| Ok(storage::pref_get(conn, "ai_channel")))?;
+    Ok(match value.as_deref() {
+        Some("web") => "web".to_string(),
+        _ => AI_CHANNEL_DEFAULT.to_string(),
+    })
+}
+
+/// 记住上次使用的 AI 通道；非法值一律归回默认，避免脏数据卡住入口。
+#[tauri::command]
+#[specta::specta]
+pub fn ai_channel_set(state: State<'_, AppState>, channel: String) -> Result<(), String> {
+    let normalized = match channel.as_str() {
+        "web" => "web",
+        "api" => "api",
+        _ => AI_CHANNEL_DEFAULT,
+    };
+    with_db(&state, |conn| storage::pref_set(conn, "ai_channel", normalized))?;
+    Ok(())
 }
 
 #[tauri::command]

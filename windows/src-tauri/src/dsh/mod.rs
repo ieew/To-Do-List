@@ -62,6 +62,9 @@ pub struct DshState {
     pub runtime: Mutex<DshRuntime>,
     /// 登录、设置变更、手动操作时立即唤醒后台循环。
     pub notify: tokio::sync::Notify,
+    /// AI 页面打开期间的剪贴板暂存（仅内存，不落盘、不同步）。
+    #[cfg(feature = "desktop")]
+    pub clipboard_stash: clipboard::ClipboardStash,
 }
 
 impl DshState {

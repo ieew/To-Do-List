@@ -24,6 +24,7 @@ export const commands = {
 	toggleSubtask: (taskId: string, subtaskId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("toggle_subtask", { taskId, subtaskId }, options),
 	removeSubtask: (taskId: string, subtaskId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_subtask", { taskId, subtaskId }, options),
 	getHistory: (workspaceId: string | null, taskId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<HistoryOp_Serialize[]>("get_history", { workspaceId, taskId }, options),
+	/**  撤销单条 op：生成反向 op 并标记 `__undo_of`。 */
 	undoOp: (opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_op", { opId }, options),
 	/**  批量撤销：AI 一次写入的多个 op 可整体回滚，返回成功撤销的数量。 */
 	undoOps: (opIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<number>("undo_ops", { opIds }, options),
@@ -40,6 +41,21 @@ export const commands = {
 	dshReconnect: (options?: InvokeOptions) => __TAURI_INVOKE<null>("dsh_reconnect", undefined, options),
 	dshSendClipboard: (options?: InvokeOptions) => __TAURI_INVOKE<string>("dsh_send_clipboard", undefined, options),
 	dshTestNotification: (options?: InvokeOptions) => __TAURI_INVOKE<null>("dsh_test_notification", undefined, options),
+	/**  进入网页通道：暂存用户原剪贴板并清空。 */
+	clipboardStashBegin: (options?: InvokeOptions) => __TAURI_INVOKE<StashOutcome>("clipboard_stash_begin", undefined, options),
+	/**  离开网页通道：把原内容放回去，返回是否真的还原过。 */
+	clipboardStashEnd: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("clipboard_stash_end", undefined, options),
+	/**  当前是否处于暂存状态（窗口重建或事件丢失时用来对齐 UI）。 */
+	clipboardStashActive: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("clipboard_stash_active", undefined, options),
+	/**
+	 *  读取上次使用的 AI 通道：`api` 或 `web`。
+	 * 
+	 *  放在 Rust 侧而不是前端 localStorage：`windows-frontend-spec.md` 规定
+	 *  前端持久化只允许纯 UI 偏好白名单（当前仅 `todo.theme`），其余一律走 Rust。
+	 */
+	aiChannelGet: (options?: InvokeOptions) => __TAURI_INVOKE<string>("ai_channel_get", undefined, options),
+	/**  记住上次使用的 AI 通道；非法值一律归回默认，避免脏数据卡住入口。 */
+	aiChannelSet: (channel: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_channel_set", { channel }, options),
 	openLogsFolder: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_logs_folder", undefined, options),
 	openTaskLocalFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_task_local_file", { path }, options),
 	readTaskClipboardFiles: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("read_task_clipboard_files", undefined, options),
@@ -47,6 +63,8 @@ export const commands = {
 	openTaskImage: (mime: string, bytes: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("open_task_image", { mime, bytes }, options),
 	authRegister: (serverUrl: string, username: string, password: string, email: string | null, displayName: string | null, workspaceName: string | null, inviteCode: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AuthResult_Serialize>("auth_register", { serverUrl, username, password, email, displayName, workspaceName, inviteCode }, options),
 	authLogin: (serverUrl: string, username: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<AuthResult_Serialize>("auth_login", { serverUrl, username, password }, options),
+	authRecover: (password: string | null, choices: Value | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("auth_recover", { password, choices }, options),
+	authRecoverCloud: (password: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("auth_recover_cloud", { password }, options),
 	authLogout: (options?: InvokeOptions) => __TAURI_INVOKE<null>("auth_logout", undefined, options),
 	syncNow: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto_Serialize>("sync_now", undefined, options),
 	syncPreflight: (options?: InvokeOptions) => __TAURI_INVOKE<SyncPreflight>("sync_preflight", undefined, options),
@@ -523,6 +541,15 @@ export type Settings_Serialize = {
 	/**  剪贴板双向同步。默认关闭：剪贴板会包含密码等敏感内容。 */
 	clipEnabled: boolean,
 };
+
+/**  一次暂存的效果，前端据此决定是否提示。 */
+export type StashOutcome = 
+/**  原内容已暂存、剪贴板已清空。 */
+{ status: "isolated" } | 
+/**  剪贴板本来就是空的：记下状态但不写剪贴板，退出时也不用还原。 */
+{ status: "empty" } | 
+/**  读不到或清不掉：放弃隔离，不改动原有内容。 */
+{ status: "unavailable" };
 
 /**  便利贴窗口的创建上下文。独立 Webview 通过 label 反查模式与聚焦任务。 */
 export type StickyContext = StickyContext_Serialize | StickyContext_Deserialize;

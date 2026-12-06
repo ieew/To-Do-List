@@ -42,3 +42,6 @@ android/core/domain/src/test/resources/testvectors/
 /windows/out-win64/
 /android/out-linux/
 /ime-plugin/out-linux/
+
+# Build artifacts for manual delivery
+/release-output/

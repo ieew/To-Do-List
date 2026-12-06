@@ -15,7 +15,6 @@
   import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { store } from '../lib/store.svelte';
-  import { ClipboardStash } from '../lib/clipboard-stash';
   import { errorMessage, ipc, isTauri } from '../lib/ipc';
   import type { AiIntentResponse, AiOperation, Priority } from '../lib/types';
   import { formatDueShort } from '../lib/utils';
@@ -27,23 +26,27 @@
   const SHOW_WEB_BRIDGE = true;
 
   // 记住上次用的通道：下次打开 AI 助手直接落到该页。
-  const AI_MODE_KEY = 'todo.aiMode';
+  // 存在 Rust 侧 preferences 表——前端持久化白名单只允许 todo.theme，
+  // 见 windows-frontend-spec.md 第三节。
+  let savedMode = $state<AiMode | null>(null);
 
-  function readSavedMode(): AiMode | null {
+  async function loadSavedMode(): Promise<AiMode | null> {
+    if (!isTauri) return savedMode;
     try {
-      const raw = localStorage.getItem(AI_MODE_KEY);
-      return raw === 'api' || raw === 'web' ? raw : null;
+      const value = await ipc.aiChannelGet();
+      savedMode = value === 'web' || value === 'api' ? value : null;
     } catch {
-      return null;
+      savedMode = null;
     }
+    return savedMode;
   }
 
   function saveMode(next: AiMode): void {
-    try {
-      localStorage.setItem(AI_MODE_KEY, next);
-    } catch {
-      /* 隐私模式等场景写不了，退化为「本次会话内有效」 */
-    }
+    savedMode = next;
+    if (!isTauri) return;
+    void ipc.aiChannelSet(next).catch(() => {
+      /* 写失败只影响下次默认通道，不打断当前操作 */
+    });
   }
   const MAX_IMAGES = 5;
   const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -68,10 +71,9 @@
   /**
    * 网页通道的剪贴板暂存：进入时存下用户原内容并清空，离开时还原。
    *
-   * 这样 AI 复制来复制去不会覆盖用户原本复制的内容；
-   * 只对网页通道生效，API 直连完全不碰剪贴板。
+   * 真正的读写与状态机在 Rust（`src-tauri/src/dsh/clipboard.rs`），
+   * 前端只调命令、展示结果——业务逻辑不进前端。
    */
-  const clipboardStash = new ClipboardStash();
   /** 当前暂存是否生效，仅用于界面提示，不参与逻辑判断。 */
   let stashActive = $state(false);
 
@@ -90,11 +92,13 @@
   $effect(() => {
     if (store.aiOpen === lastOpen) return;
     lastOpen = store.aiOpen;
-    if (store.aiOpen) {      prompt = '';
+    if (store.aiOpen) {
+      prompt = '';
       // 优先用上次的通道；首次打开且没配密钥时直接落到网页通道。
-      mode =
-        readSavedMode() ?? (SHOW_WEB_BRIDGE && !store.aiKeyConfigured ? 'web' : 'api');
-      if (mode === 'web' && !SHOW_WEB_BRIDGE) mode = 'api';
+      // 上次通道存在 Rust 侧，要异步取，拿到后再决定是否进剪贴板隔离。
+      const fallback: AiMode =
+        SHOW_WEB_BRIDGE && !store.aiKeyConfigured ? 'web' : 'api';
+      mode = savedMode ?? fallback;
       step = 'input';
       operations = [];
       warnings = [];
@@ -106,8 +110,14 @@
       parsing = false;
       copying = false;
       images = [];
-      // 打开时若直接落在网页通道，同样要进入剪贴板隔离。
-      if (mode === 'web') void beginStash();
+      void (async () => {
+        const restored = (await loadSavedMode()) ?? fallback;
+        // 用户可能在取偏好期间已经手动切了通道，此时不要覆盖。
+        if (!store.aiOpen || mode !== fallback) return;
+        mode = restored === 'web' && !SHOW_WEB_BRIDGE ? 'api' : restored;
+        // 打开时若落在网页通道，同样要进入剪贴板隔离。
+        if (mode === 'web') void beginStash();
+      })();
     } else {
       // 兜底：面板可能被外部代码直接关掉（App.svelte 的全局 Esc 处理），
       // 不一定走 close()。只要检测到已关闭就还原，避免用户剪贴板停留在 AI 内容上。
@@ -128,21 +138,30 @@
 
   /** 进入剪贴板隔离；失败只提示，不阻断使用。 */
   async function beginStash(): Promise<void> {
-    const result = await clipboardStash.begin();
-    stashActive = result.status === 'isolated';
-    if (result.status === 'unavailable') {
-      store.showToast('剪贴板隔离未生效', 'error');
+    if (!isTauri) {
+      stashActive = false;
+      return;
+    }
+    try {
+      const result = await ipc.clipboardStashBegin();
+      stashActive = result.status === 'isolated';
+      if (result.status === 'unavailable') {
+        store.showToast('剪贴板隔离未生效', 'error');
+      }
+    } catch {
+      stashActive = false;
     }
   }
 
   /** 还原用户原剪贴板；幂等，重复调用无副作用。 */
   async function endStash(): Promise<void> {
-    if (!clipboardStash.active) {
-      stashActive = false;
-      return;
-    }
-    await clipboardStash.end();
     stashActive = false;
+    if (!isTauri) return;
+    try {
+      await ipc.clipboardStashEnd();
+    } catch {
+      /* 还原失败不该打断关面板 */
+    }
   }
 
   function switchMode(next: AiMode): void {

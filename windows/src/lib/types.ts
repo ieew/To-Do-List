@@ -292,8 +292,19 @@ export interface DshStatus {
   lastError: string | null;
 }
 
-/** 点击通知后要求前端定位任务。 */
-export interface OpenTaskPayload {
+/**
+ * AI 页面剪贴板暂存的进入结果（Rust `StashOutcome`）。
+ *
+ * - `isolated`：原内容已暂存、剪贴板已清空
+ * - `empty`：本来就没内容，记下状态但不需要还原
+ * - `unavailable`：读不到或清不掉，已放弃隔离，原内容未被动过
+ */
+export type ClipboardStashOutcome =
+  | { status: 'isolated' }
+  | { status: 'empty' }
+  | { status: 'unavailable' };
+
+/** 点击通知后要求前端定位任务。 */export interface OpenTaskPayload {
   taskId: string | null;
   workspaceId: string | null;
 }
