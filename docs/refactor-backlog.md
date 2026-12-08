@@ -29,7 +29,10 @@
 | 安卓架构门禁 C2 黑名单 | ✅ 已改白名单 | 见第四节，改完即抓出隐式时区依赖 |
 | 文档整理 | ✅ 已完成 | 见第八节，安卓端设计文档 -98%，README 索引 14→31 份 |
 | 死代码清理（四端） | ✅ 已完成 | 见第九节。多处在清理时修正了原诊断 |
-| 巨型文件拆分 | 🔄 进行中 | SettingsOverlay 2158→1790，方法论见第十节 |
+| 巨型文件拆分 | 🔄 进行中（1/8） | SettingsOverlay 2158→**397**（-81.6%），方法论见第十节 |
+| 安卓 `api()`→`implementation()` | ⏳ 待做 | 8 模块已补显式依赖，下一步才能改；见七点三 |
+| 安卓 `SettingsViewModel` 直连网络/DB | ⏳ 待做 | 见七点三 |
+| windows 逆向分层依赖 | ⏳ 待做 | 本机无法编译 Rust；见七点三 |
 
 ## 二、已处理的条目与结论修正
 
@@ -136,9 +139,9 @@
 - server：6 份 `port.py` 除首行 docstring 外**完全相同**（已核实）；`features/seed` 承担 6 种职责成为事实上的横向层；
   `reauth*` 跨切片 import `sync_push` 的私有函数
 
-**巨型文件（>600 行）**
-windows：SettingsOverlay 2158（其中 846 行是 style）、store.svelte.ts 2074、storage.rs 1547、
-core_domain.rs 1533、commands.rs 1403、AiIntentModal 1207、dsh/worker.rs 974
+**巨型文件（>600 行）** —— 以下为诊断时行数，✅ 为已拆分项
+windows：~~SettingsOverlay 2158~~ ✅ 现 397、store.svelte.ts 2071、storage.rs 1594、
+core_domain.rs 1542、commands.rs 1411、AiIntentModal 1207、dsh/worker.rs 974
 android：TasksScreen 892、DshManager 860、TaskDetailScreen 711
 ime-plugin：Session.java 1387、TodoPanelView.java 1107、Kit.java 936
 server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
@@ -193,7 +196,7 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 
 ### 已完成
 
-**安卓：为 8 个模块补齐 core:domain 显式依赖**（未提交）
+**安卓：为 8 个模块补齐 core:domain 显式依赖**（✅ 已提交 e5f7ce2）
 `core/ai`、`core/reminder`、`core/sync`、`feature/calendar`、`feature/detail`、
 `feature/settings`、`feature/stats`、`feature/tasks` 都在用 `core.domain` 的类型
 （`TaskItem` / `TagItem` / `Fields` 等），但没有一处声明 `core:domain` ——
@@ -431,3 +434,52 @@ svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行�
 TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓任何位置都没有定义
 （追溯 3a21930 确认当时也只有使用点、无定义）。`.field-input` 有完整基础样式，
 不影响可用性，只是缺「小号」变体。要补需先确定设计意图，留作单独议题。
+## 十一、剩余待办总表（压缩/换会话后从这里看）
+
+> 前十个章节是**过程与结论**（为什么这么做、哪些诊断被证伪），本章是**还没做的事**。
+> 每次完成任务后请回来更新本章，不要把进度只留在对话里。
+
+### A. 分层修复（顺序已定，可直接开工）
+
+| # | 任务 | 风险 | 验证方式 |
+| --- | --- | --- | --- |
+| A1 | 安卓 `api(project(...))` → `implementation(...)`，共 7 处；**`core/data`→`core:domain` 保持 `api`**（`OpRepository` 公开签名暴露 `Op`/`Hlc`） | 低 | 改完必须 `:app:compileDebugKotlin`，还在偷传递依赖的模块会在此暴露 |
+| A2 | 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME`（UI 直连网络/DB） | 中 | 引入 usecase/port 后 `./gradlew test` |
+| A3 | windows `reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands`（API 层） | 中 | **本机无法编译 Rust**，需 Windows 上 `cargo test` |
+
+### B. 巨型文件拆分（剩 7 个，方法论见第十节）
+
+| 文件 | 行数 | 备注 |
+| --- | --- | --- |
+| `windows/src-tauri/src/storage.rs` | 1594 | Rust，本机无法验证 |
+| `windows/src-tauri/src/core_domain.rs` | 1542 | Rust，同上；改动前读七点五的时钟结论 |
+| `windows/src-tauri/src/commands.rs` | 1411 | Rust，同上；71 个 IPC 命令注册处 |
+| `windows/src/lib/store.svelte.ts` | 2071 | 最大单文件；拆分前先补行为测试 |
+| `ime-plugin/.../Session.java` | 1399 | 有 100 项测试兜底，风险最低，建议先做这个 |
+| `windows/src/components/AiIntentModal.svelte` | 1207 | 同 SettingsOverlay 模式，第十节陷阱全部适用 |
+| `ime-plugin/.../TodoPanelView.java` | 1107 | Java，测试可本地跑 |
+
+### C. 零散遗留（需先确认设计意图，不能直接改）
+
+- **`button-secondary` / `field-input-sm` 全仓无定义**：`TasksPanel` 在用；追溯 `3a21930` 确认重构前也只有使用点、无定义。属既存问题，非本轮引入。要补需先定视觉意图。
+- **ruff 70 个错误**：63 个是 E501 行宽（`reauth.py` 29 处、`test_reauth.py` 21 处），纯格式，未动。改的话一次性 `--fix` 即可，但要单独提交以免污染逻辑 diff。
+- **windows `pref_get`/`meta_get` 仍吞错**（3.5 🟡）：已改为记 ERROR 日志，未改成 `Result<Option<String>>` 签名。改签名需编译环境。
+- **`features/seed` 承担 6 种职责**（§四）：事实上的横向层，拆分需要先定用例边界。
+
+### D. 受本机环境限制、无法在此验证的改动
+
+| 限制 | 影响 |
+| --- | --- |
+| 无 crate 依赖缓存 | windows 全部 Rust 改动只能靠 review，不能 `cargo test` |
+| 无 PowerShell | `verify:*.ps1` 全部不可用 |
+| 无浏览器 | windows UI 只能校验编译产物（`dist/assets/*.css|js`），不能截图 |
+| 无 `trash` | 删除走 `mv` 到 gitignore 目录 |
+
+## 十二、给后续 AI 的提醒（省 token 用）
+
+1. **先读本章和七点三**，不要去扫全仓代码。
+2. **本文档有 4 处诊断已被证伪**（2.2 Room 迁移、`Levels` 四方法、`retryable()` 统一重试、Rust 编译失败原因）。看到这些条目不要照做，先读对应章节的修正结论。
+3. **6 份 `port.py` 不要合并**（七点三末），**12 个 SQL 迁移不要重排**（第五节）。
+4. 拆分 Svelte 组件必看第十节的三个陷阱：scoped 样式不跨组件、逗号选择器组不能单删、只复制未删除。
+5. 提交不要用 `git add -A`（曾把 11 个临时脚本扫进 3 个 commit）；提交信息写 `.git/COMMIT_MSG` 再 `git commit -F`。
+
