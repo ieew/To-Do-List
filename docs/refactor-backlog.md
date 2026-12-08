@@ -177,6 +177,12 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
   结论不变：改动需在 Windows 机器上跑 `cargo test` 确认。
 - **android 构建**：需 `DSH_KEYSTORE` 指向 `.toolchain/keystore/qianxue.jks`（`local.properties` 只配了密码）
 - **Robolectric 测试**：需 `TODO_TEST_HOME` 指向可写目录，否则只读 HOME 建锁文件失败
+- **插件 e2e**：`PY=<repo>/server/.venv/bin/python AJAR=<android.jar> PATH=<jdk>/bin:$PATH`
+  再跑 `bash tools/e2e.sh`。脚本会自起服务端（:8099）+ broker（:18899）。
+  注意 `e2e.sh` 默认 `PY=$REPO/.venv`，而本仓的 venv 在 `server/.venv`；
+  `TMPDIR` 也要指到可写目录。
+- **android 编译**：`XDG_DATA_HOME` 需指到可写目录，否则 Kotlin daemon 写
+  `~/.local/share/kotlin/daemon/*.tmp` 会报 Read-only file system（不影响结果，但刷屏）。
 - **server 门禁**：`pytest` 186 项全过；`ruff check` 目前 **70 个错误**（63 个 E501 行宽，集中在 `reauth.py` 29 处与 `test_reauth.py` 21 处）
 
 ## 七、验证基线
@@ -190,6 +196,7 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 | windows | `npm run check` | 0 errors / 0 warnings |
 | windows | `cargo test` | **本机跑不了**（cargo 太旧） |
 | ime-plugin | `bash tools/test.sh` | 95 passed（需 AJAR 指向 android-37） |
+| ime-plugin | `bash tools/e2e.sh` | **E2E 全绿**（2026-12 修复；见第六节的跑法） |
 
 
 ## 七点三、分层修复（进行中，压缩后从这里继续）
@@ -204,24 +211,50 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 已在各自 `build.gradle.kts` 的 dependencies 里补 `implementation(project(":core:domain"))`。
 验证：`:app:compileDebugKotlin` 通过。
 
+**A1. `api` → `implementation`**（✅ 已提交 18968a9）
+
+9 处 `api(project(...))` 里只有 **2 处必须保留**：
+- `core/data` → `core:domain`：`OpRepository` 公开签名含 `Op` / `Hlc`
+- `core/designsystem` → `core:domain`：`TaskRow(task: TaskItem, ...)` 参数就是 domain 类型
+
+其余 7 处已改 `implementation`：`core/ai`、`core/dsh`×2、`core/network`、`core/reminder`、`core:sync`×2。
+
+**一个被编译结果证伪的假设（重要）**：动手前我推断「这些 api 是因为 Hilt `@Inject`
+构造参数会把类型暴露给下游，故必须 api」。实测**不成立**——`app` 与各 feature 模块都
+自己声明了所需 core 模块，改完直接编译通过。原诊断「api 滥用是根因」方向是对的。
+
+**编译暴露的两处真实隐式依赖**（改动前完全不可见）：
+1. `core/reminder` 用 `DshMessage`（network 类型）却从未声明 `core:network`，
+   一直靠 `core:dsh` 的 `api(project(":core:network"))` 传递。已补声明。
+2. `feature/settings` 用 8 处 network 符号却从未声明 `core:network`（其中就有
+   `SettingsViewModel` 直接注入 `AuthApi`，正是 A2 要修的问题）。已补声明。
+
+顺带删掉 `ApiFailure.toDomainError()`：全仓零调用的死方法，也是 `core:network`
+唯一暴露 domain 类型的理由。
+
+验证：`:app:compileDebugKotlin` 通过；`./gradlew test` **178 项 0 失败**（与基线一致）。
+
+**A4. Session.java（1399 行）拆分评估：只做值对象提取，不再往下拆**
+
+先量化再动手：统计 84 个方法各自引用多少个 Session 字段。结论与直觉相反——
+只有 25% 的方法引用 ≥5 个字段，多数是 1–3 个；但**行数主体集中在 4 个巨型方法**：
+`pullNow` 129 行/16 字段、`attempt` 72/10、`ensureDevice` 60/9、`onMessage` 63/4。
+它们直接读写 `device`/`access`/`pulling`/`cursor`/`replayAcks`/`online` 等十几个
+volatile 字段，并回调 `ensureToken`/`scheduleReconnect`/`fireStatus`。搬进新类必然要
+带回 6–8 个回调口子——那是把耦合形式化，不是降耦。
+
+**已做**：提取 `SessionPreferences`（提交 8af14e5），5 个易变字段收成 1 个不可变引用，
+顺带消掉「开关已更新、时段还是旧值」的中间态。1399 → 1377 行。
+
+**不做**：其余部分不宜按「搬方法」拆。要再降行数必须重新设计状态机，属行为改造。
+
 ### 下一步（按顺序）
 
-1. **把 `api` 改成 `implementation`**（这是补齐显式依赖之后才能做的一步）。
-   当前用 `api(project(...))` 的位置：
-   - `core/ai` → `core:data`
-   - `core/data` → `core:domain`
-   - `core/designsystem` → `core:domain`
-   - `core/dsh` → `core:data`、`core:network`
-   - `core/network` → `core:domain`
-   - `core/reminder` → `core:data`
-   - `core/sync` → `core:data`、`core:network`
-   改完必须重跑 `:app:compileDebugKotlin` —— 若有模块还在偷偷依赖传递，会在这里暴露。
-   （`core/data` → `core:domain` 这一条要特别小心：`OpRepository` 的公开签名里用了
-   `Op` / `Hlc` 等 domain 类型，属于真正的 API 面，应保持 `api`。）
+1. 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME`（UI 直连网络/数据库）。
+   注意：`feature/settings` 现在已显式依赖 `core:network`，改完后若不再直接用到，
+   这条 `implementation(project(":core:network"))` 应一并回收。
 
-2. 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME`（UI 直连网络/数据库）。
-
-3. windows：`reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands` 层（API 层）。
+2. windows：`reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands` 层（API 层）。
    注意本机无法编译 Rust，改动需在 Windows 上 `cargo test` 确认。
 
 ### 已否决的一条（不要再试）
@@ -345,6 +378,13 @@ ui-delivery-checklist 三份文档正文。实测独立文件已分别覆盖其 
 `TicketError` 的 docstring 写着「与过期、签名不符区分开，方便排查」，
 但该文件一个 `raise` 都没有，即从未真正抛过。
 
+**删除公开方法时的连带失败（2026-12 补记）**：删掉 `Levels.sound/vibrate/headsUp/visible`
+时只验证了 `tools/test.sh`，而它**只编译 CoreTest、不含 `tools/jvmtest/E2E.java`**，
+那里仍在调用这四个方法。于是 E2E 编译失败，且因为 E2E 本身已因 §5.5 失效而跑不通，
+这个破坏一直没被发现。
+**教训**：删公开方法前要 grep 整个 `tools/`（尤其 e2e、手工脚本），不能只看被 test.sh
+覆盖的那部分测试。
+
 **教训**：批量删除脚本按「签名行」定位，对多行签名只删掉前两行，
 留下孤立 `) -> dict[...]` + 函数体，`ast.parse` 报 unmatched ')'。
 删除后还要查未使用 import（F401）与模块定义间距（I001）。
@@ -434,6 +474,7 @@ svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行�
 TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓任何位置都没有定义
 （追溯 3a21930 确认当时也只有使用点、无定义）。`.field-input` 有完整基础样式，
 不影响可用性，只是缺「小号」变体。要补需先确定设计意图，留作单独议题。
+
 ## 十一、剩余待办总表（压缩/换会话后从这里看）
 
 > 前十个章节是**过程与结论**（为什么这么做、哪些诊断被证伪），本章是**还没做的事**。
@@ -441,11 +482,13 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 
 ### A. 分层修复（顺序已定，可直接开工）
 
-| # | 任务 | 风险 | 验证方式 |
+| # | 任务 | 状态 | 验证方式 |
 | --- | --- | --- | --- |
-| A1 | 安卓 `api(project(...))` → `implementation(...)`，共 7 处；**`core/data`→`core:domain` 保持 `api`**（`OpRepository` 公开签名暴露 `Op`/`Hlc`） | 低 | 改完必须 `:app:compileDebugKotlin`，还在偷传递依赖的模块会在此暴露 |
-| A2 | 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME`（UI 直连网络/DB） | 中 | 引入 usecase/port 后 `./gradlew test` |
-| A3 | windows `reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands`（API 层） | 中 | **本机无法编译 Rust**，需 Windows 上 `cargo test` |
+| A1 | 安卓 `api(project(...))` → `implementation(...)`：9 处只保留 2 处真 API 面（`core/data`→`core:domain`、`core:designsystem`→`core:domain`） | ✅ 18968a9 | 编译 + 178 项测试 |
+| A2 | 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME` | ⏳ **下一步** | 引入 usecase 后 `./gradlew test` |
+| A2b | 回收 A2 期间临时补的 `feature/settings` → `core:network` 依赖 | ⏳ 随 A2 | 编译 |
+| A3 | windows `reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands`（API 层） | ⏳ | **本机无法编译 Rust**，需 Windows `cargo test` |
+| A4 | Session.java 拆分评估 | ✅ 只做值对象提取（见七点三） | E2E 全绿 |
 
 ### B. 巨型文件拆分（剩 7 个，方法论见第十节）
 
@@ -455,7 +498,7 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 | `windows/src-tauri/src/core_domain.rs` | 1542 | Rust，同上；改动前读七点五的时钟结论 |
 | `windows/src-tauri/src/commands.rs` | 1411 | Rust，同上；71 个 IPC 命令注册处 |
 | `windows/src/lib/store.svelte.ts` | 2071 | 最大单文件；拆分前先补行为测试 |
-| `ime-plugin/.../Session.java` | 1399 | 有 100 项测试兜底，风险最低，建议先做这个 |
+| ~~`ime-plugin/.../Session.java`~~ | ~~1399~~ → 1377 | ✅ 已评估：只提取了 SessionPreferences，其余不宜拆（七点三 A4） |
 | `windows/src/components/AiIntentModal.svelte` | 1207 | 同 SettingsOverlay 模式，第十节陷阱全部适用 |
 | `ime-plugin/.../TodoPanelView.java` | 1107 | Java，测试可本地跑 |
 
@@ -465,6 +508,12 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 - **ruff 70 个错误**：63 个是 E501 行宽（`reauth.py` 29 处、`test_reauth.py` 21 处），纯格式，未动。改的话一次性 `--fix` 即可，但要单独提交以免污染逻辑 diff。
 - **windows `pref_get`/`meta_get` 仍吞错**（3.5 🟡）：已改为记 ERROR 日志，未改成 `Result<Option<String>>` 签名。改签名需编译环境。
 - **`features/seed` 承担 6 种职责**（§四）：事实上的横向层，拆分需要先定用例边界。
+- **`Session.selfTestPush` 在「只用设备凭证」的部署下必然失败**（2026-12 发现，既存缺陷）。
+  服务端明确不允许设备票据调 `/push`（`tests/test_dsh_push.py:265` 有断言守这条边界），
+  而插件常态只有设备凭证、没有账号 token，`selfTestPush` 又要先过 `ensureToken()`。
+  曾尝试让 `/push` 接受设备票据，服务端测试立刻失败——**那是产品决策不是疏漏，已回滚**。
+  要真正修好只有两条路：给插件发应用令牌，或把自检改成不经过服务端的本地触发。
+  在此之前，面板上的「测试通知」对纯凭证用户是坏的，且会误报「没有可用凭据」。
 
 ### D. 受本机环境限制、无法在此验证的改动
 
