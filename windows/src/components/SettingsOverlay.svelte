@@ -3,30 +3,28 @@
     Bell,
     BellRing,
     ChevronLeft,
-    ClipboardCopy,
     Eye,
     EyeOff,
     Info,
     Keyboard,
     ListTodo,
-    LogIn,
-    LogOut,
     Palette,
     RefreshCw,
     Sparkles,
     Users
   } from 'lucide-svelte';
-  import { invoke } from '@tauri-apps/api/core';
-  import { ipc, isTauri } from '../lib/ipc';
   import { store } from '../lib/store.svelte';
+  import { formatSyncTime } from '../lib/utils';
   import AboutPanel from './settings/AboutPanel.svelte';
   import TasksPanel from './settings/TasksPanel.svelte';
   import RemindersPanel from './settings/RemindersPanel.svelte';
+  import DshPanel from './settings/DshPanel.svelte';
   import AiPanel from './settings/AiPanel.svelte';
+  import SyncPanel from './settings/SyncPanel.svelte';
   import MembersPanel from './settings/MembersPanel.svelte';
   import ShortcutsPanel from './settings/ShortcutsPanel.svelte';
   import AppearancePanel from './settings/AppearancePanel.svelte';
-  import type { Role, Settings, SyncPreflight } from '../lib/types';
+  import type { Settings } from '../lib/types';
 
   type SectionId =
     | 'appearance'
@@ -51,68 +49,6 @@
     { id: 'about', label: '关于', icon: Info }
   ];
 
-  type Conflict = { id: string; version: string | number; entity_name?: string; entity_id: string; field: string; reason: string; can_keep_local: boolean; local_value?: unknown; cloud_value?: unknown };
-  let recovering = $state(false);
-  let recoveryBusy = $state(false);
-  let recoveryPassword = $state('');
-  let recoveryError = $state('');
-  let conflicts = $state<Conflict[]>([]);
-  let decisions = $state<Record<string, 'local' | 'cloud'>>({});
-  const conflictKey = (item: Conflict) => JSON.stringify([item.id, item.version]);
-  const displayConflictValue = (value: unknown) => value === undefined ? '不可查看或无值' : JSON.stringify(value);
-  function closeRecovery() {
-    recovering = false;
-    recoveryPassword = '';
-    recoveryError = '';
-    conflicts = [];
-    decisions = {};
-  }
-  async function recoverCloud() {
-    if (recoveryBusy || !window.confirm('会放弃此账号全部未同步修改，包括没有冲突的修改，不会删除云端数据。安装前会备份旧库。确定继续？')) return;
-    recoveryBusy = true;
-    recoveryError = '';
-    const password = recoveryPassword || null;
-    recoveryPassword = '';
-    try {
-      const result = await invoke<{ backup_path: string }>('auth_recover_cloud', { password });
-      closeRecovery();
-      store.showToast(`已使用云端数据；原库备份：${result.backup_path}`);
-    } catch (error) {
-      recoveryError = String(error);
-    } finally {
-      recoveryBusy = false;
-    }
-  }
-  async function recover(resolve: boolean) {
-    if (recoveryBusy) return;
-    recoveryBusy = true;
-    recoveryError = '';
-    const password = resolve ? null : recoveryPassword;
-    recoveryPassword = '';
-    try {
-      const result = await invoke<{ conflicts?: Conflict[]; auth?: unknown }>('auth_recover', {
-        password,
-        choices: resolve ? conflicts.map((item) => ({ id: item.id, version: item.version, choice: decisions[conflictKey(item)] })) : null
-      });
-      if (result.conflicts) {
-        const next: typeof decisions = {};
-        for (const item of result.conflicts) {
-          const key = conflictKey(item);
-          if (decisions[key] === 'cloud' || (item.can_keep_local && decisions[key] === 'local')) next[key] = decisions[key];
-        }
-        conflicts = result.conflicts;
-        decisions = next;
-      } else {
-        closeRecovery();
-        store.showToast('已恢复原账号登录');
-      }
-    } catch (error) {
-      recoveryError = String(error);
-    } finally {
-      recoveryBusy = false;
-    }
-  }
-
   let active = $state<SectionId>('appearance');
   let draft = $state<Settings>({ ...store.settings });
   let sidebarDraft = $state(store.sidebarWidth);
@@ -123,41 +59,7 @@
   let keySaving = $state(false);
   let confirmClearKey = $state(false);
 
-  let inviteName = $state('');
-  let inviteEmail = $state('');
-  let inviteRole = $state<Role>('editor');
-  let inviting = $state(false);
-  let confirmRemoveId = $state<string | null>(null);
 
-  let authMode = $state<'login' | 'register'>('login');
-  let authUsername = $state('');
-  let authPassword = $state('');
-  let authEmail = $state('');
-  let authDisplayName = $state('');
-  let authWorkspaceName = $state('');
-  let authInviteCode = $state('');
-  let authBusy = $state(false);
-  let authPreflight = $state<SyncPreflight | null>(null);
-
-  const syncStatusLabels: Record<string, string> = {
-    signed_out: '未登录',
-    syncing: '同步中',
-    synced: '已同步',
-    offline: '离线',
-    retrying: '重试中',
-    auth_required: '登录失效'
-  };
-
-  function lastSyncedText(value: number | null): string {
-    if (!value) return '尚未同步';
-    return new Date(value).toLocaleString('zh-CN', { hour12: false });
-  }
-
-  const roleLabels: Record<Role, string> = {
-    owner: '所有者',
-    editor: '可编辑',
-    viewer: '只读'
-  };
 
   const dirty = $derived(
     JSON.stringify(draft) !== JSON.stringify(store.settings) ||
@@ -174,17 +76,6 @@
       apiKeyInput = '';
       showKey = false;
       confirmClearKey = false;
-      inviteName = '';
-      inviteEmail = '';
-      inviteRole = 'editor';
-      confirmRemoveId = null;
-      authUsername = '';
-      authPassword = '';
-      authEmail = '';
-      authDisplayName = '';
-      authWorkspaceName = '';
-      authInviteCode = '';
-      authPreflight = null;
     } else {
       store.previewTheme(null);
     }
@@ -201,52 +92,6 @@
     store.settingsOpen = false;
   }
 
-  async function submitAuth(): Promise<void> {
-    if (authBusy) return;
-    if (authUsername.trim().length === 0 || authPassword.length === 0) {
-      store.showToast('请填写用户名和密码', 'error');
-      return;
-    }
-    if (!authPreflight && isTauri) {
-      try {
-        const preflight = await ipc.syncPreflight();
-        if (preflight.localOpCount > 0) {
-          authPreflight = preflight;
-          return;
-        }
-      } catch {
-        // 预检失败不阻塞登录，后端仍会备份并清库。
-      }
-    }
-
-    authBusy = true;
-    const serverUrl = draft.serverUrl;
-    const ok =
-      authMode === 'login'
-        ? await store.login(serverUrl, authUsername, authPassword)
-        : await store.register({
-            serverUrl,
-            username: authUsername,
-            password: authPassword,
-            email: authEmail,
-            displayName: authDisplayName,
-            workspaceName: authWorkspaceName,
-            inviteCode: authInviteCode
-          });
-    authBusy = false;
-    if (ok) {
-      authPassword = '';
-      authPreflight = null;
-      draft = { ...store.settings };
-    }
-  }
-
-  async function logout(): Promise<void> {
-    if (authBusy) return;
-    authBusy = true;
-    await store.logout();
-    authBusy = false;
-  }
 
   async function save(): Promise<void> {
     await store.saveSettings({ ...draft });
@@ -282,31 +127,8 @@
     apiKeyInput = '';
   }
 
-  async function changeRole(userId: string, event: Event): Promise<void> {
-    const role = (event.currentTarget as HTMLSelectElement).value as Role;
-    await store.updateMemberRole(userId, role);
-  }
 
-  async function removeMember(userId: string): Promise<void> {
-    if (confirmRemoveId !== userId) {
-      confirmRemoveId = userId;
-      return;
-    }
-    await store.removeMember(userId);
-    confirmRemoveId = null;
-  }
 
-  async function invite(): Promise<void> {
-    if (!inviteName.trim() || inviting) {
-      if (!inviteName.trim()) store.showToast('先填写成员名称', 'error');
-      return;
-    }
-    inviting = true;
-    await store.inviteMember(inviteName, inviteEmail, inviteRole);
-    inviting = false;
-    inviteName = '';
-    inviteEmail = '';
-  }
 </script>
 
 <svelte:window
@@ -361,141 +183,7 @@
       {:else if active === 'reminders'}
         <RemindersPanel bind:draft />
       {:else if active === 'dsh'}
-        <div class="settings-panel">
-          <p class="panel-desc">
-            推送通道复用待办账号：登录后自动注册本机设备。服务端只下发通知与提醒；剪贴板默认不落库，只实时转发给其他在线设备。
-          </p>
-
-          <div class="setting-group">
-            <div class="setting-group-title">通道状态</div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">实时连接</div>
-                <div class="setting-desc">
-                  {#if !store.isSignedIn}
-                    登录后自动连接。
-                  {:else if store.dshStatus?.mqttConnected}
-                    已连接 MQTT，通知与剪贴板可实时到达。
-                  {:else if store.dshStatus?.degraded}
-                    实时连接不可用，已降级为定时拉取；默认配置下剪贴板实时同步不可用。
-                  {:else}
-                    正在连接…
-                  {/if}
-                </div>
-              </div>
-              <div class="setting-control">
-                <span class="unit">
-                  {store.dshStatus?.mqttConnected ? '在线' : store.dshStatus?.degraded ? '降级' : '未连接'}
-                </span>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">设备 ID</div>
-                <div class="setting-desc">用于区分多台设备；服务端按账号隔离消息。</div>
-              </div>
-              <div class="setting-control">
-                <span class="unit">{store.dshStatus?.deviceId ?? '尚未注册'}</span>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">最近拉取</div>
-                <div class="setting-desc">最近一次成功从服务端取回推送消息的时间。</div>
-              </div>
-              <div class="setting-control">
-                <span class="unit">{lastSyncedText(store.dshStatus?.lastPullAt ?? null)}</span>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">最近剪贴板</div>
-                <div class="setting-desc">
-                  发送：{lastSyncedText(store.dshStatus?.lastClipSentAt ?? null)} · 接收：{lastSyncedText(store.dshStatus?.lastClipReceivedAt ?? null)}
-                </div>
-              </div>
-            </div>
-            {#if store.dshStatus?.lastError}
-              <div class="info-banner danger">{store.dshStatus.lastError}</div>
-            {/if}
-          </div>
-
-          <div class="setting-group">
-            <div class="setting-group-title">开关</div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">接收服务端通知与提醒</div>
-                <div class="setting-desc">
-                  与本地提醒按「任务 + 提醒时间」去重；桌面通知总开关仍在「提醒」分区。
-                </div>
-              </div>
-              <div class="setting-control">
-                <label class="toggle">
-                  <input type="checkbox" bind:checked={draft.pushEnabled} />
-                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                </label>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">剪贴板同步</div>
-                <div class="setting-desc">
-                  自动双向、静默执行。只同步纯文本，上限 32KiB；内容会以明文经服务端转发，请勿在复制密码等敏感内容时开启。
-                </div>
-              </div>
-              <div class="setting-control">
-                <label class="toggle">
-                  <input type="checkbox" bind:checked={draft.clipEnabled} />
-                  <span class="toggle-track"><span class="toggle-thumb"></span></span>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <div class="setting-group">
-            <div class="setting-group-title">操作</div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">立即拉取 / 重连</div>
-                <div class="setting-desc">拉取会补收离线期间的消息；重连会重新注册设备并刷新票据。</div>
-              </div>
-              <div class="setting-control">
-                <button class="btn" onclick={() => store.dshSyncNow()}>立即拉取</button>
-                <button class="btn" onclick={() => store.dshReconnect()}>重连</button>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">发送当前剪贴板</div>
-                <div class="setting-desc">手动把当前剪贴板文本发给其他已登录设备，不受上面的同步开关影响。</div>
-              </div>
-              <div class="setting-control">
-                <button class="btn" onclick={() => store.sendClipboardNow()}>
-                  <ClipboardCopy size={14} />
-                  发送
-                </button>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">测试推送</div>
-                <div class="setting-desc">向本账号广播一条测试通知，用于验证手机/其他设备是否能收到。</div>
-              </div>
-              <div class="setting-control">
-                <button class="btn" onclick={() => store.sendTestNotification()}>发送测试通知</button>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">诊断日志</div>
-                <div class="setting-desc">提醒与推送的运行日志；不记录剪贴板原文。</div>
-              </div>
-              <div class="setting-control">
-                <button class="btn" onclick={() => store.openLogsFolder()}>打开日志目录</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <DshPanel bind:draft />
       {:else if active === 'ai'}
         <AiPanel
           bind:draft
@@ -507,188 +195,7 @@
           onClearKey={clearKey}
         />
       {:else if active === 'sync'}
-        <div class="settings-panel">
-          <p class="panel-desc">同步只推送 pending_ops、按 cursor 拉取增量；seq 只表达交付顺序，因果与冲突由 HLC 裁决。</p>
-
-          <div class="setting-group">
-            <div class="setting-group-title">云端账户</div>
-            {#if store.sync.account}
-              {@const account = store.sync.account}
-              <div class="account-card">
-                <span class="account-avatar">{account.displayName.slice(0, 1) || '用'}</span>
-                <div class="account-meta">
-                  <div class="account-name">
-                    {account.displayName}
-                    <span class="account-username">@{account.username}</span>
-                  </div>
-                  <div class="account-server">{account.serverUrl}</div>
-                </div>
-                <span class="status-pill" class:is-syncing={store.sync.status === 'syncing'}>
-                  {syncStatusLabels[store.sync.status] ?? store.sync.status}
-                </span>
-              </div>
-              <div class="setting-row">
-                <div class="setting-label">
-                  <div class="setting-title">同步状态</div>
-                  <div class="setting-desc">
-                    待推送 {store.sync.pendingCount} 条 · 已拒绝 {store.sync.rejectedCount} 条 · 游标 {store.sync.cursor}
-                  </div>
-                  <div class="setting-desc">上次同步：{lastSyncedText(store.sync.lastSyncedAt)}</div>
-                </div>
-                <div class="setting-control">
-                  <button class="btn" onclick={() => store.syncNow()} disabled={store.sync.status === 'auth_required'}>
-                    <RefreshCw size="13" />
-                    立即同步
-                  </button>
-                  {#if store.sync.rejectedCount > 0}
-                    <button class="btn" onclick={() => store.retryRejected()}>
-                      <RefreshCw size="13" />
-                      重试被拒操作（{store.sync.rejectedCount}）
-                    </button>
-                  {/if}
-                  <button class="btn" onclick={() => (recovering = true)} disabled={!isTauri || store.sync.status !== 'auth_required' || recoveryBusy}>重新登录</button>
-                  <button class="btn danger-outline" onclick={logout} disabled={authBusy || recoveryBusy}>
-                    <LogOut size="13" />
-                    退出登录
-                  </button>
-                </div>
-              </div>
-              {#if store.sync.status === 'auth_required'}
-                <div class="info-banner warning">
-                  <Info size="13" class="info-icon" />
-                  <span>
-                    登录已过期 · {store.sync.pendingCount} 条修改待确认，本地任务仍可编辑
-                  </span>
-                </div>
-              {/if}
-              {#if recovering && store.sync.status === 'auth_required'}
-                <div class="setting-row vertical">
-                  <div class="setting-title">重新验证 @{account.username}</div>
-                  <input class="field-input" type="password" autocomplete="current-password" placeholder="原账号密码" bind:value={recoveryPassword} />
-                  <button class="btn" disabled={recoveryBusy || !recoveryPassword} onclick={() => recover(false)}>验证并恢复</button>
-                  {#each conflicts as item (conflictKey(item))}
-                    <div class="setting-title">{item.entity_name ?? item.entity_id} · {item.field}</div>
-                    <div class="setting-desc">{item.reason} · 本机：{displayConflictValue(item.local_value)} · 云端：{displayConflictValue(item.cloud_value)}</div>
-                    <div class="setting-control">
-                      <button class="btn" aria-pressed={decisions[conflictKey(item)] === 'local'} disabled={!item.can_keep_local || recoveryBusy} onclick={() => (decisions[conflictKey(item)] = 'local')}>保留本机</button>
-                      <button class="btn" aria-pressed={decisions[conflictKey(item)] === 'cloud'} disabled={recoveryBusy} onclick={() => (decisions[conflictKey(item)] = 'cloud')}>使用云端</button>
-                    </div>
-                  {/each}
-                  {#if conflicts.length > 0}
-                    <button class="btn" disabled={recoveryBusy || conflicts.some((item) => !decisions[conflictKey(item)])} onclick={() => recover(true)}>提交冲突选择</button>
-                  {/if}
-                  <button class="btn danger-outline" disabled={recoveryBusy} onclick={recoverCloud}>放弃本机数据，使用云端</button>
-                  <button class="btn" disabled={recoveryBusy} onclick={closeRecovery}>取消</button>
-                  {#if recoveryError}<div role="alert">{recoveryError}</div>{/if}
-                </div>
-              {/if}
-              {#if store.sync.lastError}
-                <div class="info-banner warning">
-                  <Info size="13" class="info-icon" />
-                  <span>{store.sync.lastError}</span>
-                </div>
-              {/if}
-            {:else}
-              <div class="setting-row vertical">
-                <div class="setting-label">
-                  <div class="setting-title">服务端地址</div>
-                  <div class="setting-desc">FastAPI 服务端根地址，可带或不带 /v1。</div>
-                </div>
-                <input class="field-input mono-input" bind:value={draft.serverUrl} spellcheck="false" />
-              </div>
-
-              <div class="auth-tabs">
-                <button class:active={authMode === 'login'} onclick={() => (authMode = 'login')}>登录</button>
-                <button class:active={authMode === 'register'} onclick={() => (authMode = 'register')}>注册</button>
-              </div>
-
-              <div class="auth-grid">
-                <input class="field-input" placeholder="用户名（3–32 位字母/数字/下划线）" bind:value={authUsername} />
-                <input
-                  class="field-input"
-                  type="password"
-                  placeholder="密码（至少 8 位）"
-                  bind:value={authPassword}
-                />
-                {#if authMode === 'register'}
-                  <input class="field-input" placeholder="显示名称（可选）" bind:value={authDisplayName} />
-                  <input class="field-input" placeholder="邮箱（可选）" bind:value={authEmail} />
-                  <input class="field-input" placeholder="默认工作区名称（可选）" bind:value={authWorkspaceName} />
-                  <input class="field-input" placeholder="邀请码（服务器首次初始化可留空）" bind:value={authInviteCode} spellcheck="false" />
-                {/if}
-              </div>
-
-              {#if authPreflight}
-                <div class="info-banner danger">
-                  <Info size="13" class="info-icon" />
-                  <span>
-                    本地有 {authPreflight.localOpCount} 条 op。若这是另一个云端账户，登录会先备份到
-                    {authPreflight.backupDir}，然后清空本地库并从服务端全量拉取；同一账户则保留本地数据。
-                  </span>
-                </div>
-              {/if}
-
-              <div class="setting-row">
-                <div class="setting-label">
-                  <div class="setting-desc">
-                    令牌只保存在 Windows 凭据管理器；同一账户重复登录不会再次清空本地数据。
-                  </div>
-                </div>
-                <div class="setting-control">
-                  <button class="btn btn-primary" onclick={submitAuth} disabled={authBusy}>
-                    <LogIn size="13" />
-                    {authBusy
-                      ? '处理中…'
-                      : authPreflight
-                        ? '确认登录并切换账户'
-                        : authMode === 'login'
-                          ? '登录'
-                          : '注册并登录'}
-                  </button>
-                </div>
-              </div>
-            {/if}
-          </div>
-
-          <div class="setting-group">
-            <div class="setting-group-title">同步</div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">同步间隔</div>
-                <div class="setting-desc">后台循环的正常轮询间隔；本地写入会立即唤醒一次同步。</div>
-              </div>
-              <div class="setting-control">
-                <select class="field-select compact-select" bind:value={draft.syncInterval}>
-                  <option value={1}>1 分钟</option>
-                  <option value={3}>3 分钟</option>
-                  <option value={5}>5 分钟</option>
-                  <option value={10}>10 分钟</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          <div class="setting-group">
-            <div class="setting-group-title">本地数据</div>
-            <div class="setting-row vertical">
-              <div class="setting-label">
-                <div class="setting-title">SQLite 路径</div>
-                <div class="setting-desc">op_log 只追加；projection 由 reducer 确定性投影得出。</div>
-              </div>
-              <div class="code-path">
-                {`<软件目录>\\data\\todo.sqlite3`}
-                <button class="copy-btn" onclick={() => store.showToast('路径已复制（原型模拟）')}>复制</button>
-              </div>
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div class="setting-title">WAL 模式</div>
-                <div class="setting-desc">读走独立连接，写入保持短事务；备份先 checkpoint 再单文件拷贝。</div>
-              </div>
-              <div class="setting-control"><span class="status-pill">已启用</span></div>
-            </div>
-          </div>
-        </div>
+        <SyncPanel bind:draft />
       {:else if active === 'members'}
         <MembersPanel />
       {:else if active === 'shortcuts'}
@@ -864,151 +371,6 @@
     min-height: 0;
     overflow-y: auto;
     padding: var(--space-5);
-  }
-
-  .setting-row.vertical {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-2);
-  }
-
-  .mono-input {
-    font-family: var(--font-mono);
-    font-size: 11px;
-  }
-
-  .status-pill {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-full);
-    background: var(--color-border-2);
-    color: var(--color-text-2);
-    font-size: var(--text-sm);
-    font-weight: var(--weight-medium);
-  }
-
-  .status-pill.is-syncing {
-    border-color: #bfdbfe;
-    color: var(--color-primary);
-  }
-
-  .account-card {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    margin: 10px var(--space-4);
-    padding: 10px var(--space-3);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: var(--color-border-2);
-  }
-
-  .account-avatar {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: var(--color-primary);
-    color: #fff;
-    font-size: 14px;
-    font-weight: var(--weight-semibold);
-    flex-shrink: 0;
-  }
-
-  .account-meta {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .account-name {
-    font-size: var(--text-base);
-    font-weight: var(--weight-medium);
-    color: var(--color-text);
-  }
-
-  .account-username {
-    margin-left: 4px;
-    color: var(--color-text-3);
-    font-size: var(--text-sm);
-    font-weight: normal;
-  }
-
-  .account-server {
-    margin-top: 2px;
-    color: var(--color-text-3);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .auth-tabs {
-    display: inline-flex;
-    gap: 4px;
-    margin: 10px var(--space-4) 0;
-    padding: 3px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-border-2);
-  }
-
-  .auth-tabs button {
-    padding: 4px 14px;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-text-2);
-    font-size: var(--text-sm);
-    cursor: pointer;
-  }
-
-  .auth-tabs button.active {
-    background: var(--color-card);
-    color: var(--color-text);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-  }
-
-  .auth-grid {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    margin: 10px var(--space-4);
-  }
-
-  .code-path {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 7px 11px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-border-2);
-    color: var(--color-text-2);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    word-break: break-all;
-  }
-
-  .copy-btn {
-    margin-left: auto;
-    flex-shrink: 0;
-    border: none;
-    background: none;
-    color: var(--color-primary);
-    font-family: var(--font-sans);
-    font-size: 10.5px;
-    font-weight: var(--weight-semibold);
-  }
-
-  .danger-outline {
-    border-color: var(--color-danger-border);
-    background: var(--color-danger-50);
-    color: var(--color-danger);
   }
 
   @keyframes fade-in {

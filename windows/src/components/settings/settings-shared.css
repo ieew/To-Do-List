@@ -70,3 +70,35 @@
     gap: var(--space-2);
     flex-shrink: 0;
   }
+
+/* 单位/后缀小字（「至」「条」「尚未注册」等），被 dsh / reminders / ai 多个面板使用。
+   原先是 SettingsOverlay 的 scoped 样式，拆分后每个面板各复制一份才导致 AiPanel 漏掉。
+   提为共享规则：面板增删都不必再关心它。 */
+.unit {
+  font-size: var(--text-sm);
+  color: var(--color-text-3);
+}
+
+/* 跨面板复用的修饰类。拆分后多个面板都需要它们，而原父组件那份会随拆分消失，
+   于是出现「某面板用了却没有样式」——AiPanel 就因此丢了 mono-input 与
+   setting-row.vertical，SyncPanel 丢了 compact-select。提到这里一次解决。 */
+.setting-row.vertical {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+  .compact-select {
+    width: 118px;
+    min-width: 0;
+    padding-top: 5px;
+    padding-bottom: 5px;
+  }
+  .mono-input {
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .danger-outline {
+    border-color: var(--color-danger-border);
+    background: var(--color-danger-50);
+    color: var(--color-danger);
+  }

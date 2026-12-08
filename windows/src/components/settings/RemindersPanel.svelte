@@ -105,18 +105,8 @@
 </div>
 
 <style>
-  .compact-select {
-    width: 118px;
-    min-width: 0;
-    padding-top: 5px;
-    padding-bottom: 5px;
-  }
   .time-input {
     width: 108px;
     text-align: center;
-  }
-  .unit {
-    font-size: var(--text-sm);
-    color: var(--color-text-3);
   }
 </style>

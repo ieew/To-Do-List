@@ -142,6 +142,15 @@ export function daysAgoAt(days: number, hour: number, minute = 0, base = new Dat
   return d.getTime();
 }
 
+/**
+ * 同步类时间戳的统一文案（dsh 通道的最近拉取 / 剪贴板收发、云同步的上次同步）。
+ * 空值或 0 表示该动作还没发生过，统一说「尚未同步」而不是显示 1970 年。
+ */
+export function formatSyncTime(value: number | null): string {
+  if (!value) return '尚未同步';
+  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+}
+
 export function truncate(text: string, max = 32): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length > max ? `${clean.slice(0, max)}…` : clean;
