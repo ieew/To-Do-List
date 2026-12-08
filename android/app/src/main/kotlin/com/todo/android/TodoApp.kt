@@ -117,82 +117,84 @@ fun TodoApp(
                     val scopeFilter = remember(tasksViewModel) {
                         tasksViewModel.state.map { it.activeFilter }.distinctUntilChanged()
                     }
-                    when (val current = screen) {
-                        Screen.Tasks -> ScaffoldWithTabs(
-                            selected = 0,
-                            onSelect = viewModel::navigate,
-                        ) {
-                            TasksScreen(
-                                onOpenDetail = viewModel::openDetail,
-                                onOpenAi = { viewModel.navigate(Screen.Ai) },
-                                onOpenMembers = viewModel::openMembers,
-                                onOpenSettings = { viewModel.navigate(Screen.Settings) },
-                                onCreateInTag = viewModel::openNewTaskInTag,
-                                viewModel = tasksViewModel,
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // 同步告警（被拒修改、时钟漂移、登录问题）：早先这条流无人收集，告警 100% 丢失。
+                        // 放在 Column 首行而不是用 Box 覆盖：覆盖层会压住顶栏的工作区切换 /
+                        // 搜索 / AI 入口，用户点不到按钮甚至误触。这样写会把内容往下推，不挡任何控件。
+                        notice?.let { item ->
+                            InlineWarning(
+                                text = item.message,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                                    .clickable { viewModel.dismissNotice() },
                             )
                         }
+                        when (val current = screen) {
+                            Screen.Tasks -> ScaffoldWithTabs(
+                                selected = 0,
+                                onSelect = viewModel::navigate,
+                            ) {
+                                TasksScreen(
+                                    onOpenDetail = viewModel::openDetail,
+                                    onOpenAi = { viewModel.navigate(Screen.Ai) },
+                                    onOpenMembers = viewModel::openMembers,
+                                    onOpenSettings = { viewModel.navigate(Screen.Settings) },
+                                    onCreateInTag = viewModel::openNewTaskInTag,
+                                    viewModel = tasksViewModel,
+                                )
+                            }
 
-                        Screen.Calendar -> ScaffoldWithTabs(
-                            selected = 1,
-                            onSelect = viewModel::navigate,
-                        ) {
-                            CalendarScreen(
-                                onOpenDetail = viewModel::openDetail,
-                                scopeFilter = scopeFilter,
-                            )
-                        }
+                            Screen.Calendar -> ScaffoldWithTabs(
+                                selected = 1,
+                                onSelect = viewModel::navigate,
+                            ) {
+                                CalendarScreen(
+                                    onOpenDetail = viewModel::openDetail,
+                                    scopeFilter = scopeFilter,
+                                )
+                            }
 
-                        Screen.Stats -> ScaffoldWithTabs(
-                            selected = 2,
-                            onSelect = viewModel::navigate,
-                        ) {
-                            StatsScreen(scopeFilter = scopeFilter)
-                        }
+                            Screen.Stats -> ScaffoldWithTabs(
+                                selected = 2,
+                                onSelect = viewModel::navigate,
+                            ) {
+                                StatsScreen(scopeFilter = scopeFilter)
+                            }
 
-                        Screen.Settings -> ScaffoldWithTabs(
-                            selected = 3,
-                            onSelect = viewModel::navigate,
-                        ) {
-                            SettingsScreen(
+                            Screen.Settings -> ScaffoldWithTabs(
+                                selected = 3,
+                                onSelect = viewModel::navigate,
+                            ) {
+                                SettingsScreen(
+                                    onBack = { viewModel.back() },
+                                    onOpenMembers = viewModel::openMembers,
+                                )
+                            }
+
+                            is Screen.Members -> MembersScreen(
+                                workspaceId = current.workspaceId,
                                 onBack = { viewModel.back() },
-                                onOpenMembers = viewModel::openMembers,
+                            )
+
+                            Screen.Ai -> AiScreen(
+                                onBack = { viewModel.back() },
+                                onOpenSettings = { viewModel.navigate(Screen.Settings) },
+                            )
+
+                            is Screen.Detail -> TaskDetailScreen(
+                                taskId = current.taskId,
+                                initialTagId = current.initialTagId,
+                                onBack = { viewModel.back() },
+                                onOpenHistory = viewModel::openHistory,
+                            )
+
+                            is Screen.History -> HistoryScreen(
+                                taskId = current.taskId,
+                                onBack = { viewModel.back() },
                             )
                         }
-
-                        is Screen.Members -> MembersScreen(
-                            workspaceId = current.workspaceId,
-                            onBack = { viewModel.back() },
-                        )
-
-                        Screen.Ai -> AiScreen(
-                            onBack = { viewModel.back() },
-                            onOpenSettings = { viewModel.navigate(Screen.Settings) },
-                        )
-
-                        is Screen.Detail -> TaskDetailScreen(
-                            taskId = current.taskId,
-                            initialTagId = current.initialTagId,
-                            onBack = { viewModel.back() },
-                            onOpenHistory = viewModel::openHistory,
-                        )
-
-                        is Screen.History -> HistoryScreen(
-                            taskId = current.taskId,
-                            onBack = { viewModel.back() },
-                        )
-                    }
-
-                    // 同步告警（被拒修改、时钟漂移、登录问题）：早先这条流无人收集，
-                    // 告警 100% 丢失，用户只看到「改动没生效」却不知原因。
-                    notice?.let { item ->
-                        InlineWarning(
-                            text = item.message,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(start = 16.dp, end = 16.dp, top = 8.dp)
-                                .clickable { viewModel.dismissNotice() },
-                        )
-                    }
+                        }
                 }
             }
         }
