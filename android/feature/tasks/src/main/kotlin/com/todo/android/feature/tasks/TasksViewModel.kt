@@ -62,6 +62,14 @@ data class TasksUiState(
 
     /** 可分配的业务分类（排除智能清单与兜底「全部」）。 */
     val categories get() = projection.categories
+
+    /** 平铺筛选行：今天、全部，然后是全部分类。顺序与左右滑动一致。 */
+    val scopeOptions: List<ScopeOption>
+        get() = buildList {
+            add(ScopeOption(TaskScopeType.TODAY, label = "今天"))
+            add(ScopeOption(TaskScopeType.ALL, label = "全部"))
+            categories.forEach { add(ScopeOption(TaskScopeType.LIST, listId = it.id, label = it.name)) }
+        }
     val tagRole get() = projection.members.firstOrNull { it.userId == projection.currentUserId }?.role
 
     /** 当前生效的跨页筛选：分类或标签二选一，供日历与统计页跟随。 */
@@ -289,6 +297,35 @@ class TasksViewModel @Inject constructor(
             search = "",
             doneLimit = 5,
         )
+    }
+
+    /**
+     * 筛选行的可选范围：今天、全部，然后是全部分类。
+     * 顺序即左右滑动切换的顺序，保证手势与视觉顺序一致。
+     */
+    fun scopeOptions(projection: WorkspaceProjection = projectionHolder.projection.value): List<ScopeOption> =
+        buildList {
+            add(ScopeOption(TaskScopeType.TODAY, label = "今天"))
+            add(ScopeOption(TaskScopeType.ALL, label = "全部"))
+            projection.categories.forEach { add(ScopeOption(TaskScopeType.LIST, listId = it.id, label = it.name)) }
+        }
+
+    /** 点选平铺范围：今天 / 全部 / 某个分类。 */
+    fun selectScopeOption(option: ScopeOption) {
+        applyScopeOption(option, projectionHolder.projection.value)
+    }
+
+    private fun applyScopeOption(option: ScopeOption, projection: WorkspaceProjection) {
+        local.value = when (option.scopeType) {
+            TaskScopeType.LIST -> local.value.copy(
+                scope = TaskScope(TaskScopeType.LIST, listId = option.listId),
+                filterWorkspaceId = projection.activeWorkspaceId,
+                search = "",
+                doneLimit = 5,
+            )
+            TaskScopeType.ALL -> local.value.copy(scope = TaskScope.All, search = "", doneLimit = 5)
+            else -> local.value.copy(scope = TaskScope.Today, search = "", doneLimit = 5)
+        }
     }
 
     // ---------- 分类写操作：直接透传命令层，由弹层 await ----------

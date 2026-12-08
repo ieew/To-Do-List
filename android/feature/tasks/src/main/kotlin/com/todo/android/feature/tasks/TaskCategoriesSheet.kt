@@ -65,6 +65,11 @@ internal fun TaskCategoriesSheet(
     viewModel: TasksViewModel,
     onDismiss: () -> Unit,
     onSelected: (String) -> Unit,
+    /**
+     * `true` 时只输出内容、不套 ModalBottomSheet：
+     * 由「管理」弹层用页签把分类与标签并到一个入口里。
+     */
+    embedded: Boolean = false,
 ) {
     val colors = TodoTheme.colors
     val workspaceId = state.projection.activeWorkspaceId
@@ -108,11 +113,7 @@ internal fun TaskCategoriesSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.card,
-    ) {
+    val body: @Composable () -> Unit = {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -191,6 +192,15 @@ internal fun TaskCategoriesSheet(
                 }
             }
         }
+    }
+    if (embedded) {
+        body()
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = { if (!busy) onDismiss() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.card,
+        ) { body() }
     }
 
     val editing = categories.firstOrNull { it.id == editingId }

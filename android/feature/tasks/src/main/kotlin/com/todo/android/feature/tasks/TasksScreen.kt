@@ -3,7 +3,6 @@ package com.todo.android.feature.tasks
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +73,8 @@ import com.todo.android.core.designsystem.TodoToast
 import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.domain.TaskItem
+import com.todo.android.core.domain.TaskScope
+import com.todo.android.core.domain.TaskScoping
 import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.WorkspaceItem
 import com.todo.android.core.sync.SyncStatus
@@ -104,8 +107,10 @@ fun TasksScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var actionTarget by remember(state.projection.activeWorkspaceId) { mutableStateOf<String?>(null) }
 
+    // 管理弹层当前页签；null 表示关闭。页签分「分类」「标签」。
+    var manageTab by remember(state.projection.activeWorkspaceId) { mutableStateOf<ManageTab?>(null) }
+    // 标签不是平铺的，仍用选择器弹层。
     var tagsOpen by remember(state.projection.activeWorkspaceId) { mutableStateOf(false) }
-    var categoriesOpen by remember(state.projection.activeWorkspaceId) { mutableStateOf(false) }
     val createTask = {
         // 分类筛选下新建任务直接带上该分类；标签筛选沿用原「在标签里建任务」入口。
         val category = state.selectedCategory?.takeIf { state.scope.type == TaskScopeType.LIST }
@@ -118,7 +123,6 @@ fun TasksScreen(
     }
     val colors = TodoTheme.colors
     val nowMs = TimeText.now()
-    val refreshState = rememberPullToRefreshState()
 
     LaunchedEffect(state.toast, state.undoTaskId) {
         if (state.toast != null) {
@@ -158,149 +162,104 @@ fun TasksScreen(
                 )
             }
 
-            val tasks = state.groups.today + state.groups.upcoming + state.groups.completed
-            // 「全部」清单默认只渲染 doneLimit 条已完成，其余点「加载更多」每次追加 7 条；
-            // 今天/清单/标签/搜索按各自窗口全量展示。
-            val allScope = state.scope.type == TaskScopeType.ALL
-            val doneVisible =
-                if (allScope) state.groups.completed.take(state.doneLimit) else state.groups.completed
-            val doneRemaining = state.groups.completed.size - doneVisible.size
-            if (state.loading) {
-                SkeletonScreen(modifier = Modifier.padding(top = 16.dp))
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pullToRefresh(
-                            isRefreshing = state.refreshing,
-                            state = refreshState,
-                            onRefresh = { viewModel.refresh() },
-                        ),
-                ) {
-                    item {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(TimeText.greeting(nowMs), style = Tokens.Type.greeting, color = colors.text)
-                            Text(TimeText.dateLine(nowMs), style = Tokens.Type.chip, color = colors.text3)
-                            Spacer(Modifier.height(12.dp))
-                            ProgressCard(
-                                title = if (state.scope.type == TaskScopeType.TAG) "标签进度" else "今日进度",
-                                done = state.progressDone,
-                                total = state.progressTotal,
-                                percent = state.percent,
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            ScopeTabs(
-                                scopeType = state.scope.type,
-                                tagName = state.selectedTag?.name,
-                                categoryName = state.selectedCategory?.name,
-                                tagsEnabled = state.projection.activeWorkspaceId.isNotEmpty(),
-                                onToday = { viewModel.selectScope(all = false) },
-                                onAll = { viewModel.selectScope(all = true) },
-                                onTags = { tagsOpen = true },
-                                onCategories = { categoriesOpen = true },
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            QuickAddRow(
-                                value = draft,
-                                onValueChange = { draft = it },
-                                onPlusClick = createTask,
-                                onSubmit = {
-                                    if (viewModel.quickCreate(draft)) draft = ""
-                                },
-                            )
-                            SyncBanner(state)
-                        }
-                    }
+            val options = state.scopeOptions
+            val searchMode = state.search.isNotEmpty()
+            // 搜索结果不属于任何分类页，搜索时退化成单页。
+            val pageCount = if (searchMode) 1 else options.size.coerceAtLeast(1)
+            val scopePager = rememberPagerState(pageCount = { pageCount })
+            var syncingPage by remember { mutableStateOf(false) }
 
-                    if (tasks.isEmpty()) {
-                        item {
-                            EmptyState(
-                                title = emptyTitle(state),
-                                hint = if (state.search.isNotEmpty()) null else "点右上角搜索或直接输入标题快速创建",
-                                actionLabel = if (state.search.isNotEmpty()) "清除搜索" else "＋ 添加一个",
-                                onAction = {
-                                    if (state.search.isNotEmpty()) viewModel.clearSearch() else createTask()
-                                },
-                            )
-                        }
-                    } else {
-                        if (state.search.isEmpty() && state.groups.today.isNotEmpty()) {
-                            item {
-                                SectionTitle(
-                                    text = "今天",
-                                    count = "${state.groups.today.size} 项待办",
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
-                            items(state.groups.today, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
-                            }
-                        }
-                        if (state.search.isEmpty() && state.groups.upcoming.isNotEmpty()) {
-                            item {
-                                SectionTitle(
-                                    text = "即将到来",
-                                    count = "${state.groups.upcoming.size} 项",
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                            }
-                            items(state.groups.upcoming, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
-                            }
-                        }
-                        if (state.search.isNotEmpty()) {
-                            item {
-                                SectionTitle(
-                                    text = "搜索结果",
-                                    count = "${tasks.size} 项",
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                )
-                            }
-                            items(tasks, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
-                            }
-                        }
-                        if (state.search.isEmpty() && state.groups.completed.isNotEmpty()) {
-                            item {
-                                SectionTitle(
-                                    text = "已完成",
-                                    count = "${state.groups.completed.size} 项",
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                            }
-                            items(doneVisible, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
-                            }
-                            if (doneRemaining > 0) {
-                                item {
-                                    TextButton(
-                                        onClick = { viewModel.loadMoreDone() },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(
-                                            "加载更多已完成（还剩 $doneRemaining 条）",
-                                            style = Tokens.Type.chip,
-                                            color = colors.primary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+            // 手指滑动 → 切换筛选范围（与设置页的页签手势同一套机制）。
+            LaunchedEffect(scopePager.currentPage, searchMode, options) {
+                if (syncingPage || searchMode) return@LaunchedEffect
+                options.getOrNull(scopePager.currentPage)?.let(viewModel::selectScopeOption)
+            }
 
-                    item { Spacer(Modifier.height(96.dp)) }
+            // 点 chip / 选标签 / 其它入口改了 scope → 把 pager 挪到对应页。
+            // 跨页直接跳转而不是 animate：否则 currentPage 会依次经过中间页，高亮来回闪。
+            LaunchedEffect(state.scope.type, state.scope.listId, options.size, searchMode) {
+                if (searchMode) return@LaunchedEffect
+                val target = options.indexOfFirst { option ->
+                    when (option.scopeType) {
+                        TaskScopeType.TODAY -> state.scope.type == TaskScopeType.TODAY
+                        TaskScopeType.ALL -> state.scope.type == TaskScopeType.ALL
+                        TaskScopeType.LIST -> state.scope.type == TaskScopeType.LIST &&
+                            option.listId == state.scope.listId
+                        else -> false
+                    }
+                }
+                if (target >= 0 && target != scopePager.currentPage) {
+                    syncingPage = true
+                    try {
+                        scopePager.scrollToPage(target)
+                    } finally {
+                        syncingPage = false
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(TimeText.greeting(nowMs), style = Tokens.Type.greeting, color = colors.text)
+                    Text(TimeText.dateLine(nowMs), style = Tokens.Type.chip, color = colors.text3)
+                    Spacer(Modifier.height(12.dp))
+                    ProgressCard(
+                        title = when (state.scope.type) {
+                            TaskScopeType.TAG -> "标签进度"
+                            TaskScopeType.LIST -> "分类进度"
+                            else -> "今日进度"
+                        },
+                        done = state.progressDone,
+                        total = state.progressTotal,
+                        percent = state.percent,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ScopeFilterRow(
+                        options = options,
+                        activeType = state.scope.type,
+                        activeListId = state.scope.listId,
+                        tagLabel = state.selectedTag?.let { "标签：${it.name}" },
+                        tagsEnabled = state.projection.activeWorkspaceId.isNotEmpty(),
+                        onSelect = viewModel::selectScopeOption,
+                        onTags = { tagsOpen = true },
+                        onManage = { manageTab = ManageTab.CATEGORY },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    QuickAddRow(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        onPlusClick = createTask,
+                        onSubmit = {
+                            if (viewModel.quickCreate(draft)) draft = ""
+                        },
+                    )
+                    SyncBanner(state)
+                    Spacer(Modifier.height(6.dp))
+                }
+
+                if (state.loading) {
+                    SkeletonScreen(modifier = Modifier.padding(top = 16.dp))
+                } else {
+                    HorizontalPager(
+                        state = scopePager,
+                        modifier = Modifier.fillMaxSize(),
+                        // 页边距留一点，滑动时能看到相邻页的任务卡，方向感更清楚。
+                        pageSpacing = 8.dp,
+                    ) { page ->
+                        TaskPage(
+                            option = if (searchMode) null else options.getOrNull(page),
+                            state = state,
+                            nowMs = nowMs,
+                            viewModel = viewModel,
+                            onOpenDetail = onOpenDetail,
+                            onMore = { actionTarget = it },
+                            onCreate = createTask,
+                        )
+                    }
                 }
             }
         }
-
-        PullToRefreshDefaults.Indicator(
-            state = refreshState,
-            isRefreshing = state.refreshing,
-            modifier = Modifier.align(Alignment.TopCenter),
-            containerColor = colors.card,
-            color = colors.primary,
-        )
 
         TodoToast(
             message = state.toast,
@@ -354,14 +313,20 @@ fun TasksScreen(
         )
     }
 
-    if (categoriesOpen) {
-        TaskCategoriesSheet(
+    manageTab?.let { tab ->
+        TaskManageSheet(
             state = state,
             viewModel = viewModel,
-            onDismiss = { categoriesOpen = false },
-            onSelected = {
+            initialTab = tab,
+            onDismiss = { manageTab = null },
+            onCategorySelected = {
                 viewModel.selectList(it)
-                categoriesOpen = false
+                manageTab = null
+                searchOpen = false
+            },
+            onTagSelected = {
+                viewModel.selectTag(state.projection.activeWorkspaceId, it)
+                manageTab = null
                 searchOpen = false
             },
         )
@@ -392,6 +357,153 @@ fun TasksScreen(
     }
 }
 
+/**
+ * 一个分类页：自行按 [option] 计算任务分组，所以左右滑到哪页就显示哪页的数据。
+ *
+ * [option] 为 `null` 表示搜索模式：搜索结果不属于任何分类，用单页承载。
+ */
+@Composable
+private fun TaskPage(
+    option: ScopeOption?,
+    state: TasksUiState,
+    nowMs: Long,
+    viewModel: TasksViewModel,
+    onOpenDetail: (String?) -> Unit,
+    onMore: (String) -> Unit,
+    onCreate: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    val scope = remember(option, state.search, state.projection) {
+        when {
+            state.search.isNotEmpty() -> TaskScope(TaskScopeType.SEARCH, query = state.search)
+            option?.scopeType == TaskScopeType.LIST -> TaskScope(TaskScopeType.LIST, listId = option.listId)
+            option?.scopeType == TaskScopeType.ALL -> TaskScope.All
+            else -> TaskScope.Today
+        }
+    }
+    val groups = remember(scope, state.projection.tasks, nowMs) {
+        TaskScoping.group(TaskScoping.viewTasks(state.projection.tasks, scope, nowMs), nowMs, scope.type)
+    }
+    val tasks = groups.today + groups.upcoming + groups.completed
+    // 只有「全部」折叠已完成；其余范围全量展示。
+    val doneVisible = if (scope.type == TaskScopeType.ALL) {
+        groups.completed.take(state.doneLimit)
+    } else {
+        groups.completed
+    }
+    val doneRemaining = groups.completed.size - doneVisible.size
+    val searching = state.search.isNotEmpty()
+    val refreshState = rememberPullToRefreshState()
+    // 「已完成」默认折叠：完成的任务不该占着列表主要位置。
+    var doneExpanded by rememberSaveable(scope.type, scope.listId) { mutableStateOf(false) }
+    val emptyTitle = when {
+        searching -> "没有找到匹配的任务"
+        scope.type == TaskScopeType.LIST -> "这个分类还没有任务"
+        scope.type == TaskScopeType.ALL -> "还没有任务"
+        scope.type == TaskScopeType.TAG -> "这个标签还没有任务"
+        else -> "今天没有进行中的任务"
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .pullToRefresh(
+                    isRefreshing = state.refreshing,
+                    state = refreshState,
+                    onRefresh = { viewModel.refresh() },
+                ),
+        ) {
+            if (tasks.isEmpty()) {
+                item {
+                    EmptyState(
+                        title = emptyTitle,
+                        hint = if (searching) null else "点右上角搜索或直接输入标题快速创建",
+                        actionLabel = if (searching) "清除搜索" else "＋ 添加一个",
+                        onAction = { if (searching) viewModel.clearSearch() else onCreate() },
+                    )
+                }
+            } else {
+                if (!searching && groups.today.isNotEmpty()) {
+                    item {
+                        SectionTitle(
+                            text = "今天",
+                            count = "${groups.today.size} 项待办",
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                    items(groups.today, key = { it.id }) { task ->
+                        TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { onMore(task.id) }
+                    }
+                }
+                if (!searching && groups.upcoming.isNotEmpty()) {
+                    item {
+                        SectionTitle(
+                            text = "即将到来",
+                            count = "${groups.upcoming.size} 项",
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    items(groups.upcoming, key = { it.id }) { task ->
+                        TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { onMore(task.id) }
+                    }
+                }
+                if (searching) {
+                    item {
+                        SectionTitle(
+                            text = "搜索结果",
+                            count = "${tasks.size} 项",
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    }
+                    items(tasks, key = { it.id }) { task ->
+                        TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { onMore(task.id) }
+                    }
+                }
+                if (!searching && groups.completed.isNotEmpty()) {
+                    item {
+                        SectionTitle(
+                            text = "已完成",
+                            count = "${groups.completed.size} 项",
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            expanded = doneExpanded,
+                            onToggle = { doneExpanded = !doneExpanded },
+                        )
+                    }
+                    if (doneExpanded) {
+                        items(doneVisible, key = { it.id }) { task ->
+                            TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { onMore(task.id) }
+                        }
+                        if (doneRemaining > 0) {
+                            item {
+                                TextButton(
+                                    onClick = { viewModel.loadMoreDone() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        "加载更多已完成（还剩 $doneRemaining 条）",
+                                        style = Tokens.Type.chip,
+                                        color = colors.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(96.dp)) }
+        }
+
+        PullToRefreshDefaults.Indicator(
+            state = refreshState,
+            isRefreshing = state.refreshing,
+            modifier = Modifier.align(Alignment.TopCenter),
+            containerColor = colors.card,
+            color = colors.primary,
+        )
+    }
+}
+
 @Composable
 private fun TaskListItem(
     task: TaskItem,
@@ -410,6 +522,7 @@ private fun TaskListItem(
             onClick = { onOpenDetail(task.id) },
             onMore = onMore,
             titleStyle = Tokens.Type.taskTitleList,
+            swipeEnabled = true,
         )
     }
 }
@@ -571,65 +684,6 @@ private fun ProgressCard(title: String, done: Int, total: Int, percent: Int) {
         Spacer(Modifier.height(8.dp))
         GradientProgress(progress = if (total == 0) 0f else done.toFloat() / total)
     }
-}
-
-@Composable
-private fun ScopeTabs(
-    scopeType: TaskScopeType,
-    tagName: String?,
-    categoryName: String?,
-    tagsEnabled: Boolean,
-    onToday: () -> Unit,
-    onAll: () -> Unit,
-    onTags: () -> Unit,
-    onCategories: () -> Unit,
-) {
-    // 横向可滚动：三个 chip 在窄屏上不挤压文案。
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-    ) {
-        ScopeChip("今天", scopeType == TaskScopeType.TODAY, onToday)
-        ScopeChip("全部", scopeType == TaskScopeType.ALL, onAll)
-        // 分类与「今天/全部」同级：点开即可按分类筛选任务。
-        ScopeChip(
-            label = if (categoryName != null) "分类：$categoryName ▾" else "分类 ▾",
-            active = scopeType == TaskScopeType.LIST,
-            onClick = onCategories,
-            enabled = tagsEnabled,
-        )
-        ScopeChip(
-            label = if (tagName != null) "标签：$tagName ▾" else "标签 ▾",
-            active = scopeType == TaskScopeType.TAG,
-            onClick = onTags,
-            enabled = tagsEnabled,
-        )
-    }
-}
-
-@Composable
-private fun ScopeChip(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    val colors = TodoTheme.colors
-    Text(
-        text = label,
-        style = Tokens.Type.chip,
-        color = if (active) colors.onPrimary else if (enabled) colors.text2 else colors.text3,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .clip(RoundedCornerShape(Tokens.Radius.full))
-            .background(if (active) colors.primary else colors.card)
-            .border(1.dp, if (active) colors.primary else colors.border, RoundedCornerShape(Tokens.Radius.full))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
 }
 
 @Composable

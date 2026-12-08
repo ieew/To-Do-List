@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -127,11 +129,15 @@ fun SectionTitle(
     text: String,
     count: String? = null,
     modifier: Modifier = Modifier,
+    /** 非空时整行可点击，并在右侧显示展开/收起箭头（用于「已完成」这类折叠分组）。 */
+    onToggle: (() -> Unit)? = null,
+    expanded: Boolean = true,
 ) {
     val colors = TodoTheme.colors
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier)
             .padding(start = 2.dp, end = 2.dp, top = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -139,6 +145,15 @@ fun SectionTitle(
         Spacer(Modifier.weight(1f))
         if (count != null) {
             Text(text = count, style = Tokens.Type.chip, color = colors.text3)
+        }
+        if (onToggle != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起$text" else "展开$text",
+                tint = colors.text3,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
 }

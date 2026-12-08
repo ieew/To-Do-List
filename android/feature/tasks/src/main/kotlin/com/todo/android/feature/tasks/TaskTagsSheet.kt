@@ -52,6 +52,8 @@ internal fun TaskTagsSheet(
     viewModel: TasksViewModel,
     onDismiss: () -> Unit,
     onSelected: (String) -> Unit,
+    /** `true` 时只输出内容，由「管理」弹层的页签统一承载。 */
+    embedded: Boolean = false,
 ) {
     val colors = TodoTheme.colors
     val workspaceId = state.projection.activeWorkspaceId
@@ -90,11 +92,7 @@ internal fun TaskTagsSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.card,
-    ) {
+    val body: @Composable () -> Unit = {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (managing) "管理标签" else "按标签筛选", Modifier.weight(1f), style = Tokens.Type.pageTitle, color = colors.text)
@@ -149,6 +147,15 @@ internal fun TaskTagsSheet(
                 }
             }
         }
+    }
+    if (embedded) {
+        body()
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = { if (!busy) onDismiss() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.card,
+        ) { body() }
     }
 
     val editing = tags.firstOrNull { it.id == editingId }
