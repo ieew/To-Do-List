@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -144,12 +144,6 @@ class Op:
             seq=data.get("seq"),
             received_at=data.get("received_at"),
         )
-
-class RejectedOp:
-    op_id: str
-    code: str
-    message: str
-    server_hlc: dict[str, Any] | None = field(default=None)
 
 def is_collection_field(entity_type: str, field_name: str) -> bool:
     return field_name in _COLLECTIONS.get(entity_type, frozenset())
