@@ -486,6 +486,12 @@ public final class Session {
             @Override
             public void run() {
                 try {
+                    // 已知限制（2026-12 核查）：服务端明确不允许设备票据调 /push
+                    // （tests/test_dsh_push.py 有断言守这条安全边界），而插件常态又只有设备
+                    // 凭证、没有账号 token，所以自检推送在「只用凭证」的部署下必然失败。
+                    // 这里保持 ensureToken 的原判断，不要擅自改成 ensureAuth 去绕过服务端：
+                    // 那只会把「没有可用凭据」换成一次 401，并破坏既定的安全边界。
+                    // 要真正修好，需要产品层面决定给插件发应用令牌，或让自检改为本地触发。
                     if (!ensureToken() || !ensureDevice()) {
                         fireStatus();
                         return;
