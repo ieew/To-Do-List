@@ -2066,9 +2066,6 @@ class TodoStore {
     this.contextMenu = null;
   }
 
-  copyDraft(task: Task): Task {
-    return cloneTask(task);
-  }
 }
 
 export const store = new TodoStore();

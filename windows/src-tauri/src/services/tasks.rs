@@ -551,7 +551,4 @@ pub fn remove_subtask(
     )
 }
 
-/// 供默认清单与工作区无关的调用方使用（例如 GPUI 启动时的引导）。
-pub fn current_workspace(conn: &Connection) -> String {
-    active_workspace(conn)
-}
+
