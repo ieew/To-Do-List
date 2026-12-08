@@ -368,12 +368,22 @@ class SettingsViewModel @Inject constructor(
         local.value = local.value.copy(switchPreview = null, toast = "已取消切换，本地数据未改动")
     }
 
-    /** 确认框里的「先导出备份」：不切换账号，只落盘一份当前库。 */
+    /**
+     * 确认框里的「先导出备份」：不切换账号，只落盘一份当前库。
+     *
+     * 失败必须明确说失败。这里曾经把条件写反：`path == null`（备份失败）时提示
+     * 「已导出备份」，成功时才显示路径——用户会以为已经备份好，接着确认切换账号，
+     * 而清库并不依赖这次导出，数据就这么没了。
+     */
     fun exportBackupBeforeSwitch() {
         viewModelScope.launch {
             val path = accountManager.exportBackup()
             local.value = local.value.copy(
-                toast = if (path == null) "已导出备份" else "已导出备份：$path",
+                toast = if (path == null) {
+                    "备份失败，请清理存储空间后重试（切换账号前必须先备份成功）"
+                } else {
+                    "已导出备份：$path"
+                },
             )
         }
     }

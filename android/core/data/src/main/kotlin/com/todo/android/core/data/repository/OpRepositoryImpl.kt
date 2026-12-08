@@ -374,7 +374,23 @@ class OpRepositoryImpl @Inject constructor(
 
     override suspend fun resetForAccount(accountKey: String?): ResetResult {
         val existing = opLogDao.loadAll()
-        val backup = if (existing.isNotEmpty()) backupDatabase() else null
+        // 有数据就必须先备份成功再清库：备份失败（磁盘满、WAL 检查点过不去）时若继续
+        // deleteAll，本地未同步的修改会永久消失，而用户只会看到一句「已导出备份」。
+        // 换账号是唯一会批量删本地 op 的操作，这里宁可失败也不冒险。
+        val backup: String? = if (existing.isNotEmpty()) {
+            when (val outcome = backupDatabase()) {
+                is BackupOutcome.Done -> outcome.path
+                // 库文件还没落盘：数据都在内存里，没有被删不删的问题。
+                BackupOutcome.NoDatabaseFile -> null
+                is BackupOutcome.Failed -> throw BackupRequiredException(
+                    "无法备份本地数据库（可能是存储空间不足），已取消切换账号以免丢失 " +
+                        "${existing.size} 条未同步的修改。请清理存储空间后重试。",
+                )
+            }
+        } else {
+            // 本地本来就没有数据：没有可丢的东西，也不需要备份。
+            null
+        }
         // 设备标识与 HLC 节点名必须跨账号稳定：换账号只换数据归属，不是换设备。
         val device = deviceId()
         db.withTransaction {
@@ -389,7 +405,10 @@ class OpRepositoryImpl @Inject constructor(
         return ResetResult(backup, existing.size)
     }
 
-    override suspend fun backupNow(): String? = backupDatabase()
+    override suspend fun backupNow(): String? = when (val outcome = backupDatabase()) {
+        is BackupOutcome.Done -> outcome.path
+        else -> null
+    }
 
     override suspend fun deviceId(): String = deviceMutex.withLock {
         metaDao.get(KEY_DEVICE_ID) ?: UUID.randomUUID().toString().also {
@@ -409,10 +428,26 @@ class OpRepositoryImpl @Inject constructor(
         preferenceDao.put(PreferenceEntity(KEY_ACTIVE_WORKSPACE, workspaceId))
     }
 
-    /** 换账户前整库备份；失败不影响后续清理。 */
-    private fun backupDatabase(): String? = runCatching {
+    /** 备份结果的三种情况：成功、没有库文件可备份、备份失败。三者不能混为一谈。 */
+    private sealed interface BackupOutcome {
+        data class Done(val path: String) : BackupOutcome
+
+        /** 库文件还没落盘（内存测试库、或从未写过数据）：没有东西可丢。 */
+        data object NoDatabaseFile : BackupOutcome
+
+        data class Failed(val error: Throwable) : BackupOutcome
+    }
+
+    /**
+     * 换账户前整库备份。
+     *
+     * 只有 [BackupOutcome.Failed] 才代表「备份失败」——调用方据此中止清库（见 [resetForAccount]）。
+     * [BackupOutcome.NoDatabaseFile] 不是失败：库文件不存在就没有可丢的数据。
+     * 曾经这里用 `null` 同时表示这两种情况，导致「备份失败」被当成「没数据」照样清库。
+     */
+    private fun backupDatabase(): BackupOutcome = runCatching {
         val dbFile = context.getDatabasePath(TodoDatabase.NAME)
-        if (!dbFile.exists()) return null
+        if (!dbFile.exists()) return BackupOutcome.NoDatabaseFile
         db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").use {
             check(it.moveToFirst() && it.getInt(0) == 0 && it.getInt(1) == it.getInt(2)) {
                 "数据库备份前未能完成 WAL 检查点"
@@ -422,8 +457,13 @@ class OpRepositoryImpl @Inject constructor(
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(wallClock.nowMs()))
         val target = File(dir, "todo-$stamp-${UUID.randomUUID()}.db")
         dbFile.copyTo(target, overwrite = false)
-        target.absolutePath
-    }.getOrNull()
+        BackupOutcome.Done(target.absolutePath)
+    }.getOrElse { error ->
+        // 记一条日志：否则「备份失败」在整条链路上完全无声，
+        // 事后没有任何线索能判断用户的数据是被清掉的还是本来就没有。
+        android.util.Log.e("OpRepository", "换账户前的整库备份失败", error)
+        BackupOutcome.Failed(error)
+    }
 
     companion object {
         const val KEY_SYNC_CURSOR = "sync_cursor"

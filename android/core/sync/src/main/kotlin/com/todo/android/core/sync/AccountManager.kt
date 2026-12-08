@@ -1,5 +1,6 @@
 package com.todo.android.core.sync
 
+import com.todo.android.core.data.repository.BackupRequiredException
 import com.todo.android.core.data.repository.ResetResult
 import com.todo.android.core.data.repository.OpRepository
 import com.todo.android.core.data.settings.SettingsStore
@@ -124,9 +125,21 @@ class AccountManager @Inject constructor(
                     retryable = false,
                 ),
             )
+        // 备份失败会抛 BackupRequiredException：此时绝不能往下走——服务器地址、会话、
+        // 本地库任何一项都不该变。所以先清库（内部先备份），成功了再切地址。
+        val reset = try {
+            repository.resetForAccount(pending.accountKey)
+        } catch (e: BackupRequiredException) {
+            return LoginOutcome.Failure(
+                ApiFailure(
+                    code = "backup_failed",
+                    message = e.message ?: "无法备份本地数据库，已取消切换账号",
+                    retryable = false,
+                ),
+            )
+        }
         pendingSwitch = null
         serverConfig.update(pending.serverUrl)
-        val reset = repository.resetForAccount(pending.accountKey)
         bindSession(pending.user, pending.tokens, pending.deviceId, pending.activeWorkspaceId, pending.accountKey)
         return LoginOutcome.Success(reset)
     }
@@ -191,7 +204,19 @@ class AccountManager @Inject constructor(
                 ),
             )
         }
-        val reset = repository.resetForAccount(accountKey)
+        // 走到这里说明本地没有待推送的修改（pending == 0），但 op_log 仍可能有已同步数据，
+        // resetForAccount 内部照旧先备份；备份失败同样要中止，不能把本地库清成空的。
+        val reset = try {
+            repository.resetForAccount(accountKey)
+        } catch (e: BackupRequiredException) {
+            return LoginOutcome.Failure(
+                ApiFailure(
+                    code = "backup_failed",
+                    message = e.message ?: "无法备份本地数据库，已取消切换账号",
+                    retryable = false,
+                ),
+            )
+        }
         bindSession(user, tokens, deviceId, activeWorkspaceId, accountKey)
         return LoginOutcome.Success(reset)
     }
