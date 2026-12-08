@@ -58,6 +58,8 @@ public final class TodoOverlay {
     private volatile boolean visible;
     /** 只有第一个实例拥有窗口；后建的实例只转发请求，避免叠出好几层浮窗（要关好几次）。 */
     private final boolean primary;
+    /** 是否已注册请求接收器；只有主实例注册，release() 时据此决定要不要注销。 */
+    private boolean registered;
 
     public TodoOverlay(Context ctx, TodoClient client, KitLog log) {
         this.ctx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
@@ -77,6 +79,33 @@ public final class TodoOverlay {
     /** 本实例是不是浮窗所有者（唯一能建窗口的那个）。 */
     public boolean isPrimary() {
         return primary;
+    }
+
+    /**
+     * 释放浮窗所有权：注销广播接收器并清掉进程级标志。
+     *
+     * 与 {@link com.dshkit.Kit#shutdown()} 一起用于 dex 升级换实例。两步都不能省：
+     * 标志是 {@link System#getProperties()} 里的，属于进程而非 ClassLoader，不清则新实例
+     * 永远判成附加实例、浮窗再也打不开；receiver 不注销则会留在已死的实例上继续被投递。
+     */
+    public void release() {
+        if (!primary) return;
+        try {
+            hideInternal();
+        } catch (Throwable ignored) {
+        }
+        if (registered) {
+            registered = false;
+            try {
+                ctx.unregisterReceiver(requestReceiver);
+            } catch (Throwable ignored) {
+                // 已经注销过（或注册本来就失败）时系统会抛，忽略即可。
+            }
+        }
+        try {
+            System.clearProperty(OWNER_KEY);
+        } catch (Throwable ignored) {
+        }
     }
 
     private final BroadcastReceiver requestReceiver = new BroadcastReceiver() {
@@ -109,6 +138,7 @@ public final class TodoOverlay {
                         BroadcastReceiver.class, IntentFilter.class, int.class);
                 int flags = Build.VERSION.SDK_INT >= 33 ? FLAG_RECEIVER_NOT_EXPORTED : 0;
                 m.invoke(ctx, requestReceiver, filter, flags);
+                registered = true;
                 return;
             } catch (Throwable ignored) {
                 // 落回老接口
@@ -116,6 +146,7 @@ public final class TodoOverlay {
         }
         try {
             ctx.registerReceiver(requestReceiver, filter);
+            registered = true;
         } catch (Throwable t) {
             log.e("todo/overlay/register", t);
         }

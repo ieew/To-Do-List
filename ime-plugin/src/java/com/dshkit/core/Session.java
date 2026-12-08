@@ -1094,14 +1094,19 @@ public final class Session {
                 }
                 List<Long> ackSeqs = new ArrayList<Long>();
                 long maxSeq = cursor;
+                // 本页有任何一条没落盘就不能推进游标。
+                // 服务端 fetch_pending 同时要求「未 ack」和「seq > since_seq」，游标一旦越过，
+                // 那条消息就再也取不回来 —— 这里丢的是永久数据，不是延迟。
+                boolean pageComplete = true;
                 for (HttpApi.Message m : result.messages) {
-                    if (m.seq > maxSeq) maxSeq = m.seq;
-                    // §7.3：先落盘、再处理、最后 ack。队列写不进去就整条跳过，
-                    // 让服务端下次补投 —— 「ack 了却没存下来」是主通道唯一不能出的错。
+                    // §7.3：先落盘、再处理、最后 ack。「ack 了却没存下来」是主通道唯一不能出的错。
                     if (queue != null && !queue.append(m.seq, m.msgId, m.kind, m.payloadJson)) {
-                        log.w("session", "队列写入失败，跳过 seq=" + m.seq + "（不 ack，等服务端补投）");
-                        continue;
+                        log.w("session", "队列写入失败，seq=" + m.seq
+                                + "（不 ack，本轮不推进游标，稍后整页重投）");
+                        pageComplete = false;
+                        break;
                     }
+                    if (m.seq > maxSeq) maxSeq = m.seq;
                     boolean applied = false;
                     try {
                         applied = applier == null || applier.apply(m.kind, m.msgId, m.payloadJson, false);
@@ -1129,7 +1134,14 @@ public final class Session {
                         replayAcks.clear();
                     }
                 }
-                setCursor(Math.max(result.nextSeq, maxSeq));
+                if (pageComplete) {
+                    setCursor(Math.max(result.nextSeq, maxSeq));
+                } else {
+                    // 本页有消息没落盘：游标停在本页之前，下一轮从这条起重投。
+                    // 已 ack 的几条服务端不会再发，未落盘那条的 seq 仍 > cursor，能取到。
+                    log.w("session", "本页未完整落盘，游标保持在 " + cursor + "，稍后重投");
+                    break;
+                }
                 if (!result.hasMore) break;
             }
             lastPullAt = System.currentTimeMillis();

@@ -106,7 +106,27 @@ public final class CoreTest {
         w.close();
         Store d = new Store(file);
         check("store.broken", d.getLong("cursor", 7) == 7);
+        // 坏文件必须留档：静默清空等于让用户重新绑定设备，事后还查不到原因。
+        File[] quarantined = dir.listFiles(new java.io.FilenameFilter() {
+            @Override
+            public boolean accept(File f, String name) {
+                return name.contains(".corrupt-");
+            }
+        });
+        check("store.broken-quarantined", quarantined != null && quarantined.length == 1);
+
+        // 原子写：成功后不留 .tmp 残骸，且内容可被重新读回。
+        File atomic = new File(dir, "atomic.json");
+        Store e = new Store(atomic);
+        e.put("k", "v1");
+        check("store.atomic-save", e.save());
+        check("store.atomic-no-tmp", !new File(atomic.getPath() + ".tmp").exists());
+        e.put("k", "v2");
+        check("store.atomic-resave", e.save());
+        check("store.atomic-reload", "v2".equals(new Store(atomic).getString("k", "")));
+
         file.delete();
+        atomic.delete();
     }
 
     // ------------------------------------------------------------ Protocol

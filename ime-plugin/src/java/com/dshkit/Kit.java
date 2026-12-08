@@ -45,6 +45,16 @@ public final class Kit {
     /** 插件 → App 的状态变化通知（§6.7 事件驱动，配合 App 的轮询兜底）。 */
     public static final String ACTION_STATE = "com.todo.android.dsh.STATE";
 
+    /**
+     * 进程级主实例标志。
+     *
+     * Trime 升级 dex 时，旧 ClassLoader 里的实例会被 {@code dsh_boot.lua} 调 shutdown()，
+     * 但 {@link System#getProperties()} 属于进程而非 ClassLoader —— 不在 shutdown 里清掉，
+     * 新实例就会读到残留值把自己判成附加实例，整条通道静默失效
+     * （session/剪贴板/网络全不启动，statusText 却照常显示正常）。
+     */
+    private static final String PRIMARY_KEY = "dshkit.kit.primary";
+
     private static Kit INSTANCE;
 
     private final TrimeHost host;
@@ -88,19 +98,22 @@ public final class Kit {
     private Kit(TrimeHost host, File base) {
         String booted = null;
         try {
-            booted = System.getProperty("dshkit.kit.primary");
+            booted = System.getProperty(PRIMARY_KEY);
         } catch (Throwable ignored) {
         }
         this.primary = booted == null;
         if (this.primary) {
             try {
-                System.setProperty("dshkit.kit.primary", "1");
+                System.setProperty(PRIMARY_KEY, "1");
             } catch (Throwable ignored) {
             }
         }
         this.host = host;
         this.log = new KitLog(host.context());
         this.store = new Store(new File(base, "prefs.json"));
+        // Store 需要在 load() 时就可能报「配置损坏」，但此时 log 还没建；
+        // 构造完立刻回填，让后续 save 失败也有痕迹（调用方普遍忽略返回值）。
+        this.store.setLog(this.log);
         this.queue = new Queue(base, log);
         this.config = Config.load(new File(Config.DEFAULT_PATH), log);
         this.log.setLevel(this.config.logLevel);
@@ -718,6 +731,12 @@ public final class Kit {
 
     public void shutdown() {
         try {
+            // 浮窗持有者要先放手：注销广播并清掉进程级标志，否则 dex 升级后
+            // 新实例既拿不到浮窗所有权，收不到请求，旧 receiver 还会继续被系统投递。
+            todoOverlay.release();
+        } catch (Throwable ignored) {
+        }
+        try {
             todoNotice.close();
         } catch (Throwable ignored) {
         }
@@ -740,6 +759,14 @@ public final class Kit {
         try {
             sched.shutdown();
         } catch (Throwable ignored) {
+        }
+        // 必须清：System properties 不随 ClassLoader 回收，残留会让下一个实例
+        // 误判为附加实例（见 PRIMARY_KEY 注释）。只有主实例写过，也只清它写的那个。
+        if (primary) {
+            try {
+                System.clearProperty(PRIMARY_KEY);
+            } catch (Throwable ignored) {
+            }
         }
         log.i("shutdown", "已关闭");
         INSTANCE = null;
