@@ -20,6 +20,7 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:data"))
     implementation(project(":core:sync"))
+    implementation(project(":core:network"))
     implementation(project(":core:dsh"))
     implementation(project(":core:ai"))
     implementation(project(":core:reminder"))

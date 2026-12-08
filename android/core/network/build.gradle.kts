@@ -24,7 +24,7 @@ android {
 }
 
 dependencies {
-    api(project(":core:domain"))
+    implementation(project(":core:domain"))
 
     implementation(libs.retrofit)
     implementation(libs.okhttp)
