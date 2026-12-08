@@ -48,3 +48,8 @@ android/core/domain/src/test/resources/testvectors/
 
 # Build artifacts for manual delivery
 /release-output/
+
+# 重构/批量编辑过程中的临时脚本与备份（.tmp- 前缀，禁止入库）
+# 教训：用 `git add -A` 时它们会被一起提交，污染历史。
+.tmp-*
+**/.tmp-*

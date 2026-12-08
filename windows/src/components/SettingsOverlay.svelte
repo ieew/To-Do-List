@@ -989,7 +989,13 @@
     font-weight: var(--weight-semibold);
   }
 
-  .nav-icon {
+  /*
+   * 用 :global 是有原因的：这里是 <Icon class="nav-icon"> 动态组件
+   * （{@const Icon = section.icon}），Svelte 无法静态追踪 class 会落到哪个
+   * DOM 元素上，普通写法会被报「Unused CSS selector」而样式其实生效。
+   * 限定在 .settings-nav-item 内，避免影响其它图标。
+   */
+  .settings-nav-item :global(.nav-icon) {
     flex-shrink: 0;
   }
 
@@ -1085,12 +1091,6 @@
   .mono-input {
     font-family: var(--font-mono);
     font-size: 11px;
-  }
-
-  .segmented button {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
   }
 
   .status-pill {
@@ -1272,30 +1272,6 @@
     text-overflow: ellipsis;
   }
 
-  .role-badge-lg {
-    flex-shrink: 0;
-    padding: 2px 8px;
-    border-radius: var(--radius-full);
-    background: var(--color-border-2);
-    color: var(--color-text-2);
-    font-size: 9.5px;
-    font-weight: var(--weight-medium);
-  }
-
-  .role-badge-lg.owner {
-    background: #fef3c7;
-    color: #b45309;
-  }
-
-  .role-badge-lg.editor {
-    background: var(--color-primary-50);
-    color: var(--color-primary);
-  }
-
-  .invite-btn {
-    margin-bottom: 14px;
-  }
-
   .key-status {
     margin-left: 6px;
     padding: 1px 7px;
@@ -1418,8 +1394,7 @@
     color: var(--color-text);
   }
 
-  :global(html[data-theme='dark']) .dirty-badge,
-  :global(html[data-theme='dark']) .role-badge-lg.owner {
+  :global(html[data-theme='dark']) .dirty-badge {
     background: rgba(245, 158, 11, 0.16);
     color: #fcd34d;
   }

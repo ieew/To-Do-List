@@ -89,7 +89,17 @@
 </div>
 
 <style>
-  /* 面板专属：.range-value 与 range 输入控件只在外观面板里出现。 */
+  /*
+    面板专属：.range-value、range 输入控件只在外观面板里出现。
+    .segmented 的外壳与按钮底色在 app.css，这里只补本面板需要的按钮内部排版；
+    同一条规则原本在父组件的 scoped style 里，跨不过组件边界，所以随面板一起搬来。
+  */
+  .segmented button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
   .range-value {
     min-width: 42px;
     text-align: right;
