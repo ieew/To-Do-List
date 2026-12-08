@@ -94,7 +94,50 @@ class CalendarViewModel @Inject constructor(
         selected.value = date
     }
 
+    /**
+     * 翻页用：把选中日直接跳到某天（pager 滑到哪页就是哪天）。
+     * 与 [shiftDay] 的区别只是入参从「相对位移」变成「绝对日期」。
+     */
+    fun selectPageDate(date: LocalDate) {
+        if (selected.value != date) selected.value = date
+    }
+
+    /** 今日，供 pager 计算「今天」在第几页。 */
+    fun todayDate(): LocalDate = today
+
+    /**
+     * 某一天的任务列表，供 pager 各页独立取数。
+     *
+     * 用 Flow 而不是直接读当前值：投影变化（本地写入、拉取到远端 op）
+     * 必须让正在显示的页跟着刷新，否则翻页后会看到过期内容。
+     * 也不重建整份快照——翻页时只有列表内容变，周条与月网格不参与。
+     */
+    fun tasksOn(date: LocalDate, scopeFilter: Flow<ScopeFilter?>): Flow<List<TaskItem>> = combine(
+        projectionHolder.projection,
+        all,
+        scopeFilter,
+    ) { projection, allSelected, filter ->
+        CalendarSnapshot.tasksOn(
+            projection = projection,
+            date = date,
+            allSelected = allSelected,
+            filter = filter,
+            nowMs = TimeText.now(),
+            zone = zone,
+        )
+    }
+
     fun shiftWeek(days: Long) {
+        selected.value = selected.value.plusDays(days)
+    }
+
+    /**
+     * 日历页左右滑：翻到前一天 / 后一天。
+     *
+     * 与顶部箭头刻意用不同粒度：箭头在周视图里是按周跳的（一次 7 天），
+     * 滑动是逐天浏览——用户左右划通常只想看隔壁那天，不想一下跳一周。
+     */
+    fun shiftDay(days: Long) {
         selected.value = selected.value.plusDays(days)
     }
 

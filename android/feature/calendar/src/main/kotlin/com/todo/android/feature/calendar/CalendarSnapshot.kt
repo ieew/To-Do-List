@@ -55,15 +55,14 @@ object CalendarSnapshot {
         }
 
         val showAll = scope.type == TaskScopeType.ALL
-        val listed = if (showAll) {
-            // 全部范围：不按选中日裁剪，否则「全部」与「今天」看起来完全一样。
-            scoped.sortedWith(
-                compareBy<TaskItem> { it.dueAtMs ?: Long.MAX_VALUE }.thenBy { it.order }.thenBy { it.id },
-            )
-        } else {
-            scoped.filter { dueDate(it, zone) == selectedDate }
-                .sortedBy { it.dueAtMs ?: Long.MAX_VALUE }
-        }
+        val listed = tasksOn(
+            projection = projection,
+            date = selectedDate,
+            allSelected = allSelected,
+            filter = filter,
+            nowMs = nowMs,
+            zone = zone,
+        )
 
         val overdue = scoped.count { task ->
             val due = task.dueAtMs
@@ -93,6 +92,33 @@ object CalendarSnapshot {
                 zone = zone,
             ),
         )
+    }
+
+    /**
+     * 某一天要展示的任务列表。
+     *
+     * 抽成独立函数是给横向翻页用的：pager 每页只关心自己那天，
+     * 不必为了拿到列表而重建整份快照（周条、月网格都不需要）。
+     */
+    fun tasksOn(
+        projection: WorkspaceProjection,
+        date: LocalDate,
+        allSelected: Boolean,
+        filter: ScopeFilter?,
+        nowMs: Long,
+        zone: ZoneId,
+    ): List<TaskItem> {
+        val scope = resolveScope(projection, filter, allSelected)
+        val scoped = TaskScoping.viewTasks(projection.tasks, scope, nowMs)
+        return if (scope.type == TaskScopeType.ALL) {
+            // 全部范围：不按选中日裁剪，否则「全部」与「今天」看起来完全一样。
+            scoped.sortedWith(
+                compareBy<TaskItem> { it.dueAtMs ?: Long.MAX_VALUE }.thenBy { it.order }.thenBy { it.id },
+            )
+        } else {
+            scoped.filter { dueDate(it, zone) == date }
+                .sortedBy { it.dueAtMs ?: Long.MAX_VALUE }
+        }
     }
 
     /**

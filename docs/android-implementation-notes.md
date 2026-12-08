@@ -80,6 +80,7 @@
 ### 日历月视图
 - `feature/calendar/MonthGrid`：6×7 周一起始的月网格（纯函数，时间与时区由调用方注入；放 UI 层是因为 `core/domain` 架构门禁禁止 `java.time`）。附 `MonthGridTest` 3 项。
 - 手势：使用 `nestedScroll` 累积列表溢出滚动，在顶部继续下拉 >72dp 展开、展开状态下上推 >72dp 收起；点月份标题同样可切换。展开时左右箭头改为按月翻页，点日格选中并收回周视图。
+- 左右滑切换日期：整页 `detectHorizontalDragGestures`，累计横向位移超过 72dp 即翻一天（左滑 = 后一天，右滑 = 前一天），对应 `CalendarViewModel.shiftDay`。与顶部箭头刻意不同粒度——箭头在周视图里按周跳（7 天），滑动是逐天浏览。只在横向拖动时累积位移，垂直滚动与点按不受影响。
 
 ### 后台保活（三层 + 提醒缺陷修复）
 - L1 `KeepAliveManager.scheduleHeartbeat()`：15 分钟链式 `setAndAllowWhileIdle`，`HeartbeatReceiver` 醒来重建提醒、记账并续订；关闭开关后自我停止。

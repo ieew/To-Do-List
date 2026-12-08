@@ -1,5 +1,11 @@
 package com.todo.android.feature.calendar
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,6 +29,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,11 +41,13 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,8 +74,13 @@ import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.domain.ScopeFilter
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
+
+/** 左右滑的范围：今天前后各 180 天，共 361 页。 */
+private const val SWIPE_RANGE_DAYS = 180
 
 @Composable
 fun CalendarScreen(
@@ -78,18 +93,54 @@ fun CalendarScreen(
     val state by states.collectAsStateWithLifecycle(initialValue = viewModel.initialState)
     val colors = TodoTheme.colors
     val nowMs = TimeText.now()
-    val listState = rememberLazyListState()
+    // 下拉展开月视图需要知道「当前页列表是否在顶部」。
+    // pager 每页有自己的滚动状态，所以这里用共享标记：当前页的列表把 canScrollBackward 写出来。
+    var atListTop by remember { mutableStateOf(true) }
     // 长按任务 → 改期（移动端用日期选择器代替桌面端拖拽）
     var rescheduleTarget by remember { mutableStateOf<com.todo.android.core.domain.TaskItem?>(null) }
+
+    // 左右滑翻日期：与设置页、待办页同一套机制 —— 拖动时页面跟手位移，
+    // 松手按滑动速度吸附到相邻页，而不是攒位移过阈值后瞬间跳变。
+    // 页数是有限滑窗：只渲染今天前后各 180 天，避免无限页面。
+    val today = remember { viewModel.todayDate() }
+    val pageCount = SWIPE_RANGE_DAYS * 2 + 1
+    val pagerState = rememberPagerState(
+        initialPage = SWIPE_RANGE_DAYS,
+        pageCount = { pageCount },
+    )
+    // 页码 → 日期。用 today 做锚点，避免每次重组都重新取时钟。
+    fun dateOfPage(page: Int): LocalDate = today.plusDays((page - SWIPE_RANGE_DAYS).toLong())
+
+    // 页码 ↔ 日期是两个方向的同步：手指滑页改选中日，外部改选中日挪 pager。
+    // 两边各自只在「对端真的不一致」时才动作，天然不会回环：
+    // 滑页后 target 已等于 currentPage，第二个 effect 什么都不做，反之亦然。
+
+    // 手指滑到新页 → 把选中日同步过去（周条高亮、标题、列表都跟着变）。
+    LaunchedEffect(pagerState.currentPage) {
+        val pageDate = dateOfPage(pagerState.currentPage)
+        viewModel.selectPageDate(pageDate)
+    }
+
+    // 其它入口改了选中日（点周条、点月格、顶部箭头）→ 把 pager 挪到对应页。
+    LaunchedEffect(state.selectedDate) {
+        val target = SWIPE_RANGE_DAYS +
+            ChronoUnit.DAYS.between(today, state.selectedDate).toInt()
+        if (target in 0 until pageCount && target != pagerState.currentPage) {
+            // 用 scrollToPage 而不是 animate：跨多天时 animate 会一路掠过中间页。
+            pagerState.scrollToPage(target)
+        }
+    }
+
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bg)
+
             .nestedScroll(
                 rememberMonthOverscroll(
                     expanded = state.expanded,
-                    listState = listState,
+                    atTop = atListTop,
                     onExpand = viewModel::toggleExpanded,
                     onCollapse = viewModel::collapse,
                 ),
@@ -117,11 +168,33 @@ fun CalendarScreen(
                     .padding(vertical = 2.dp, horizontal = 2.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (state.expanded) state.monthLabel else "${state.selectedDate.monthValue}月",
-                        style = Tokens.Type.pageTitle,
-                        color = colors.text,
-                    )
+                    // 只在「月份真的变了」时播动画：同日翻页（8 日 → 9 日）月份没变，
+                    // 标题保持静止；跨月（30 日 → 1 日）才滑入淡入。
+                    // 所以 key 取年月，不是日期——之前用日期做 targetState，每翻一天都重播一次。
+                    AnimatedContent(
+                        targetState = YearMonth.from(state.selectedDate),
+                        transitionSpec = {
+                            // 按月份先后定方向，不能用标题字符串比较（"12月" < "9月"）。
+                            val forward = targetState.isAfter(initialState)
+                            (slideInHorizontally { width -> if (forward) width / 3 else -width / 3 } + fadeIn())
+                                .togetherWith(
+                                    slideOutHorizontally { width -> if (forward) -width / 3 else width / 3 } + fadeOut(),
+                                )
+                        },
+                        label = "monthTitle",
+                    ) { month ->
+                        Text(
+                            // 展开态带年份，收起态只显示月；两种都用动画自己那份月份算，
+                            // 否则动画期间旧页也会读到最新月份，等于没动画。
+                            text = if (state.expanded) {
+                                "${month.year} 年 ${month.monthValue} 月"
+                            } else {
+                                "${month.monthValue}月"
+                            },
+                            style = Tokens.Type.pageTitle,
+                            color = colors.text,
+                        )
+                    }
                     Icon(
                         if (state.expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                         contentDescription = if (state.expanded) "收起月视图" else "展开月视图",
@@ -209,26 +282,54 @@ fun CalendarScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
 
-        LazyColumn(
-            state = listState,
+        HorizontalPager(
+            state = pagerState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
-        ) {
-            if (state.tasks.isEmpty()) {
-                // 空态也放进列表里：这样下拉手势仍能拿到嵌套滚动事件。
-                item {
-                    EmptyState(title = if (state.listTitle == "全部任务") "还没有任务" else "这一天没有其他任务了")
+            // 只在切换到相邻页时才预载：日历每页都要算列表，预载太多没必要。
+            beyondViewportPageCount = 0,
+        ) { page ->
+            val pageDate = dateOfPage(page)
+            val pageTasks by remember(pageDate, scopeFilter) {
+                viewModel.tasksOn(pageDate, scopeFilter)
+            }.collectAsStateWithLifecycle(initialValue = emptyList())
+            // 每页各自一份滚动状态：翻页回来时不会被上一页的位置带着走。
+            val pageListState = rememberLazyListState()
+            // 只有当前页有权改 atListTop，否则预载页会把判断搅乱。
+            LaunchedEffect(pageListState, page, pagerState.currentPage) {
+                if (page == pagerState.currentPage) {
+                    snapshotFlow { pageListState.canScrollBackward }.collect { canScrollBack ->
+                        atListTop = !canScrollBack
+                    }
                 }
             }
-            items(state.tasks, key = { it.id }) { task ->
-                TaskRow(
-                    task = task,
-                    tagsById = emptyMap(),
-                    nowMs = nowMs,
-                    onToggle = { },
-                    onClick = { onOpenDetail(task.id) },
-                    onLongClick = { rescheduleTarget = task },
-                )
+
+            LazyColumn(
+                state = pageListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = 96.dp,
+                ),
+            ) {
+                if (pageTasks.isEmpty()) {
+                    // 空态也放进列表里：这样下拉手势仍能拿到嵌套滚动事件。
+                    item {
+                        EmptyState(
+                            title = if (state.allSelected) "还没有任务" else "这一天没有其他任务了",
+                        )
+                    }
+                }
+                items(pageTasks, key = { it.id }) { task ->
+                    TaskRow(
+                        task = task,
+                        tagsById = emptyMap(),
+                        nowMs = nowMs,
+                        onToggle = { },
+                        onClick = { onOpenDetail(task.id) },
+                        onLongClick = { rescheduleTarget = task },
+                    )
+                }
             }
         }
     }
@@ -251,10 +352,27 @@ fun CalendarScreen(
 @Composable
 private fun DayCell(day: CalendarDay, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = TodoTheme.colors
+    // 选中态用颜色动画过渡：翻页时高亮是「滑过去」而不是整块瞬间跳变。
+    // 时长取 Tokens.Motion.FAST，与全站悬停/颜色变化同一节奏。
+    val highlight by animateColorAsState(
+        targetValue = if (selected) colors.primary else androidx.compose.ui.graphics.Color.Transparent,
+        animationSpec = tween(Tokens.Motion.FAST),
+        label = "dayHighlight",
+    )
+    val onSelectedColor by animateColorAsState(
+        targetValue = if (selected) colors.onPrimary else colors.text3,
+        animationSpec = tween(Tokens.Motion.FAST),
+        label = "dayMetaColor",
+    )
+    val dayColor by animateColorAsState(
+        targetValue = if (selected) colors.onPrimary else colors.text,
+        animationSpec = tween(Tokens.Motion.FAST),
+        label = "dayNumberColor",
+    )
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(Tokens.Radius.md))
-            .background(if (selected) colors.primary else androidx.compose.ui.graphics.Color.Transparent)
+            .background(highlight)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -263,12 +381,12 @@ private fun DayCell(day: CalendarDay, selected: Boolean, modifier: Modifier = Mo
         Text(
             text = TimeText.weekdayShort(day.date),
             style = Tokens.Type.meta,
-            color = if (selected) colors.onPrimary else colors.text3,
+            color = onSelectedColor,
         )
         Text(
             text = "${day.date.dayOfMonth}",
             style = Tokens.Type.section.copy(fontWeight = FontWeight.SemiBold),
-            color = if (selected) colors.onPrimary else colors.text,
+            color = dayColor,
         )
         Box(
             modifier = Modifier
@@ -385,16 +503,15 @@ private fun MonthDayCell(
 @Composable
 private fun rememberMonthOverscroll(
     expanded: Boolean,
-    listState: LazyListState,
+    atTop: Boolean,
     onExpand: () -> Unit,
     onCollapse: () -> Unit,
 ): NestedScrollConnection {
     val threshold = with(LocalDensity.current) { 72.dp.toPx() }
     val accumulator = remember { mutableFloatStateOf(0f) }
-    return remember(expanded, threshold, listState) {
+    return remember(expanded, threshold, atTop) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val atTop = !listState.canScrollBackward
                 if (!expanded) {
                     if (available.y > 0f && atTop) {
                         accumulator.floatValue += available.y
