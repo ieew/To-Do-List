@@ -14,6 +14,27 @@ def iso_from_ms(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).astimezone().isoformat(timespec="seconds")
 
 
+# 「失去全部分类」任务的兜底容器：每个工作区一个，按需创建，不预置进种子。
+# 三端必须一致（Windows core_domain.rs / 安卓 Projection.kt）。
+LEGACY_ALL_ID = "all"
+
+# 兜底清单的展示名与颜色：客户端统一显示为「全部」分类。
+FALLBACK_LIST_NAME = "全部"
+FALLBACK_LIST_COLOR = "#64748B"
+
+
+def is_smart_list(list_id: str) -> bool:
+    return list_id == "today" or list_id.endswith("-today")
+
+
+def all_list_id(workspace_id: str) -> str:
+    return f"{workspace_id}-all"
+
+
+def is_fallback_list(list_id: str, workspace_id: str) -> bool:
+    return list_id == all_list_id(workspace_id) or list_id == LEGACY_ALL_ID
+
+
 def workspace_role(state: State, workspace_id: str, user_id: str) -> str | None:
     membership_id = f"{workspace_id}:{user_id}"
     if state.flag("membership", membership_id, "__removed"):
@@ -92,7 +113,8 @@ def _project_lists(state: State, workspace_id: str) -> tuple[list[dict[str, Any]
                 "name": state.text("list", list_id, "name") or "未命名清单",
                 "color": state.text("list", list_id, "color") or "#3B82F6",
                 "order": state.number("list", list_id, "order", 0.0),
-                "smart": list_id == "today" or list_id.endswith("-today"),
+                "smart": is_smart_list(list_id),
+                "fallback": is_fallback_list(list_id, workspace_id),
             }
         )
     lists.sort(key=lambda item: (item["order"], item["id"]))
@@ -110,8 +132,8 @@ def _project_tags(
     tags: list[dict[str, Any]] = []
     list_by_id = {item["id"]: item for item in lists}
     for item in lists:
-        # 「今天」是智能视图，不派生为分类。
-        if item["smart"]:
+        # 「今天」是智能视图，兜底清单只是「失去分类」的容器，都不派生为分类。
+        if item["smart"] or item.get("fallback"):
             continue
         tags.append(
             {
@@ -207,10 +229,12 @@ def _project_tasks(
         category_ids = [
             tag_id for tag_id in tag_elements if list_workspace.get(tag_id) == workspace_id
         ]
-        if not category_ids and list_workspace.get(list_id) == workspace_id:
+        on_fallback = is_fallback_list(list_id, workspace_id)
+        if not category_ids and not on_fallback and list_workspace.get(list_id) == workspace_id:
             # 兼容旧数据：还没有分类标签关联时回退到 list_id。
             category_ids = [list_id]
-        if not category_ids:
+        # 兜底清单上的任务允许没有分类（删除分类后只剩它），任务必须保留。
+        if not category_ids and not on_fallback:
             continue
 
         meta = state.meta_for("task", task_id)

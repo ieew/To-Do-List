@@ -38,7 +38,15 @@ def assert_expectations(state: State, vector: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["lww", "orset_add_wins", "subtask_fields", "tag_association", "labels"]
+    "name",
+    [
+        "lww",
+        "orset_add_wins",
+        "subtask_fields",
+        "tag_association",
+        "labels",
+        "fallback_category",
+    ],
 )
 def test_shared_vectors(name: str) -> None:
     vector = load_vector(name)
@@ -65,6 +73,16 @@ def test_shared_vectors(name: str) -> None:
             tasks = {task["id"]: task for task in projection["tasks"]}
             for task_id, expected in projection_expect["tag_ids"].items():
                 assert tasks[task_id]["tag_ids"] == expected, task_id
+        if "task_ids" in projection_expect:
+            assert [task["id"] for task in projection["tasks"]] == projection_expect["task_ids"]
+        if "fallback_lists" in projection_expect:
+            fallback = [item["id"] for item in projection["lists"] if item["fallback"]]
+            assert fallback == projection_expect["fallback_lists"]
+        if "category_kinds" in projection_expect:
+            kinds = {tag["id"]: tag["kind"] for tag in projection["tags"]}
+            for list_id, kind in projection_expect["category_kinds"].items():
+                # None 表示「不该作为分类出现」。
+                assert kinds.get(list_id) == kind, list_id
 
 
 def test_projection_shape() -> None:

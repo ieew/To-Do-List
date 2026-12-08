@@ -89,6 +89,15 @@ internal object Vectors {
                 state.elements(EntityType.TASK, "task-1", Fields.TAG),
             )
         }
+        projection["fallback_lists"]?.let { expected ->
+            val snapshot = Projection.build(state, "ws-t", "u-1")
+            val expectedIds = (expected as JsonArray).map { it.jsonPrimitive.content }
+            assertEquals(
+                "兜底清单不符合预期",
+                expectedIds,
+                snapshot.lists.filter { it.fallback }.map { it.id },
+            )
+        }
     }
 
     fun restoreChanges(expect: JsonObject): List<List<JsonElement>> =

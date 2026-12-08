@@ -5,17 +5,12 @@ import androidx.lifecycle.viewModelScope
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.data.repository.TaskCommands
 import com.todo.android.core.designsystem.TimeText
+import com.todo.android.core.domain.ScopeFilter
 import com.todo.android.core.domain.TaskItem
-import com.todo.android.core.domain.TaskScope
-import com.todo.android.core.domain.TaskScopeType
-import com.todo.android.core.domain.TaskScoping
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
-import java.time.YearMonth
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
@@ -32,11 +27,17 @@ data class CalendarUiState(
     val overdueCount: Int = 0,
     val allSelected: Boolean = false,
     val tagName: String? = null,
+    val categoryName: String? = null,
+    /** 列表区标题：「全部」范围显示「全部任务」，其余显示选中日。 */
+    val listTitle: String = "",
     /** 月度视图是否展开（下拉手势或点月份标题切换）。 */
     val expanded: Boolean = false,
     val monthLabel: String = "",
     val monthWeeks: List<List<MonthCell>> = emptyList(),
-)
+) {
+    /** 右上的筛选标记：分类或标签二选一。 */
+    val scopeLabel: String? get() = categoryName?.let { "分类：$it" } ?: tagName?.let { "标签：$it" }
+}
 
 data class CalendarDay(
     val date: LocalDate,
@@ -64,65 +65,29 @@ class CalendarViewModel @Inject constructor(
             expanded = expanded.value,
         )
 
-    /** [selectedTag] 携带工作区和标签 ID；按当前投影重新查找，避免沿用旧工作区或已隐藏的标签。 */
-    fun observeState(selectedTag: Flow<Pair<String, String>?>): Flow<CalendarUiState> = combine(
+    /**
+     * [scopeFilter] 与清单页共享：分类或标签筛选，`null` 表示跟随「今天/全部」开关。
+     * 按当前投影重新查找，避免沿用旧工作区或已删除的分类/已隐藏的标签。
+     */
+    fun observeState(scopeFilter: Flow<ScopeFilter?>): Flow<CalendarUiState> = combine(
         projectionHolder.projection,
         selected,
         all,
         expanded,
-        selectedTag,
-    ) { projection, selectedDate, allSelected, isExpanded, tagSelection ->
-        val tag = tagSelection?.let { (workspaceId, tagId) ->
-            if (workspaceId != projection.activeWorkspaceId) null
-            else projection.tagById(tagId)?.takeIf { it.kind == "tag" && it.showInSidebar == true }
-        }
+        scopeFilter,
+    ) { projection, selectedDate, allSelected, isExpanded, filter ->
         val now = TimeText.now()
-        val scope = when {
-            tag != null -> TaskScope(TaskScopeType.TAG, tagId = tag.id)
-            allSelected -> TaskScope.All
-            else -> TaskScope.Today
-        }
-        val scoped = TaskScoping.viewTasks(projection.tasks, scope, now)
-        val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
-        val days = (0..6).map { offset ->
-            val date = weekStart.plusDays(offset.toLong())
-            val dayTasks = scoped.filter { taskDueDate(it) == date }
-            CalendarDay(
-                date = date,
-                count = dayTasks.count { !it.done },
-                hasOverdue = dayTasks.any { task ->
-                    val due = taskDueTime(task)
-                    !task.done && due < now
-                },
-                isToday = date == today,
-            )
-        }
-        val dayTasks = scoped
-            .filter { taskDueDate(it) == selectedDate }
-            .sortedBy { taskDueTime(it) }
-        val overdue = scoped.count { task ->
-            val due = task.dueAtMs
-            !task.done && due != null && due < now
-        }
-        val month = YearMonth.from(selectedDate)
-        CalendarUiState(
-            weekStart = weekStart,
+        val snapshot = CalendarSnapshot.build(
+            projection = projection,
             selectedDate = selectedDate,
-            days = days,
-            tasks = dayTasks,
-            overdueCount = overdue,
+            today = today,
             allSelected = allSelected,
-            tagName = tag?.name,
-            expanded = isExpanded,
-            monthLabel = "${month.year} 年 ${month.monthValue} 月",
-            monthWeeks = MonthGrid.build(
-                month = month,
-                tasks = scoped,
-                nowMs = now,
-                today = today,
-                zone = zone,
-            ),
+            filter = filter,
+            nowMs = now,
+            zone = zone,
         )
+        // 展开态由本 ViewModel 掌握，快照只负责数据部分。
+        snapshot.copy(expanded = isExpanded)
     }
 
     fun select(date: LocalDate) {
@@ -142,19 +107,11 @@ class CalendarViewModel @Inject constructor(
         all.value = allSelected
     }
 
-    /**
-     * 改期：只写 `due_at`，保留原 HH:mm（无截止时间时落 09:00），与 Windows 端一致。
-     */
+    /** 改期：只写 `due_at`，保留原 HH:mm（无截止时间时落 09:00），与 Windows 端一致。 */
     fun reschedule(taskId: String, date: LocalDate) {
         val projection = projectionHolder.projection.value
         val task = projection.tasks.firstOrNull { it.id == taskId } ?: return
-        val oldDue = task.dueAtMs
-        val time = oldDue?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() }
-            ?: LocalTime.of(9, 0)
-        val iso = date.atTime(time.hour, time.minute)
-            .atZone(zone)
-            .toOffsetDateTime()
-            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        val iso = CalendarSnapshot.rescheduleIso(task, date, zone)
         viewModelScope.launch {
             runCatching {
                 commands.updateField(taskId, projection.activeWorkspaceId, "due_at", JsonPrimitive(iso))
@@ -170,16 +127,15 @@ class CalendarViewModel @Inject constructor(
         expanded.value = false
     }
 
-    /** 月视图里点某天：选中并收回周视图。 */
+    /**
+     * 月视图里点某天：只切换选中日期与高亮。
+     *
+     * 不自动收起月视图 —— 用户点日期往往是在连续比较几天，
+     * 收起应当只由顶部标题切换或上滑手势触发。
+     */
     fun selectFromMonth(date: LocalDate) {
         selected.value = date
-        expanded.value = false
     }
-
-    private fun taskDueDate(task: TaskItem): LocalDate? =
-        task.dueAtMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
-
-    private fun taskDueTime(task: TaskItem): Long = task.dueAtMs ?: Long.MAX_VALUE
 
     private fun emptyWeek(): List<CalendarDay> {
         val start = today.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))

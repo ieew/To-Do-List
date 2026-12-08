@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.domain.OpSource
+import com.todo.android.core.domain.ScopeFilter
 import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.domain.TaskScope
 import com.todo.android.core.domain.TaskScopeType
@@ -38,7 +39,7 @@ data class ListDistribution(
 
 data class StatsUiState(
     val range: StatsRange = StatsRange.WEEK,
-    val tagName: String? = null,
+    val scopeLabel: String? = null,
     val scopedTotal: Int = 0,
     val completed: Int = 0,
     val active: Int = 0,
@@ -63,13 +64,13 @@ class StatsViewModel @Inject constructor(
 
     val initialState: StatsUiState get() = StatsUiState(range = range.value)
 
-    /** [selectedTag] 携带工作区和标签 ID；按当前投影重新查找，避免沿用旧工作区或已隐藏的标签。 */
-    fun observeState(selectedTag: Flow<Pair<String, String>?>): Flow<StatsUiState> = combine(
+    /** [scopeFilter] 与清单页共享；按当前投影重新查找，避免沿用旧工作区或已删除/隐藏的筛选。 */
+    fun observeState(scopeFilter: Flow<ScopeFilter?>): Flow<StatsUiState> = combine(
         projectionHolder.projection,
         range,
-        selectedTag,
-    ) { projection, selectedRange, tagSelection ->
-        StatsSnapshot.build(projection, selectedRange, tagSelection, TimeText.now(), zone)
+        scopeFilter,
+    ) { projection, selectedRange, filter ->
+        StatsSnapshot.build(projection, selectedRange, filter, TimeText.now(), zone)
     }
 
     fun selectRange(value: StatsRange) {
@@ -81,15 +82,20 @@ internal object StatsSnapshot {
     fun build(
         projection: WorkspaceProjection,
         selectedRange: StatsRange,
-        tagSelection: Pair<String, String>?,
+        filter: ScopeFilter?,
         now: Long,
         zone: ZoneId,
     ): StatsUiState {
-        val tag = tagSelection?.let { (workspaceId, tagId) ->
-            if (workspaceId != projection.activeWorkspaceId) null
-            else projection.tagById(tagId)?.takeIf { it.kind == "tag" && it.showInSidebar == true }
+        // 分类与标签共用同一套作用域；筛选失效时回落「全部」，统计页本来就是全量口径。
+        val valid: ScopeFilter? = filter?.takeIf { it.workspaceId == projection.activeWorkspaceId }
+        val item = valid?.let { projection.tagById(it.id) }
+        val isCategory = item?.kind == "category" && valid.kind == TaskScopeType.LIST
+        val isTag = item?.kind == "tag" && item.showInSidebar == true && valid.kind == TaskScopeType.TAG
+        val scope = when {
+            isCategory -> TaskScope(TaskScopeType.LIST, listId = item.id)
+            isTag -> TaskScope(TaskScopeType.TAG, tagId = item.id)
+            else -> TaskScope.All
         }
-        val scope = tag?.let { TaskScope(TaskScopeType.TAG, tagId = it.id) } ?: TaskScope.All
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val tasks = tasksInRange(TaskScoping.viewTasks(projection.tasks, scope, now), selectedRange, today, zone)
         val completed = tasks.count { it.done }
@@ -102,10 +108,11 @@ internal object StatsSnapshot {
         val total = tasks.size
         val percent = if (total == 0) 0 else completed * 100 / total
 
-        val lists = projection.lists.map { list ->
+        // 分类是多选关联：按 categoryIds 统计，否则多分类任务会被少算。
+        val lists = projection.lists.filterNot { it.smart || it.fallback }.map { list ->
             ListDistribution(
                 name = list.name,
-                count = tasks.count { it.listId == list.id },
+                count = tasks.count { it.categoryIds.contains(list.id) },
                 color = list.color,
             )
         }.filter { it.count > 0 }
@@ -114,7 +121,11 @@ internal object StatsSnapshot {
 
         return StatsUiState(
             range = selectedRange,
-            tagName = tag?.name,
+            scopeLabel = when {
+                isCategory -> "分类：${item.name}"
+                isTag -> "标签：${item.name}"
+                else -> null
+            },
             scopedTotal = total,
             completed = completed,
             active = active,

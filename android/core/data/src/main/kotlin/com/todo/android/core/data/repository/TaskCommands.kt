@@ -7,6 +7,7 @@ import com.todo.android.core.domain.HlcClock
 import com.todo.android.core.domain.Op
 import com.todo.android.core.domain.OpOperation
 import com.todo.android.core.domain.OpSource
+import com.todo.android.core.domain.TodoListIds
 import com.todo.android.core.domain.WorkspaceProjection
 import java.util.UUID
 import javax.inject.Inject
@@ -183,11 +184,102 @@ class TaskCommands @Inject constructor(
         write(taskId, workspaceId, EntityType.TASK, OpOperation.REMOVE, Fields.SUBTASK, JsonPrimitive(subtaskId))
 
     suspend fun renameList(listId: String, workspaceId: String, name: String) {
-        write(listId, workspaceId, EntityType.LIST, OpOperation.SET, Fields.NAME, JsonPrimitive(name.trim()))
+        val cleanName = cleanListName(name)
+        requireCategory(requireListWorkspace(workspaceId, allowEditor = true), listId)
+        write(listId, workspaceId, EntityType.LIST, OpOperation.SET, Fields.NAME, JsonPrimitive(cleanName))
     }
 
-    suspend fun deleteList(listId: String, workspaceId: String) {
-        write(listId, workspaceId, EntityType.LIST, OpOperation.SET, Fields.DELETED, JsonPrimitive(true))
+    /**
+     * 删除分类：被删分类的任务转入兜底清单「全部」，再写墓碑。
+     *
+     * **有且只有**「失去全部分类」的任务会进入兜底；多分类任务移除被删分类后
+     * 若仍有其他分类，`list_id` 跟随首个剩余分类，任务不进入兜底。
+     * 返回转入兜底的任务数，供 UI 提示。
+     */
+    suspend fun deleteList(listId: String, workspaceId: String): Int {
+        val projection = requireListWorkspace(workspaceId, allowEditor = false)
+        val list = projection.listById(listId)
+        require(list != null) { "清单不存在" }
+        require(!list.smart) { "智能清单不能删除" }
+        require(!list.fallback && !projection.isFallbackListId(listId)) { "兜底清单「全部」不能删除" }
+        val affected = projection.tasks.filter { task ->
+            task.listId == listId || task.categoryIds.contains(listId)
+        }
+        val fallbackId = projection.allListId
+        val hasFallback = projection.lists.any { it.id == fallbackId }
+        var moved = 0
+        append(workspaceId) { context ->
+            buildList {
+                // 兜底清单按需创建：种子不预置，避免三端 DEFAULT_LISTS 不一致。
+                if (affected.isNotEmpty() && !hasFallback) {
+                    addAll(context.createFallbackListOps(fallbackId, projection.lists.size.toDouble()))
+                }
+                affected.forEach { task ->
+                    if (task.categoryIds.contains(listId)) {
+                        add(context.op(task.id, EntityType.TASK, OpOperation.REMOVE, Fields.TAG, JsonPrimitive(listId)))
+                    }
+                    val remaining = task.categoryIds.filter { it != listId }
+                    val target = remaining.firstOrNull() ?: run {
+                        moved += 1
+                        fallbackId
+                    }
+                    if (task.listId != target) {
+                        add(context.op(task.id, EntityType.TASK, OpOperation.SET, Fields.LIST_ID, JsonPrimitive(target)))
+                    }
+                }
+                add(context.op(listId, EntityType.LIST, OpOperation.SET, Fields.DELETED, JsonPrimitive(true)))
+            }
+        }
+        return moved
+    }
+
+    /** 新建分类；角色与 Windows `create_list` 一致，仅 owner 可建。 */
+    suspend fun createList(workspaceId: String, name: String, color: String = "#3B82F6"): String {
+        val cleanName = cleanListName(name)
+        val cleanColor = cleanListColor(color)
+        val projection = requireListWorkspace(workspaceId, allowEditor = false)
+        val listId = newId("list")
+        val order = projection.lists.count { !it.smart }.toDouble()
+        val createdIso = IsoTime.nowIso(wallClock.nowMs())
+        append(workspaceId) { context ->
+            listOf(
+                context.op(listId, EntityType.LIST, OpOperation.SET, Fields.CREATED, JsonPrimitive(createdIso)),
+                context.op(listId, EntityType.LIST, OpOperation.SET, Fields.WORKSPACE_ID, JsonPrimitive(workspaceId)),
+                context.op(listId, EntityType.LIST, OpOperation.SET, Fields.NAME, JsonPrimitive(cleanName)),
+                context.op(listId, EntityType.LIST, OpOperation.SET, Fields.COLOR, JsonPrimitive(cleanColor)),
+                context.op(listId, EntityType.LIST, OpOperation.SET, Fields.ORDER, JsonPrimitive(order)),
+            )
+        }
+        return listId
+    }
+
+    /** 分类配色：与标签一样写 `color` 单字段（分类没有 bg/fg 之分）。 */
+    suspend fun setListColor(listId: String, workspaceId: String, color: String) {
+        val cleanColor = cleanListColor(color)
+        requireCategory(requireListWorkspace(workspaceId, allowEditor = true), listId)
+        write(listId, workspaceId, EntityType.LIST, OpOperation.SET, Fields.COLOR, JsonPrimitive(cleanColor))
+    }
+
+    private fun cleanListName(name: String): String = name.trim().also {
+        require(it.codePointCount(0, it.length) in 1..60) { "分类名称需为 1–60 个字符" }
+    }
+
+    private fun cleanListColor(color: String): String = color.trim().also {
+        require(it == "transparent" || HEX_COLOR.matches(it)) { "分类颜色须为 #RRGGBB 或 transparent" }
+    }
+
+    private suspend fun requireListWorkspace(workspaceId: String, allowEditor: Boolean): WorkspaceProjection {
+        val projection = repository.loadWorkspaceProjection(workspaceId)
+        require(workspaceId.isNotBlank() && projection.activeWorkspaceId == workspaceId) { "工作区不可访问" }
+        val role = projection.members.firstOrNull { it.userId == projection.currentUserId }?.role
+        require(role == "owner" || (allowEditor && role == "editor")) { "当前角色没有该操作权限" }
+        return projection
+    }
+
+    /** 只能操作业务分类：智能清单与兜底清单不参与分类体系。 */
+    private fun requireCategory(projection: WorkspaceProjection, listId: String) {
+        val list = projection.listById(listId)
+        require(list != null && !list.smart && !list.fallback) { "此工作区没有该分类" }
     }
 
     /** 新建普通标签；同一事务内先写创建记录，再写归属及初始属性。 */
@@ -398,6 +490,19 @@ class TaskCommands @Inject constructor(
             op(id, EntityType.TAG, OpOperation.SET, Fields.FG, JsonPrimitive(fg)),
             op(id, EntityType.TAG, OpOperation.SET, Fields.SHOW_IN_SIDEBAR, JsonPrimitive(true)),
         )
+
+        /** 兜底清单「全部」的五条创建 op；只在第一次删除分类时写入。 */
+        fun createFallbackListOps(id: String, order: Double): List<Op> {
+            // 领域层不读物理时钟：复用本事务发号器上的物理时间。
+            val createdIso = IsoTime.nowIso(clock.last().physicalMs)
+            return listOf(
+                op(id, EntityType.LIST, OpOperation.SET, Fields.CREATED, JsonPrimitive(createdIso)),
+                op(id, EntityType.LIST, OpOperation.SET, Fields.WORKSPACE_ID, JsonPrimitive(workspaceId)),
+                op(id, EntityType.LIST, OpOperation.SET, Fields.NAME, JsonPrimitive(TodoListIds.FALLBACK_NAME)),
+                op(id, EntityType.LIST, OpOperation.SET, Fields.COLOR, JsonPrimitive(TodoListIds.FALLBACK_COLOR)),
+                op(id, EntityType.LIST, OpOperation.SET, Fields.ORDER, JsonPrimitive(order)),
+            )
+        }
 
         fun op(
             entityId: String,

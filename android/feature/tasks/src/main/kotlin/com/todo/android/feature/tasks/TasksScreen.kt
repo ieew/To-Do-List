@@ -3,6 +3,7 @@ package com.todo.android.feature.tasks
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -103,9 +105,16 @@ fun TasksScreen(
     var actionTarget by remember(state.projection.activeWorkspaceId) { mutableStateOf<String?>(null) }
 
     var tagsOpen by remember(state.projection.activeWorkspaceId) { mutableStateOf(false) }
+    var categoriesOpen by remember(state.projection.activeWorkspaceId) { mutableStateOf(false) }
     val createTask = {
+        // 分类筛选下新建任务直接带上该分类；标签筛选沿用原「在标签里建任务」入口。
+        val category = state.selectedCategory?.takeIf { state.scope.type == TaskScopeType.LIST }
         val tag = state.selectedTag?.takeIf { state.scope.type == TaskScopeType.TAG }
-        if (tag != null) onCreateInTag(tag.id) else onOpenDetail(null)
+        when {
+            category != null -> onCreateInTag(category.id)
+            tag != null -> onCreateInTag(tag.id)
+            else -> onOpenDetail(null)
+        }
     }
     val colors = TodoTheme.colors
     val nowMs = TimeText.now()
@@ -152,7 +161,7 @@ fun TasksScreen(
             val tasks = state.groups.today + state.groups.upcoming + state.groups.completed
             // 「全部」清单默认只渲染 doneLimit 条已完成，其余点「加载更多」每次追加 7 条；
             // 今天/清单/标签/搜索按各自窗口全量展示。
-            val allScope = state.scope.type.name == "ALL"
+            val allScope = state.scope.type == TaskScopeType.ALL
             val doneVisible =
                 if (allScope) state.groups.completed.take(state.doneLimit) else state.groups.completed
             val doneRemaining = state.groups.completed.size - doneVisible.size
@@ -184,10 +193,12 @@ fun TasksScreen(
                             ScopeTabs(
                                 scopeType = state.scope.type,
                                 tagName = state.selectedTag?.name,
+                                categoryName = state.selectedCategory?.name,
                                 tagsEnabled = state.projection.activeWorkspaceId.isNotEmpty(),
                                 onToday = { viewModel.selectScope(all = false) },
                                 onAll = { viewModel.selectScope(all = true) },
                                 onTags = { tagsOpen = true },
+                                onCategories = { categoriesOpen = true },
                             )
                             Spacer(Modifier.height(10.dp))
                             QuickAddRow(
@@ -338,6 +349,19 @@ fun TasksScreen(
             onSelected = {
                 viewModel.selectTag(state.projection.activeWorkspaceId, it)
                 tagsOpen = false
+                searchOpen = false
+            },
+        )
+    }
+
+    if (categoriesOpen) {
+        TaskCategoriesSheet(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { categoriesOpen = false },
+            onSelected = {
+                viewModel.selectList(it)
+                categoriesOpen = false
                 searchOpen = false
             },
         )
@@ -553,19 +577,32 @@ private fun ProgressCard(title: String, done: Int, total: Int, percent: Int) {
 private fun ScopeTabs(
     scopeType: TaskScopeType,
     tagName: String?,
+    categoryName: String?,
     tagsEnabled: Boolean,
     onToday: () -> Unit,
     onAll: () -> Unit,
     onTags: () -> Unit,
+    onCategories: () -> Unit,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    // 横向可滚动：三个 chip 在窄屏上不挤压文案。
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+    ) {
         ScopeChip("今天", scopeType == TaskScopeType.TODAY, onToday)
         ScopeChip("全部", scopeType == TaskScopeType.ALL, onAll)
+        // 分类与「今天/全部」同级：点开即可按分类筛选任务。
+        ScopeChip(
+            label = if (categoryName != null) "分类：$categoryName ▾" else "分类 ▾",
+            active = scopeType == TaskScopeType.LIST,
+            onClick = onCategories,
+            enabled = tagsEnabled,
+        )
         ScopeChip(
             label = if (tagName != null) "标签：$tagName ▾" else "标签 ▾",
             active = scopeType == TaskScopeType.TAG,
             onClick = onTags,
-            modifier = Modifier.weight(1f, fill = false),
             enabled = tagsEnabled,
         )
     }
@@ -794,8 +831,8 @@ private fun WorkspaceSheet(
 
 private fun emptyTitle(state: TasksUiState): String = when {
     state.search.isNotEmpty() -> "没有找到匹配的任务"
-    state.scope.type.name == "ALL" -> "还没有任务"
-    state.scope.type.name == "LIST" -> "这个清单还没有任务"
-    state.scope.type.name == "TAG" -> "这个标签还没有任务"
+    state.scope.type == TaskScopeType.LIST -> "这个分类还没有任务"
+    state.scope.type == TaskScopeType.ALL -> "还没有任务"
+    state.scope.type == TaskScopeType.TAG -> "这个标签还没有任务"
     else -> "今天没有进行中的任务"
 }

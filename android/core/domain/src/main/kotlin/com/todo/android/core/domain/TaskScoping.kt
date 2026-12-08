@@ -29,6 +29,29 @@ data class TaskScope(
     }
 }
 
+/**
+ * 跨页共享的「按分类或标签筛选」描述：清单页设置它，日历与统计页跟随。
+ * 只承载一条筛选（分类与标签互斥），与清单页单值 `scope` 模型一致。
+ */
+data class ScopeFilter(
+    val workspaceId: String,
+    val kind: TaskScopeType,
+    val id: String,
+) {
+    init {
+        require(kind == TaskScopeType.LIST || kind == TaskScopeType.TAG) {
+            "ScopeFilter 只支持 LIST 或 TAG"
+        }
+    }
+}
+
+/** 把跨页筛选描述翻译成范围；`null` 表示未筛选，由调用方决定回落「今天」还是「全部」。 */
+fun ScopeFilter?.toTaskScope(): TaskScope? = when (this?.kind) {
+    TaskScopeType.LIST -> TaskScope(TaskScopeType.LIST, listId = id)
+    TaskScopeType.TAG -> TaskScope(TaskScopeType.TAG, tagId = id)
+    else -> null
+}
+
 data class TaskGroups(
     val today: List<TaskItem>,
     val upcoming: List<TaskItem>,

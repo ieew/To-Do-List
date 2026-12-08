@@ -1,0 +1,137 @@
+package com.todo.android.feature.calendar
+
+import com.todo.android.core.designsystem.TimeText
+import com.todo.android.core.domain.ScopeFilter
+import com.todo.android.core.domain.TaskItem
+import com.todo.android.core.domain.TaskScope
+import com.todo.android.core.domain.TaskScopeType
+import com.todo.android.core.domain.TaskScoping
+import com.todo.android.core.domain.WorkspaceProjection
+import com.todo.android.core.domain.toTaskScope
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+
+/**
+ * 日历页状态计算。
+ *
+ * 纯函数（时间与时区由调用方注入，不读时钟），便于单测；放在 UI 层是因为用到 java.time。
+ *
+ * 列表内容按范围区分：
+ * - 「今天」与分类/标签筛选：只展示选中那一天的任务（日历是「按天看」的视图）；
+ * - 「全部」：展示范围内的全部任务，按截止时间升序，没有截止时间的排在最后。
+ *   此时点日期只切换高亮与月份，不再影响列表内容。
+ */
+object CalendarSnapshot {
+    fun build(
+        projection: WorkspaceProjection,
+        selectedDate: LocalDate,
+        today: LocalDate,
+        allSelected: Boolean,
+        filter: ScopeFilter?,
+        nowMs: Long,
+        zone: ZoneId,
+    ): CalendarUiState {
+        // 只有在筛选确实生效时才回传它的名字：失效的筛选不能继续显示在标题栏上。
+        val applied = appliedFilter(projection, filter)
+        val scope = resolveScope(projection, filter, allSelected)
+        val scoped = TaskScoping.viewTasks(projection.tasks, scope, nowMs)
+        val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+
+        val days = (0..6).map { offset ->
+            val date = weekStart.plusDays(offset.toLong())
+            val dayTasks = scoped.filter { dueDate(it, zone) == date }
+            CalendarDay(
+                date = date,
+                count = dayTasks.count { !it.done },
+                hasOverdue = dayTasks.any { task ->
+                    !task.done && (task.dueAtMs ?: Long.MAX_VALUE) < nowMs
+                },
+                isToday = date == today,
+            )
+        }
+
+        val showAll = scope.type == TaskScopeType.ALL
+        val listed = if (showAll) {
+            // 全部范围：不按选中日裁剪，否则「全部」与「今天」看起来完全一样。
+            scoped.sortedWith(
+                compareBy<TaskItem> { it.dueAtMs ?: Long.MAX_VALUE }.thenBy { it.order }.thenBy { it.id },
+            )
+        } else {
+            scoped.filter { dueDate(it, zone) == selectedDate }
+                .sortedBy { it.dueAtMs ?: Long.MAX_VALUE }
+        }
+
+        val overdue = scoped.count { task ->
+            val due = task.dueAtMs
+            !task.done && due != null && due < nowMs
+        }
+
+        val month = YearMonth.from(selectedDate)
+        return CalendarUiState(
+            weekStart = weekStart,
+            selectedDate = selectedDate,
+            days = days,
+            tasks = listed,
+            overdueCount = overdue,
+            allSelected = allSelected && applied == null,
+            tagName = applied?.takeIf { it.kind == TaskScopeType.TAG }
+                ?.let { projection.tagById(it.id)?.name },
+            categoryName = applied?.takeIf { it.kind == TaskScopeType.LIST }
+                ?.let { projection.tagById(it.id)?.name },
+            listTitle = if (showAll) "全部任务" else TimeText.dayTitle(selectedDate),
+            expanded = false,
+            monthLabel = "${month.year} 年 ${month.monthValue} 月",
+            monthWeeks = MonthGrid.build(
+                month = month,
+                tasks = scoped,
+                nowMs = nowMs,
+                today = today,
+                zone = zone,
+            ),
+        )
+    }
+
+    /**
+     * 筛选是否真的生效：工作区要匹配，分类要是业务分类，标签要是可见标签。
+     * 任一条件不满足就当没筛选——否则切走工作区后界面还挂着旧分类名。
+     */
+    private fun appliedFilter(projection: WorkspaceProjection, filter: ScopeFilter?): ScopeFilter? {
+        val candidate = filter?.takeIf { it.workspaceId == projection.activeWorkspaceId } ?: return null
+        val item = projection.tagById(candidate.id) ?: return null
+        val ok = when (candidate.kind) {
+            TaskScopeType.LIST -> item.kind == "category"
+            TaskScopeType.TAG -> item.kind == "tag" && item.showInSidebar == true
+            else -> false
+        }
+        return if (ok) candidate else null
+    }
+
+    /** 范围解析：分类/标签筛选优先于「今天/全部」开关；失效时回落「今天」。 */
+    private fun resolveScope(
+        projection: WorkspaceProjection,
+        filter: ScopeFilter?,
+        allSelected: Boolean,
+    ): TaskScope =
+        appliedFilter(projection, filter)?.toTaskScope()
+            ?: if (allSelected) TaskScope.All else TaskScope.Today
+
+    fun dueDate(task: TaskItem, zone: ZoneId): LocalDate? =
+        task.dueAtMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+
+    /**
+     * 改期只写 `due_at`，保留原 HH:mm；没有截止时间时落 09:00（与 Windows 端一致）。
+     */
+    fun rescheduleIso(task: TaskItem, date: LocalDate, zone: ZoneId): String {
+        val time = task.dueAtMs
+            ?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() }
+            ?: LocalTime.of(9, 0)
+        return date.atTime(time.hour, time.minute)
+            .atZone(zone)
+            .toOffsetDateTime()
+            .format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+    }
+}

@@ -90,6 +90,9 @@ pub struct TodoList {
     pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smart: Option<bool>,
+    /// 兜底容器：只承接「失去全部分类」的任务，不是可分配的业务分类。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type)]
@@ -479,6 +482,24 @@ fn iso_from_ms(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// 历史 Windows 前端用过的全局写法；读侧识别为兜底，新数据不再写入。
+pub const LEGACY_ALL_ID: &str = "all";
+
+/// 智能清单：默认 id 为 `today`，新建工作区为 `<workspace>-today`。
+pub fn is_smart_list(list_id: &str) -> bool {
+    list_id == "today" || list_id.ends_with("-today")
+}
+
+/// 「失去全部分类」任务的兜底容器：每个工作区一个，按需创建。
+/// 三端必须一致（服务端 projection.py / 安卓 Projection.kt）。
+pub fn all_list_id(workspace_id: &str) -> String {
+    format!("{workspace_id}-all")
+}
+
+pub fn is_fallback_list(list_id: &str, workspace_id: &str) -> bool {
+    list_id == all_list_id(workspace_id) || list_id == LEGACY_ALL_ID
+}
+
 fn time_label(ms: i64, now: i64) -> String {
     let minutes = (now - ms).max(0) / 60_000;
     if minutes < 1 {
@@ -814,8 +835,8 @@ impl Projection {
                 color: state
                     .text("list", id, "color")
                     .unwrap_or_else(|| "#3B82F6".into()),
-                // 默认清单 id 为 `today`，新建工作区为 `<workspace>-today`，两者都视为智能清单。
-                smart: Some(id == "today" || id.ends_with("-today")),
+                smart: Some(is_smart_list(id)),
+                fallback: Some(is_fallback_list(id, &active_workspace)),
             });
         }
         lists.sort_by(|a, b| {
@@ -826,10 +847,13 @@ impl Projection {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        // 分类：每个非智能清单都是一类系统级分类，与标签同构呈现。
-        // 「今天」是智能视图，不作为分类。
+        // 分类：每个非智能、非兜底的清单都是一类系统级分类，与标签同构呈现。
+        // 「今天」是智能视图、兜底清单只是「失去分类」的容器，都不作为分类。
         let mut tags: Vec<Tag> = Vec::new();
-        for list in lists.iter().filter(|list| list.smart != Some(true)) {
+        for list in lists
+            .iter()
+            .filter(|list| list.smart != Some(true) && list.fallback != Some(true))
+        {
             tags.push(Tag {
                 id: list.id.clone(),
                 name: list.name.clone(),
@@ -959,14 +983,17 @@ impl Projection {
                 })
                 .cloned()
                 .collect();
+            // 兜底清单只承接「失去全部分类」的任务：category_ids 允许为空，任务必须保留。
+            let on_fallback = is_fallback_list(&list_id, &active_workspace);
             if category_ids.is_empty()
+                && !on_fallback
                 && list_workspace.get(&list_id).map(|w| w.as_str())
                     == Some(active_workspace.as_str())
             {
                 // 兼容旧数据：没有分类关联时按 list_id 归属。
                 category_ids.push(list_id.clone());
             }
-            if category_ids.is_empty() {
+            if category_ids.is_empty() && !on_fallback {
                 continue;
             }
             let tag_ids: Vec<String> = link_ids
@@ -1423,5 +1450,84 @@ mod testvectors {
                 assert_eq!(got, &want, "{task_id} 的 {key} 不符");
             }
         }
+    }
+
+    /// 兜底分类：任务失去全部分类后挂到 `<workspace>-all`，投影必须保留它。
+    ///
+    /// 这条与「任务至少需要一个分类」的旧假设冲突，是本次唯一刻意放宽的地方：
+    /// 兜底清单上的任务 `category_ids` 允许为空，且兜底清单本身不派生为分类。
+    #[test]
+    fn fallback_category_keeps_orphan_tasks() {
+        let vector = load("fallback_category.json");
+        let mut ops = ops_of(&vector);
+        // 向量自带 workspace/membership；这里只为兼容旧数据形状补齐 `__created`。
+        ops.push(synthetic_op(
+            "test-workspace-created",
+            "workspace",
+            "ws-t",
+            "__created",
+            Json::String("2026-11-01T09:00:00+08:00".into()),
+        ));
+        let state = state_of(&ops);
+        let projection = Projection::from_state(
+            &state,
+            Some("ws-t"),
+            "u-1",
+            Settings::default(),
+            false,
+        );
+        let expected = vector
+            .expect
+            .get("projection")
+            .expect("缺少 projection 期望");
+
+        let want_tasks: Vec<String> = expected
+            .get("task_ids")
+            .and_then(Json::as_array)
+            .expect("缺少 task_ids 期望")
+            .iter()
+            .filter_map(Json::as_str)
+            .map(str::to_string)
+            .collect();
+        let got_tasks: Vec<String> = projection.tasks.iter().map(|t| t.id.clone()).collect();
+        assert_eq!(got_tasks, want_tasks, "任务集合不符：孤儿任务应保留");
+
+        let categories = expected
+            .get("category_ids")
+            .and_then(Json::as_object)
+            .expect("缺少 category_ids 期望");
+        for (task_id, ids) in categories {
+            let want: Vec<String> = ids
+                .as_array()
+                .expect("category_ids 必须是数组")
+                .iter()
+                .filter_map(Json::as_str)
+                .map(str::to_string)
+                .collect();
+            let task = projection
+                .tasks
+                .iter()
+                .find(|task| task.id == *task_id)
+                .unwrap_or_else(|| panic!("投影缺少任务 {task_id}"));
+            assert_eq!(task.category_ids, want, "{task_id} 的分类关联不符");
+        }
+
+        // 兜底清单出现在 lists 里并带 fallback 标记，但不出现在分类中。
+        let fallback_id = expected
+            .get("fallback_lists")
+            .and_then(Json::as_array)
+            .and_then(|items| items.first())
+            .and_then(Json::as_str)
+            .expect("缺少 fallback_lists 期望");
+        let row = projection
+            .lists
+            .iter()
+            .find(|list| list.id == fallback_id)
+            .unwrap_or_else(|| panic!("投影缺少兜底清单 {fallback_id}"));
+        assert_eq!(row.fallback, Some(true), "兜底清单必须带 fallback 标记");
+        assert!(
+            projection.tags.iter().all(|tag| tag.id != fallback_id),
+            "兜底清单不能派生为分类"
+        );
     }
 }

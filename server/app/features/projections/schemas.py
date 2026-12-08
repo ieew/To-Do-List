@@ -18,6 +18,8 @@ class ListOut(_StrictModel):
     color: str
     order: float
     smart: bool
+    # 兜底容器：只承接「失去全部分类」的任务，不是可分配的业务分类。
+    fallback: bool = False
 
 
 class TagOut(_StrictModel):

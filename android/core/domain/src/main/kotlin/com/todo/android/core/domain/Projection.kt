@@ -43,6 +43,8 @@ data class TodoList(
     val color: String,
     val order: Double,
     val smart: Boolean,
+    /** 兜底容器：只承接「失去全部分类」的任务，不是可分配的业务分类。 */
+    val fallback: Boolean = false,
 )
 
 data class TagItem(
@@ -95,8 +97,14 @@ data class WorkspaceProjection(
     /** 默认「今天」清单 id：注册种子为 `today`，新建工作区为 `<workspaceId>-today`。 */
     val todayListId: String get() = TodoListIds.today(activeWorkspaceId)
 
-    /** 任务实际归属只能选择普通清单；智能清单（今天）仅用于浏览筛选。 */
-    val taskLists: List<TodoList> get() = lists.filterNot { it.smart }
+    /** 兜底清单 id：承接「失去全部分类」的任务，按需创建，不预置。 */
+    val allListId: String get() = TodoListIds.all(activeWorkspaceId)
+
+    /** 任务实际归属只能选择普通清单；智能清单（今天）与兜底清单仅用于浏览筛选。 */
+    val taskLists: List<TodoList> get() = lists.filterNot { it.smart || it.fallback }
+
+    /** 可分配的业务分类：排除智能清单与兜底容器。 */
+    val categories: List<TagItem> get() = tags.filter { it.kind == "category" }
 
     fun taskListId(preferredId: String? = null): String? =
         taskLists.firstOrNull { it.id == preferredId }?.id ?: taskLists.firstOrNull()?.id
@@ -104,6 +112,10 @@ data class WorkspaceProjection(
     fun listById(id: String?): TodoList? = lists.firstOrNull { it.id == id }
 
     fun tagById(id: String): TagItem? = tags.firstOrNull { it.id == id }
+
+    /** 是否为兜底清单 id（本工作区或历史全局写法 `all`）。 */
+    fun isFallbackListId(listId: String?): Boolean =
+        listId != null && (listId == allListId || listId == TodoListIds.LEGACY_ALL)
 
     companion object {
         val EMPTY = WorkspaceProjection(
@@ -119,7 +131,22 @@ data class WorkspaceProjection(
 }
 
 object TodoListIds {
+    /** 历史 Windows 前端用过的全局写法；读侧识别为兜底，新数据不再写入。 */
+    const val LEGACY_ALL = "all"
+
+    /** 兜底清单的展示名与颜色：客户端统一显示为「全部」分类。 */
+    const val FALLBACK_NAME = "全部"
+    const val FALLBACK_COLOR = "#64748B"
+
     fun today(workspaceId: String): String = "$workspaceId-today"
+
+    /** 每个工作区一个兜底清单，避免多工作区间互相干扰。 */
+    fun all(workspaceId: String): String = "$workspaceId-all"
+
+    fun isFallback(listId: String?, workspaceId: String): Boolean =
+        listId != null && (listId == all(workspaceId) || listId == LEGACY_ALL)
+
+    fun isSmart(listId: String): Boolean = listId == "today" || listId.endsWith("-today")
 }
 
 /** 纯函数投影：任意 op 顺序得到相同结果。 */
@@ -197,7 +224,8 @@ object Projection {
                     name = state.text(EntityType.LIST, id, Fields.NAME) ?: "未命名清单",
                     color = state.text(EntityType.LIST, id, Fields.COLOR) ?: "#3B82F6",
                     order = state.number(EntityType.LIST, id, Fields.ORDER, 0.0),
-                    smart = id == "today" || id.endsWith("-today"),
+                    smart = TodoListIds.isSmart(id),
+                    fallback = TodoListIds.isFallback(id, activeWorkspaceId),
                 )
             }
             .sortedWith(compareBy({ it.order }, { it.id }))
@@ -207,8 +235,8 @@ object Projection {
         activeWorkspaceId: String,
         lists: List<TodoList>,
     ): List<TagItem> {
-        // 分类只由非智能清单派生（「今天」是智能视图）。
-        val categories = lists.filterNot { it.smart }.map { list ->
+        // 分类只由业务清单派生：智能清单「今天」只是视图，兜底清单不参与分类体系。
+        val categories = lists.filterNot { it.smart || it.fallback }.map { list ->
             TagItem(
                 id = list.id,
                 name = list.name,
@@ -286,10 +314,12 @@ object Projection {
                 val listId = state.text(EntityType.TASK, id, Fields.LIST_ID).orEmpty()
                 val linkIds = state.elements(EntityType.TASK, id, Fields.TAG)
                 val categoryIds = linkIds.filter { listWorkspace[it] == activeWorkspaceId }
+                // 兜底清单只承接「失去全部分类」的任务：category_ids 允许为空，任务必须保留。
+                val onFallback = TodoListIds.isFallback(listId, activeWorkspaceId)
                 val effectiveCategories = categoryIds.ifEmpty {
-                    listOfNotNull(listId.takeIf { it.isNotEmpty() && listWorkspace[it] == activeWorkspaceId })
+                    listOfNotNull(listId.takeIf { it.isNotEmpty() && !onFallback && listWorkspace[it] == activeWorkspaceId })
                 }
-                if (effectiveCategories.isEmpty()) return@mapNotNull null
+                if (effectiveCategories.isEmpty() && !onFallback) return@mapNotNull null
                 val tagIds = linkIds.filter { it !in listWorkspace }
 
                 val meta = state.metaOf(EntityType.TASK, id)
@@ -317,7 +347,7 @@ object Projection {
                     remindAt = state.text(EntityType.TASK, id, Fields.REMIND_AT),
                     priority = state.text(EntityType.TASK, id, Fields.PRIORITY) ?: "mid",
                     status = status,
-                    listId = listId.ifEmpty { effectiveCategories.first() },
+                    listId = listId.ifEmpty { effectiveCategories.firstOrNull() ?: TodoListIds.all(activeWorkspaceId) },
                     categoryIds = effectiveCategories,
                     tagIds = tagIds,
                     subtasks = subtasks,

@@ -1158,11 +1158,12 @@ pub fn delete_list(
     _app: AppHandle,
     state: State<'_, AppState>,
     list_id: String,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
-    with_db_tx(&state, |conn| lists::delete_list(conn, &list_id))?;
+    // 返回转入兜底「全部」的任务数，供前端提示「N 项任务已转入全部」。
+    let moved = with_db_tx(&state, |conn| lists::delete_list(conn, &list_id))?;
     emit_projection(&workspace_id);
-    Ok(())
+    Ok(moved)
 }
 
 #[tauri::command]

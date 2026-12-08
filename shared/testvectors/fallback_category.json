@@ -1,0 +1,299 @@
+{
+  "name": "fallback_category",
+  "description": "兜底分类：任务失去全部分类后挂到 `<workspace>-all`，投影必须保留它（category_ids 为空），且兜底清单不派生为分类；主分类不可用又不属于兜底的孤儿任务仍被丢弃。",
+  "ops": [
+    {
+      "op_id": "ws-created",
+      "workspace_id": "ws-t",
+      "entity_type": "workspace",
+      "entity_id": "ws-t",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T09:00:00+08:00",
+      "hlc": {
+        "physical_ms": 900,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "ws-name",
+      "workspace_id": "ws-t",
+      "entity_type": "workspace",
+      "entity_id": "ws-t",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "name",
+      "value": "测试空间",
+      "hlc": {
+        "physical_ms": 901,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "member-role",
+      "workspace_id": "ws-t",
+      "entity_type": "membership",
+      "entity_id": "ws-t:u-1",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__role",
+      "value": "owner",
+      "hlc": {
+        "physical_ms": 902,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-work-created",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-work",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T09:00:00+08:00",
+      "hlc": {
+        "physical_ms": 1000,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-work-ws",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-work",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "workspace_id",
+      "value": "ws-t",
+      "hlc": {
+        "physical_ms": 1001,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-work-name",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-work",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "name",
+      "value": "工作",
+      "hlc": {
+        "physical_ms": 1002,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-today-created",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-today",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T09:00:00+08:00",
+      "hlc": {
+        "physical_ms": 1003,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-today-ws",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-today",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "workspace_id",
+      "value": "ws-t",
+      "hlc": {
+        "physical_ms": 1004,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-today-name",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-today",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "name",
+      "value": "今天",
+      "hlc": {
+        "physical_ms": 1005,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-all-created",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-all",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T09:00:00+08:00",
+      "hlc": {
+        "physical_ms": 1006,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-all-ws",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-all",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "workspace_id",
+      "value": "ws-t",
+      "hlc": {
+        "physical_ms": 1007,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-all-name",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "ws-t-all",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "name",
+      "value": "全部",
+      "hlc": {
+        "physical_ms": 1008,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "task-1-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-1",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "ws-t-work",
+      "hlc": {
+        "physical_ms": 1010,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "task-1-tag",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-1",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "add",
+      "field": "__tag",
+      "value": "ws-t-work",
+      "hlc": {
+        "physical_ms": 1011,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "task-2-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-2",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "ws-t-all",
+      "hlc": {
+        "physical_ms": 1012,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "task-3-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-3",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "ws-t-gone",
+      "hlc": {
+        "physical_ms": 1013,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    }
+  ],
+  "expect": {
+    "projection": {
+      "task_ids": [
+        "task-1",
+        "task-2"
+      ],
+      "category_ids": {
+        "task-1": [
+          "ws-t-work"
+        ],
+        "task-2": []
+      },
+      "fallback_lists": [
+        "ws-t-all"
+      ],
+      "category_kinds": {
+        "ws-t-work": "category",
+        "ws-t-all": null
+      }
+    }
+  }
+}

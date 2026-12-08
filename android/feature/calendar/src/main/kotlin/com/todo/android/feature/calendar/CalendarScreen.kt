@@ -61,19 +61,20 @@ import com.todo.android.core.designsystem.TaskRow
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
+import com.todo.android.core.domain.ScopeFilter
 import java.time.Instant
-import java.time.ZoneId
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 
 @Composable
 fun CalendarScreen(
     onOpenDetail: (String) -> Unit,
-    selectedTag: Flow<Pair<String, String>?>,
+    scopeFilter: Flow<ScopeFilter?>,
     modifier: Modifier = Modifier,
     viewModel: CalendarViewModel = viewModel(),
 ) {
-    val states = remember(viewModel, selectedTag) { viewModel.observeState(selectedTag) }
+    val states = remember(viewModel, scopeFilter) { viewModel.observeState(scopeFilter) }
     val state by states.collectAsStateWithLifecycle(initialValue = viewModel.initialState)
     val colors = TodoTheme.colors
     val nowMs = TimeText.now()
@@ -132,10 +133,10 @@ fun CalendarScreen(
                     Text("${state.selectedDate.year}", style = Tokens.Type.meta, color = colors.text3)
                 }
             }
-            val tagName = state.tagName
-            if (tagName != null) {
+            val scopeLabel = state.scopeLabel
+            if (scopeLabel != null) {
                 Text(
-                    text = "标签：$tagName",
+                    text = scopeLabel,
                     style = Tokens.Type.chip,
                     color = colors.primary,
                     maxLines = 1,
@@ -202,7 +203,8 @@ fun CalendarScreen(
         }
 
         SectionTitle(
-            text = TimeText.dayTitle(state.selectedDate),
+            // 「全部」范围列出全部任务，标题不能再写选中日。
+            text = state.listTitle,
             count = "${state.tasks.size} 项",
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
@@ -215,7 +217,7 @@ fun CalendarScreen(
             if (state.tasks.isEmpty()) {
                 // 空态也放进列表里：这样下拉手势仍能拿到嵌套滚动事件。
                 item {
-                    EmptyState(title = "这一天没有其他任务了")
+                    EmptyState(title = if (state.listTitle == "全部任务") "还没有任务" else "这一天没有其他任务了")
                 }
             }
             items(state.tasks, key = { it.id }) { task ->

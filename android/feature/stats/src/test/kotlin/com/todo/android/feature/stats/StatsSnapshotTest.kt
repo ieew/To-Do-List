@@ -1,8 +1,10 @@
 package com.todo.android.feature.stats
 
 import com.todo.android.core.domain.OpSource
+import com.todo.android.core.domain.ScopeFilter
 import com.todo.android.core.domain.TagItem
 import com.todo.android.core.domain.TaskItem
+import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.TodoList
 import com.todo.android.core.domain.WorkspaceProjection
 import java.time.Instant
@@ -14,9 +16,9 @@ import org.junit.Test
 class StatsSnapshotTest {
     private val now = Instant.parse("2026-11-12T12:00:00Z").toEpochMilli()
     private val tag = TagItem("tag", "已改名", "#EFF6FF", "#2563EB", showInSidebar = true)
-    private val selection = "workspace" to tag.id
+    private val selection = ScopeFilter("workspace", TaskScopeType.TAG, tag.id)
     private val projection = WorkspaceProjection.EMPTY.copy(
-        activeWorkspaceId = selection.first,
+        activeWorkspaceId = selection.workspaceId,
         tags = listOf(tag),
         lists = listOf(TodoList("list", "工作", "#2563EB", 0.0, false)),
         tasks = listOf(
@@ -30,7 +32,7 @@ class StatsSnapshotTest {
     @Test
     fun `标签范围包含未开始任务 并与统计时间范围取交集`() {
         val week = stats(projection, StatsRange.WEEK)
-        assertEquals("已改名", week.tagName)
+        assertEquals("标签：已改名", week.scopeLabel)
         assertEquals(2, week.scopedTotal)
         assertEquals(1, week.active)
         assertEquals(1, week.completed)
@@ -51,10 +53,40 @@ class StatsSnapshotTest {
             projection.copy(tags = listOf(tag.copy(kind = "category"))),
         ).forEach { snapshot ->
             val week = stats(snapshot, StatsRange.WEEK)
-            assertNull(week.tagName)
+            assertNull(week.scopeLabel)
             assertEquals(3, week.scopedTotal)
             assertEquals(1, week.overdue)
         }
+    }
+
+    @Test
+    fun `分类范围只统计该分类 且多分类任务计入每个分类`() {
+        val work = TagItem("list", "工作", "#EFF6FF", "#2563EB", showInSidebar = null, kind = "category")
+        val life = TagItem("life", "生活", "#EFF6FF", "#10B981", showInSidebar = null, kind = "category")
+        val snapshot = projection.copy(
+            tags = listOf(work, life),
+            lists = listOf(
+                TodoList("list", "工作", "#2563EB", 0.0, false),
+                TodoList("life", "生活", "#10B981", 1.0, false),
+            ),
+            tasks = listOf(
+                task("in-work", due = now, tagged = false).copy(categoryIds = listOf("list")),
+                task("in-both", due = now, tagged = false).copy(listId = "list", categoryIds = listOf("list", "life")),
+                task("in-life", due = now, tagged = false).copy(listId = "life", categoryIds = listOf("life")),
+            ),
+        )
+
+        val byList = StatsSnapshot.build(
+            snapshot, StatsRange.ALL, ScopeFilter("workspace", TaskScopeType.LIST, "list"), now, ZoneOffset.UTC,
+        )
+        // 两个任务关联「工作」：主分类归属与多分类关联都算进来。
+        assertEquals(2, byList.scopedTotal)
+        assertEquals("分类：工作", byList.scopeLabel)
+        // 清单分布按各自的 categoryIds 统计：in-both 同时计入「工作」与「生活」。
+        assertEquals(
+            mapOf("工作" to 2, "生活" to 1),
+            byList.listDistribution.associate { it.name to it.count },
+        )
     }
 
     private fun stats(snapshot: WorkspaceProjection, range: StatsRange) =
@@ -72,6 +104,7 @@ class StatsSnapshotTest {
         priority = "high",
         status = if (done) "done" else "todo",
         listId = "list",
+        categoryIds = listOf("list"),
         tagIds = if (tagged) listOf(tag.id) else emptyList(),
         subtasks = emptyList(),
         source = if (done) OpSource.AI else OpSource.HUMAN,

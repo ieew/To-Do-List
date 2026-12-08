@@ -2,6 +2,8 @@ package com.todo.android.core.domain
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -151,5 +153,39 @@ class TaskScopingTest {
         assertTrue(TaskScoping.isSameLocalDay(at(2026, 11, 29, 0), now, offsetMs))
         assertFalse(TaskScoping.isSameLocalDay(at(2026, 11, 28, 23), now, offsetMs))
         assertFalse(TaskScoping.isSameLocalDay(null, now, offsetMs))
+    }
+
+    @Test
+    fun `ScopeFilter 翻译成范围 且只接受分类与标签`() {
+        assertEquals(
+            TaskScope(TaskScopeType.LIST, listId = "cat-work"),
+            ScopeFilter("ws", TaskScopeType.LIST, "cat-work").toTaskScope(),
+        )
+        assertEquals(
+            TaskScope(TaskScopeType.TAG, tagId = "tag-x"),
+            ScopeFilter("ws", TaskScopeType.TAG, "tag-x").toTaskScope(),
+        )
+        assertNull(null.toTaskScope())
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ScopeFilter("ws", TaskScopeType.ALL, "x")
+        }
+    }
+
+    @Test
+    fun `分类范围命中主分类与多分类关联`() {
+        val now = at(2026, 11, 29, 12)
+        val primary = task("primary", done = false).copy(listId = "cat-work", categoryIds = listOf("cat-work"))
+        val alsoWork = task("also-work", done = false)
+            .copy(listId = "cat-life", categoryIds = listOf("cat-life", "cat-work"))
+        val unrelated = task("life", done = false).copy(listId = "cat-life", categoryIds = listOf("cat-life"))
+
+        val scoped = TaskScoping.viewTasks(
+            listOf(primary, alsoWork, unrelated),
+            TaskScope(TaskScopeType.LIST, listId = "cat-work"),
+            now,
+        )
+
+        assertEquals(listOf("primary", "also-work"), scoped.map { it.id })
     }
 }

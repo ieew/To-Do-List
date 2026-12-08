@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,6 +39,36 @@ class TestVectorTest {
         val state = MergeState.applyAll(Vectors.ops(vector))
         Vectors.assertCollections(state, vector.expect())
         Vectors.assertProjectionFlags(state, vector.expect())
+    }
+
+    @Test
+    fun `兜底分类保留失去分类的任务且不派生为分类`() {
+        val vector = Vectors.load("fallback_category.json")
+        val state = MergeState.applyAll(Vectors.ops(vector))
+        // 兜底清单只在读侧按 id 识别，不需要 workspace 实体也能投影。
+        // 向量只含 list/tag/task，没有 workspace 与 membership：
+        // 必须显式指定工作区，否则 activeWorkspaceId 为空、任务会被归属过滤掉。
+        val projection = Projection.build(state, "ws-t", "u-1")
+        val tasks = projection.tasks.associateBy { it.id }
+        val expect = vector.expect()["projection"]!!.jsonObject
+
+        // 任务集合：孤儿任务被保留，指向不可用清单且不属兜底的任务被丢弃。
+        assertEquals(
+            expect.getValue("task_ids").jsonArray.map { it.jsonPrimitive.content },
+            projection.tasks.map { it.id },
+        )
+        expect.getValue("category_ids").jsonObject.forEach { (taskId, expected) ->
+            assertEquals(
+                "任务 $taskId 的分类关联不符合预期",
+                expected.jsonArray.map { it.jsonPrimitive.content },
+                tasks.getValue(taskId).categoryIds,
+            )
+        }
+        Vectors.assertProjectionFlags(state, vector.expect())
+        // 兜底清单出现在清单里，但不出现在分类里。
+        val fallbackId = expect.getValue("fallback_lists").jsonArray.single().jsonPrimitive.content
+        assertTrue(projection.lists.single { it.id == fallbackId }.fallback)
+        assertTrue(projection.categories.none { it.id == fallbackId })
     }
 
     @Test

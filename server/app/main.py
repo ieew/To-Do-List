@@ -117,6 +117,15 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
                 logger.info("分类/标签合并迁移完成：%s 个工作区", migrated)
         except Exception:  # noqa: BLE001 - 迁移失败不应拖垮启动
             logger.exception("分类/标签合并迁移失败")
+        # 兜底分类：把旧版删除清单后遗留的孤儿任务转入「全部」，避免投影丢弃。
+        try:
+            from app.features.labels import fallback_migrate
+
+            migrated = await fallback_migrate.migrate_fallback_categories(services)
+            if migrated:
+                logger.info("兜底分类迁移完成：%s 个工作区", migrated)
+        except Exception:  # noqa: BLE001 - 迁移失败不应拖垮启动
+            logger.exception("兜底分类迁移失败")
         logger.info("服务端已启动：db=%s", server_settings.db_path)
         try:
             yield

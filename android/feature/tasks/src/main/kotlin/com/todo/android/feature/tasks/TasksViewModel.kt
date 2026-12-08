@@ -15,6 +15,7 @@ import com.todo.android.core.domain.TaskGroups
 import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.domain.TaskScope
 import com.todo.android.core.domain.TaskScopeType
+import com.todo.android.core.domain.ScopeFilter
 import com.todo.android.core.domain.TaskScoping
 import com.todo.android.core.domain.WorkspaceProjection
 import com.todo.android.core.sync.SyncEngine
@@ -38,6 +39,7 @@ data class TasksUiState(
     val projection: WorkspaceProjection = WorkspaceProjection.EMPTY,
     val scope: TaskScope = TaskScope.Today,
     val selectedTag: TagItem? = null,
+    val selectedCategory: TagItem? = null,
     val groups: TaskGroups = TaskGroups(emptyList(), emptyList(), emptyList()),
     val progressDone: Int = 0,
     val progressTotal: Int = 0,
@@ -57,7 +59,22 @@ data class TasksUiState(
 ) {
     val tagsById get() = projection.tags.associateBy { it.id }
     val userTags get() = projection.tags.filter { it.kind == "tag" }
+
+    /** 可分配的业务分类（排除智能清单与兜底「全部」）。 */
+    val categories get() = projection.categories
     val tagRole get() = projection.members.firstOrNull { it.userId == projection.currentUserId }?.role
+
+    /** 当前生效的跨页筛选：分类或标签二选一，供日历与统计页跟随。 */
+    val activeFilter: ScopeFilter? get() = when (scope.type) {
+        TaskScopeType.LIST -> scope.listId?.let {
+            ScopeFilter(projection.activeWorkspaceId, TaskScopeType.LIST, it)
+        }
+        TaskScopeType.TAG -> scope.tagId?.let {
+            ScopeFilter(projection.activeWorkspaceId, TaskScopeType.TAG, it)
+        }
+        else -> null
+    }
+
     val percent: Int
         get() = if (progressTotal == 0) 0 else (progressDone * 100 / progressTotal)
 }
@@ -72,7 +89,8 @@ class TasksViewModel @Inject constructor(
 ) : ViewModel() {
     private data class Local(
         val scope: TaskScope = TaskScope.Today,
-        val tagWorkspaceId: String? = null,
+        /** 选中分类/标签所属工作区；切工作区后旧筛选必须失效。 */
+        val filterWorkspaceId: String? = null,
         val search: String = "",
         val doneLimit: Int = 5,
         val toast: String? = null,
@@ -103,8 +121,11 @@ class TasksViewModel @Inject constructor(
         repository.observeProjection().onEach { projection ->
             // 隐藏/删除时清掉底层选择，重新显示也不会跳回旧筛选。
             local.update { current ->
-                if (current.scope.type == TaskScopeType.TAG && selectedTag(projection, current) == null) {
-                    current.copy(scope = TaskScope.Today, tagWorkspaceId = null, doneLimit = 5)
+                if (
+                    current.scope.type in setOf(TaskScopeType.TAG, TaskScopeType.LIST) &&
+                    activeFilterItem(projection, current) == null
+                ) {
+                    current.copy(scope = TaskScope.Today, filterWorkspaceId = null, doneLimit = 5)
                 } else current
             }
         },
@@ -114,20 +135,32 @@ class TasksViewModel @Inject constructor(
         uiTick,
     ) { projection, localState, settings, sync, _ ->
         val now = nowMs.value
-        val selectedTag = selectedTag(projection, localState)
+        val filterItem = activeFilterItem(projection, localState)
+        val selectedTag = filterItem?.takeIf { it.kind == "tag" }
+        val selectedCategory = filterItem?.takeIf { it.kind == "category" }
         val scope = if (localState.search.isNotBlank()) {
             TaskScope(TaskScopeType.SEARCH, query = localState.search)
         } else {
-            if (localState.scope.type == TaskScopeType.TAG && selectedTag == null) TaskScope.Today else localState.scope
+            val wanted = localState.scope
+            val valid = when (wanted.type) {
+                TaskScopeType.TAG, TaskScopeType.LIST -> filterItem != null
+                else -> true
+            }
+            if (valid) wanted else TaskScope.Today
         }
         val tasks = projection.tasks
         val viewTasks = TaskScoping.viewTasks(tasks, scope, now)
-        val progressTasks = if (scope.type == TaskScopeType.TAG) viewTasks else tasks
+        val progressTasks = if (scope.type == TaskScopeType.TAG || scope.type == TaskScopeType.LIST) {
+            viewTasks
+        } else {
+            tasks
+        }
         val (progressDone, progressTotal) = TaskScoping.todayProgress(progressTasks, now)
         TasksUiState(
             projection = projection,
             scope = scope,
             selectedTag = selectedTag,
+            selectedCategory = selectedCategory,
             groups = TaskScoping.group(viewTasks, now, scope.type),
             progressDone = progressDone,
             progressTotal = progressTotal,
@@ -222,24 +255,59 @@ class TasksViewModel @Inject constructor(
     fun selectList(listId: String) {
         local.value = local.value.copy(
             scope = TaskScope(TaskScopeType.LIST, listId = listId),
+            filterWorkspaceId = projectionHolder.projection.value.activeWorkspaceId,
             search = "",
             doneLimit = 5,
         )
     }
 
-    private fun selectedTag(projection: WorkspaceProjection, current: Local): TagItem? =
-        current.scope.tagId?.let(projection::tagById)?.takeIf {
-            current.tagWorkspaceId == projection.activeWorkspaceId && it.kind == "tag" && it.showInSidebar == true
+    /**
+     * 当前选中的分类或标签；工作区不匹配、已删除、或标签被隐藏时返回 null。
+     * 分类按清单存在性判断，标签还要看 `show_in_sidebar`。
+     */
+    private fun activeFilterItem(projection: WorkspaceProjection, current: Local): TagItem? =
+        when (current.scope.type) {
+            TaskScopeType.LIST -> current.scope.listId
+                ?.takeIf { current.filterWorkspaceId == projection.activeWorkspaceId }
+                ?.let { projection.tagById(it) }
+                ?.takeIf { it.kind == "category" }
+            TaskScopeType.TAG -> current.scope.tagId
+                ?.takeIf { current.filterWorkspaceId == projection.activeWorkspaceId }
+                ?.let { projection.tagById(it) }
+                ?.takeIf { it.kind == "tag" && it.showInSidebar == true }
+            else -> null
         }
+
+    /** 兼容旧调用点：只返回标签筛选。 */
+    private fun selectedTag(projection: WorkspaceProjection, current: Local): TagItem? =
+        activeFilterItem(projection, current)?.takeIf { it.kind == "tag" }
 
     fun selectTag(workspaceId: String, tagId: String) {
         local.value = local.value.copy(
             scope = TaskScope(TaskScopeType.TAG, tagId = tagId),
-            tagWorkspaceId = workspaceId,
+            filterWorkspaceId = workspaceId,
             search = "",
             doneLimit = 5,
         )
     }
+
+    // ---------- 分类写操作：直接透传命令层，由弹层 await ----------
+
+    suspend fun createCategory(workspaceId: String, name: String) {
+        commands.createList(workspaceId, name)
+    }
+
+    suspend fun renameCategory(workspaceId: String, listId: String, name: String) {
+        commands.renameList(listId, workspaceId, name)
+    }
+
+    suspend fun setCategoryColor(workspaceId: String, listId: String, color: String) {
+        commands.setListColor(listId, workspaceId, color)
+    }
+
+    /** 删除分类：任务转入兜底「全部」，返回转入的任务数。 */
+    suspend fun deleteCategory(workspaceId: String, listId: String): Int =
+        commands.deleteList(listId, workspaceId)
 
     /** 「全部」清单里展开更多已完成任务（每次追加 7 条）。 */
     fun loadMoreDone() {
@@ -414,6 +482,6 @@ class TasksViewModel @Inject constructor(
 
     /** 切换/删除工作区后必须重置筛选与页面状态。 */
     private fun resetWorkspaceScopedState() {
-        local.value = local.value.copy(scope = TaskScope.Today, tagWorkspaceId = null, search = "", doneLimit = 5)
+        local.value = local.value.copy(scope = TaskScope.Today, filterWorkspaceId = null, search = "", doneLimit = 5)
     }
 }

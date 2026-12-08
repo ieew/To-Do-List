@@ -111,11 +111,9 @@ fun TodoApp(
 
                 BootState.Ready -> {
                     val tasksViewModel: TasksViewModel = viewModel()
-                    val selectedTag = remember(tasksViewModel) {
-                        tasksViewModel.state.map { tasks ->
-                            // 搜索只影响清单显示，其他 Tab 仍跟随底层标签选择。
-                            tasks.selectedTag?.let { tasks.projection.activeWorkspaceId to it.id }
-                        }.distinctUntilChanged()
+                    // 日历与统计跟随清单页的分类/标签筛选；搜索只影响清单显示。
+                    val scopeFilter = remember(tasksViewModel) {
+                        tasksViewModel.state.map { it.activeFilter }.distinctUntilChanged()
                     }
                     when (val current = screen) {
                         Screen.Tasks -> ScaffoldWithTabs(
@@ -138,7 +136,7 @@ fun TodoApp(
                         ) {
                             CalendarScreen(
                                 onOpenDetail = viewModel::openDetail,
-                                selectedTag = selectedTag,
+                                scopeFilter = scopeFilter,
                             )
                         }
 
@@ -146,7 +144,7 @@ fun TodoApp(
                             selected = 2,
                             onSelect = viewModel::navigate,
                         ) {
-                            StatsScreen(selectedTag = selectedTag)
+                            StatsScreen(scopeFilter = scopeFilter)
                         }
 
                         Screen.Settings -> ScaffoldWithTabs(

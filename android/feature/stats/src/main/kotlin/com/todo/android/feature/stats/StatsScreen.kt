@@ -34,15 +34,16 @@ import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.designsystem.TrendChart
 import com.todo.android.core.designsystem.parseHex
+import com.todo.android.core.domain.ScopeFilter
 import kotlinx.coroutines.flow.Flow
 
 @Composable
 fun StatsScreen(
-    selectedTag: Flow<Pair<String, String>?>,
+    scopeFilter: Flow<ScopeFilter?>,
     modifier: Modifier = Modifier,
     viewModel: StatsViewModel = viewModel(),
 ) {
-    val states = remember(viewModel, selectedTag) { viewModel.observeState(selectedTag) }
+    val states = remember(viewModel, scopeFilter) { viewModel.observeState(scopeFilter) }
     val state by states.collectAsStateWithLifecycle(initialValue = viewModel.initialState)
     val colors = TodoTheme.colors
     val now = TimeText.now()
@@ -56,7 +57,7 @@ fun StatsScreen(
     ) {
         Spacer(Modifier.height(12.dp))
         Text(
-            state.tagName?.let { "标签：$it · ${state.range.label}统计" } ?: "${state.range.label}统计",
+            state.scopeLabel?.let { "$it · ${state.range.label}统计" } ?: "${state.range.label}统计",
             style = Tokens.Type.pageTitle,
             color = colors.text,
         )
