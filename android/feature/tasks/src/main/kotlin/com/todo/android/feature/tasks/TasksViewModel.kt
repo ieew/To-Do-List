@@ -10,6 +10,7 @@ import com.todo.android.core.data.settings.SettingsStore
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.designsystem.priorityLabel
 import com.todo.android.core.domain.Fields
+import com.todo.android.core.domain.TagItem
 import com.todo.android.core.domain.TaskGroups
 import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.domain.TaskScope
@@ -21,18 +22,22 @@ import com.todo.android.core.sync.SyncState
 import com.todo.android.core.sync.SyncStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
 data class TasksUiState(
     val projection: WorkspaceProjection = WorkspaceProjection.EMPTY,
     val scope: TaskScope = TaskScope.Today,
+    val selectedTag: TagItem? = null,
     val groups: TaskGroups = TaskGroups(emptyList(), emptyList(), emptyList()),
     val progressDone: Int = 0,
     val progressTotal: Int = 0,
@@ -51,10 +56,8 @@ data class TasksUiState(
     val refreshing: Boolean = false,
 ) {
     val tagsById get() = projection.tags.associateBy { it.id }
-    val activeListName: String
-        get() = projection.listById(scope.listId)?.name
-            ?: projection.lists.firstOrNull()?.name
-            ?: "清单"
+    val userTags get() = projection.tags.filter { it.kind == "tag" }
+    val tagRole get() = projection.members.firstOrNull { it.userId == projection.currentUserId }?.role
     val percent: Int
         get() = if (progressTotal == 0) 0 else (progressDone * 100 / progressTotal)
 }
@@ -69,6 +72,7 @@ class TasksViewModel @Inject constructor(
 ) : ViewModel() {
     private data class Local(
         val scope: TaskScope = TaskScope.Today,
+        val tagWorkspaceId: String? = null,
         val search: String = "",
         val doneLimit: Int = 5,
         val toast: String? = null,
@@ -96,26 +100,37 @@ class TasksViewModel @Inject constructor(
     val state: StateFlow<TasksUiState> = combine(
         // 直接订阅仓库投影（Room Flow），不经 ProjectionHolder 的中间 StateFlow，
         // 避免写操作后列表停在旧快照上。
-        repository.observeProjection(),
+        repository.observeProjection().onEach { projection ->
+            // 隐藏/删除时清掉底层选择，重新显示也不会跳回旧筛选。
+            local.update { current ->
+                if (current.scope.type == TaskScopeType.TAG && selectedTag(projection, current) == null) {
+                    current.copy(scope = TaskScope.Today, tagWorkspaceId = null, doneLimit = 5)
+                } else current
+            }
+        },
         local,
         settingsStore.observe(),
         syncEngine.state,
         uiTick,
     ) { projection, localState, settings, sync, _ ->
         val now = nowMs.value
+        val selectedTag = selectedTag(projection, localState)
         val scope = if (localState.search.isNotBlank()) {
             TaskScope(TaskScopeType.SEARCH, query = localState.search)
         } else {
-            localState.scope
+            if (localState.scope.type == TaskScopeType.TAG && selectedTag == null) TaskScope.Today else localState.scope
         }
         val tasks = projection.tasks
         val viewTasks = TaskScoping.viewTasks(tasks, scope, now)
+        val progressTasks = if (scope.type == TaskScopeType.TAG) viewTasks else tasks
+        val (progressDone, progressTotal) = TaskScoping.todayProgress(progressTasks, now)
         TasksUiState(
             projection = projection,
             scope = scope,
+            selectedTag = selectedTag,
             groups = TaskScoping.group(viewTasks, now, scope.type),
-            progressDone = TaskScoping.todayProgress(tasks, now).first,
-            progressTotal = TaskScoping.todayProgress(tasks, now).second,
+            progressDone = progressDone,
+            progressTotal = progressTotal,
             search = localState.search,
             dayStarted = true,
             doneLimit = localState.doneLimit,
@@ -212,9 +227,15 @@ class TasksViewModel @Inject constructor(
         )
     }
 
-    fun selectTag(tagId: String) {
+    private fun selectedTag(projection: WorkspaceProjection, current: Local): TagItem? =
+        current.scope.tagId?.let(projection::tagById)?.takeIf {
+            current.tagWorkspaceId == projection.activeWorkspaceId && it.kind == "tag" && it.showInSidebar == true
+        }
+
+    fun selectTag(workspaceId: String, tagId: String) {
         local.value = local.value.copy(
             scope = TaskScope(TaskScopeType.TAG, tagId = tagId),
+            tagWorkspaceId = workspaceId,
             search = "",
             doneLimit = 5,
         )
@@ -237,6 +258,19 @@ class TasksViewModel @Inject constructor(
         local.value = local.value.copy(toast = message, undoTaskId = null)
     }
 
+    suspend fun createTag(workspaceId: String, name: String) { commands.createTag(workspaceId, name) }
+
+    suspend fun renameTag(workspaceId: String, tagId: String, name: String) =
+        commands.renameTag(tagId, workspaceId, name)
+
+    suspend fun setTagSidebarVisible(workspaceId: String, tagId: String, visible: Boolean) =
+        commands.setTagSidebarVisible(tagId, workspaceId, visible)
+
+    suspend fun setTagColors(workspaceId: String, tagId: String, bg: String, fg: String) =
+        commands.setTagColors(tagId, workspaceId, bg, fg)
+
+    suspend fun deleteTag(workspaceId: String, tagId: String) = commands.deleteTag(tagId, workspaceId)
+
     fun quickCreate(title: String): Boolean {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return false
@@ -252,14 +286,23 @@ class TasksViewModel @Inject constructor(
         }
         val now = TimeText.now()
         val dueIso = TimeText.isoAfterDays(7, now)
+        val tagIds = if (local.value.search.isBlank()) listOfNotNull(selectedTag(projection, local.value)?.id) else emptyList()
         viewModelScope.launch {
-            commands.createTask(
-                workspaceId = workspaceId,
-                listId = listId,
-                title = trimmed,
-                startAtIso = TimeText.isoNow(now),
-                dueAtIso = dueIso,
-            )
+            try {
+                commands.createTask(
+                    workspaceId = workspaceId,
+                    listId = listId,
+                    title = trimmed,
+                    startAtIso = TimeText.isoNow(now),
+                    dueAtIso = dueIso,
+                    tagIds = tagIds,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(e.message ?: "任务创建失败")
+                return@launch
+            }
             val dueLabel = TimeText.dueLabel(dueIso, now)
             showToast("已创建「$trimmed」· 截止 $dueLabel（自动 +7 天）")
             refreshClock()
@@ -287,8 +330,10 @@ class TasksViewModel @Inject constructor(
     }
 
     fun toggleTag(taskId: String, tagId: String, assigned: Boolean) {
+        val projection = state.value.projection
+        val workspaceId = projection.activeWorkspaceId
+        if (projection.tagById(tagId)?.kind != "tag" || projection.tasks.none { it.id == taskId }) return
         viewModelScope.launch {
-            val workspaceId = projectionHolder.projection.value.activeWorkspaceId
             if (assigned) {
                 commands.removeTag(taskId, workspaceId, tagId)
             } else {
@@ -336,7 +381,7 @@ class TasksViewModel @Inject constructor(
         viewModelScope.launch {
             commands.createWorkspace(trimmed, repository.currentUserId())
             resetWorkspaceScopedState()
-            showToast("已创建并切换到「$trimmed」（含 4 清单 5 标签）")
+            showToast("已创建并切换到「$trimmed」（含 4 清单 2 标签）")
         }
         return true
     }
@@ -369,6 +414,6 @@ class TasksViewModel @Inject constructor(
 
     /** 切换/删除工作区后必须重置筛选与页面状态。 */
     private fun resetWorkspaceScopedState() {
-        local.value = local.value.copy(scope = TaskScope.Today, search = "", doneLimit = 5)
+        local.value = local.value.copy(scope = TaskScope.Today, tagWorkspaceId = null, search = "", doneLimit = 5)
     }
 }

@@ -3,6 +3,8 @@ package com.todo.android.feature.detail
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +68,7 @@ fun TaskDetailScreen(
     onBack: () -> Unit,
     onOpenHistory: (String) -> Unit,
     modifier: Modifier = Modifier,
+    initialTagId: String? = null,
 ) {
     // 每个任务一个 ViewModel 实例：ViewModel 的作用域是 Activity，
     // 共用一个实例会把上一条任务的本地编辑状态（含已关闭标记）带进下一页。
@@ -73,7 +76,7 @@ fun TaskDetailScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val colors = TodoTheme.colors
 
-    LaunchedEffect(taskId) { viewModel.bind(taskId) }
+    LaunchedEffect(taskId, initialTagId) { viewModel.bind(taskId, initialTagId) }
     // 关闭用一次性事件：没有订阅者时丢弃，不会像布尔状态那样残留到下次进入。
     LaunchedEffect(Unit) { viewModel.closeRequests.collect { onBack() } }
     LaunchedEffect(state.toast) {
@@ -678,7 +681,7 @@ private fun TagsDialog(
         containerColor = colors.card,
         title = { Text("标签", style = Tokens.Type.pageTitle, color = colors.text) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (state.userTags.isEmpty()) {
                     Text("当前工作区还没有附加标签", style = Tokens.Type.body, color = colors.text3)
                 }

@@ -124,7 +124,7 @@ class TaskDetailViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskDetailUiState())
 
     /** 进入页面时绑定：taskId 为 null 表示新建模式。 */
-    fun bind(taskId: String?) {
+    fun bind(taskId: String?, initialTagId: String? = null) {
         val current = local.value
         // 同一个任务重复 bind（重组/配置变更）时保留用户正在编辑的内容；
         // 但上一轮已经 close()（保存/删除后返回）时必须重新绑定并把 closed 清掉，
@@ -132,10 +132,10 @@ class TaskDetailViewModel @Inject constructor(
         // 表现为「点进详情立刻闪回列表」。
         if (current.bound && current.taskId == taskId && !current.closed) return
         requestedTaskId = taskId
-        applyBind(taskId)
+        applyBind(taskId, initialTagId)
     }
 
-    private fun applyBind(taskId: String?) {
+    private fun applyBind(taskId: String?, initialTagId: String? = null) {
         val projection = projectionHolder.projection.value
         val now = TimeText.now()
         if (taskId == null) {
@@ -152,7 +152,7 @@ class TaskDetailViewModel @Inject constructor(
                 remindAt = null,
                 listId = listId,
                 categoryIds = listOfNotNull(listId),
-                tagIds = emptyList(),
+                tagIds = listOfNotNull(initialTagId?.takeIf { projection.tagById(it)?.kind == "tag" }),
                 bound = true,
             )
             return
@@ -319,17 +319,23 @@ class TaskDetailViewModel @Inject constructor(
                     showToast("请先创建清单")
                     return@launch
                 }
-                commands.createTask(
-                    workspaceId = workspaceId,
-                    listId = listId,
-                    title = title,
-                    startAtIso = state.startAt ?: TimeText.isoNow(),
-                    dueAtIso = state.dueAt ?: TimeText.isoAfterDays(7),
-                    priority = state.priority,
-                    remindAtIso = state.remindAt,
-                    categoryIds = state.categoryIds.filter { id -> projection.taskLists.any { it.id == id } }
-                        .ifEmpty { listOf(listId) },
-                )
+                try {
+                    commands.createTask(
+                        workspaceId = workspaceId,
+                        listId = listId,
+                        title = title,
+                        startAtIso = state.startAt ?: TimeText.isoNow(),
+                        dueAtIso = state.dueAt ?: TimeText.isoAfterDays(7),
+                        priority = state.priority,
+                        remindAtIso = state.remindAt,
+                        categoryIds = state.categoryIds.filter { id -> projection.taskLists.any { it.id == id } }
+                            .ifEmpty { listOf(listId) },
+                        tagIds = state.tagIds.filter { projection.tagById(it)?.kind == "tag" },
+                    )
+                } catch (e: IllegalArgumentException) {
+                    showToast(e.message ?: "任务创建失败")
+                    return@launch
+                }
                 close()
             } else {
                 val taskId = state.taskId ?: return@launch
@@ -359,7 +365,8 @@ class TaskDetailViewModel @Inject constructor(
                 (state.categoryIds.toSet() - beforeCategories).forEach { commands.addTag(taskId, workspaceId, it) }
                 (beforeCategories - state.categoryIds.toSet()).forEach { commands.removeTag(taskId, workspaceId, it) }
                 val beforeTags = before?.tagIds.orEmpty().toSet()
-                (state.tagIds.toSet() - beforeTags).forEach { commands.addTag(taskId, workspaceId, it) }
+                (state.tagIds.toSet() - beforeTags).filter { projection.tagById(it)?.kind == "tag" }
+                    .forEach { commands.addTag(taskId, workspaceId, it) }
                 (beforeTags - state.tagIds.toSet()).forEach { commands.removeTag(taskId, workspaceId, it) }
                 close()
             }

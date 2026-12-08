@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,13 +34,16 @@ import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.designsystem.TrendChart
 import com.todo.android.core.designsystem.parseHex
+import kotlinx.coroutines.flow.Flow
 
 @Composable
 fun StatsScreen(
+    selectedTag: Flow<Pair<String, String>?>,
     modifier: Modifier = Modifier,
     viewModel: StatsViewModel = viewModel(),
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val states = remember(viewModel, selectedTag) { viewModel.observeState(selectedTag) }
+    val state by states.collectAsStateWithLifecycle(initialValue = viewModel.initialState)
     val colors = TodoTheme.colors
     val now = TimeText.now()
 
@@ -52,7 +56,7 @@ fun StatsScreen(
     ) {
         Spacer(Modifier.height(12.dp))
         Text(
-            "${state.range.label}统计",
+            state.tagName?.let { "标签：$it · ${state.range.label}统计" } ?: "${state.range.label}统计",
             style = Tokens.Type.pageTitle,
             color = colors.text,
         )

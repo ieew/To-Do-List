@@ -45,7 +45,7 @@ sealed interface Screen {
 
     data object Ai : Screen
 
-    data class Detail(val taskId: String?) : Screen
+    data class Detail(val taskId: String?, val initialTagId: String? = null) : Screen
 
     data class History(val taskId: String) : Screen
 
@@ -172,7 +172,7 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * 未登录且本地没有工作区时，用真实 op 建一个本地工作区（含 4 清单 5 标签）。
+     * 未登录且本地没有工作区时，用真实 op 建一个本地工作区（含 4 清单 2 标签）。
      * 这不是演示数据：它走 appendOps，后续登录其他账户会先备份再清库。
      */
     private suspend fun ensureLocalWorkspace() {
@@ -190,6 +190,10 @@ class AppViewModel @Inject constructor(
 
     fun openDetail(taskId: String?) {
         _screen.value = Screen.Detail(taskId)
+    }
+
+    fun openNewTaskInTag(tagId: String) {
+        _screen.value = Screen.Detail(taskId = null, initialTagId = tagId)
     }
 
     fun openHistory(taskId: String) {

@@ -140,7 +140,7 @@ private fun TaskMetaLine(
                 )
             }
         }
-        (task.categoryIds + task.tagIds).take(2).mapNotNull { tagsById[it] }.forEach { tag ->
+        (task.categoryIds.take(1) + task.tagIds + task.categoryIds.drop(1)).mapNotNull { tagsById[it] }.take(2).forEach { tag ->
             TagChip(text = tag.name, bg = tag.bg, fg = tag.fg)
         }
     }

@@ -56,6 +56,9 @@ import com.todo.android.feature.members.MembersScreen
 import com.todo.android.feature.settings.SettingsScreen
 import com.todo.android.feature.stats.StatsScreen
 import com.todo.android.feature.tasks.TasksScreen
+import com.todo.android.feature.tasks.TasksViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun TodoApp(
@@ -107,6 +110,13 @@ fun TodoApp(
                 )
 
                 BootState.Ready -> {
+                    val tasksViewModel: TasksViewModel = viewModel()
+                    val selectedTag = remember(tasksViewModel) {
+                        tasksViewModel.state.map { tasks ->
+                            // 搜索只影响清单显示，其他 Tab 仍跟随底层标签选择。
+                            tasks.selectedTag?.let { tasks.projection.activeWorkspaceId to it.id }
+                        }.distinctUntilChanged()
+                    }
                     when (val current = screen) {
                         Screen.Tasks -> ScaffoldWithTabs(
                             selected = 0,
@@ -117,6 +127,8 @@ fun TodoApp(
                                 onOpenAi = { viewModel.navigate(Screen.Ai) },
                                 onOpenMembers = viewModel::openMembers,
                                 onOpenSettings = { viewModel.navigate(Screen.Settings) },
+                                onCreateInTag = viewModel::openNewTaskInTag,
+                                viewModel = tasksViewModel,
                             )
                         }
 
@@ -124,14 +136,17 @@ fun TodoApp(
                             selected = 1,
                             onSelect = viewModel::navigate,
                         ) {
-                            CalendarScreen(onOpenDetail = viewModel::openDetail)
+                            CalendarScreen(
+                                onOpenDetail = viewModel::openDetail,
+                                selectedTag = selectedTag,
+                            )
                         }
 
                         Screen.Stats -> ScaffoldWithTabs(
                             selected = 2,
                             onSelect = viewModel::navigate,
                         ) {
-                            StatsScreen()
+                            StatsScreen(selectedTag = selectedTag)
                         }
 
                         Screen.Settings -> ScaffoldWithTabs(
@@ -156,6 +171,7 @@ fun TodoApp(
 
                         is Screen.Detail -> TaskDetailScreen(
                             taskId = current.taskId,
+                            initialTagId = current.initialTagId,
                             onBack = { viewModel.back() },
                             onOpenHistory = viewModel::openHistory,
                         )

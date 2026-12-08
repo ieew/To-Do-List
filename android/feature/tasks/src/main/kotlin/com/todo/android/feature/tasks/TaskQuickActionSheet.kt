@@ -2,8 +2,10 @@ package com.todo.android.feature.tasks
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,12 +14,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,7 +48,7 @@ internal fun TaskQuickActionSheet(
 ) {
     val colors = TodoTheme.colors
 
-    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+    Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text(
             text = task.title,
             style = Tokens.Type.pageTitle,
@@ -90,13 +95,16 @@ internal fun TaskQuickActionSheet(
             ) {
                 tags.forEach { tag ->
                     val assigned = tag.id in task.tagIds
-                    Box(
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(Tokens.Radius.full))
                             .background(if (assigned) colors.primary50 else colors.bg)
-                            .clickable { onToggleTag(tag.id, assigned) }
-                            .padding(2.dp),
+                            .toggleable(value = assigned, role = Role.Checkbox) { onToggleTag(tag.id, assigned) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        Checkbox(checked = assigned, onCheckedChange = null, modifier = Modifier.size(20.dp))
                         TagChip(text = tag.name, bg = tag.bg, fg = tag.fg)
                     }
                 }

@@ -7,6 +7,7 @@ import com.todo.android.core.data.repository.TaskCommands
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.domain.TaskScope
+import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.TaskScoping
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
@@ -17,11 +18,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -32,6 +31,7 @@ data class CalendarUiState(
     val tasks: List<TaskItem> = emptyList(),
     val overdueCount: Int = 0,
     val allSelected: Boolean = false,
+    val tagName: String? = null,
     /** 月度视图是否展开（下拉手势或点月份标题切换）。 */
     val expanded: Boolean = false,
     val monthLabel: String = "",
@@ -56,14 +56,32 @@ class CalendarViewModel @Inject constructor(
     private val all = MutableStateFlow(false)
     private val expanded = MutableStateFlow(false)
 
-    val state: StateFlow<CalendarUiState> = combine(
+    val initialState: CalendarUiState
+        get() = CalendarUiState(
+            selectedDate = selected.value,
+            days = emptyWeek(),
+            allSelected = all.value,
+            expanded = expanded.value,
+        )
+
+    /** [selectedTag] 携带工作区和标签 ID；按当前投影重新查找，避免沿用旧工作区或已隐藏的标签。 */
+    fun observeState(selectedTag: Flow<Pair<String, String>?>): Flow<CalendarUiState> = combine(
         projectionHolder.projection,
         selected,
         all,
         expanded,
-    ) { projection, selectedDate, allSelected, isExpanded ->
+        selectedTag,
+    ) { projection, selectedDate, allSelected, isExpanded, tagSelection ->
+        val tag = tagSelection?.let { (workspaceId, tagId) ->
+            if (workspaceId != projection.activeWorkspaceId) null
+            else projection.tagById(tagId)?.takeIf { it.kind == "tag" && it.showInSidebar == true }
+        }
         val now = TimeText.now()
-        val scope = if (allSelected) TaskScope.All else TaskScope.Today
+        val scope = when {
+            tag != null -> TaskScope(TaskScopeType.TAG, tagId = tag.id)
+            allSelected -> TaskScope.All
+            else -> TaskScope.Today
+        }
         val scoped = TaskScoping.viewTasks(projection.tasks, scope, now)
         val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
         val days = (0..6).map { offset ->
@@ -94,6 +112,7 @@ class CalendarViewModel @Inject constructor(
             tasks = dayTasks,
             overdueCount = overdue,
             allSelected = allSelected,
+            tagName = tag?.name,
             expanded = isExpanded,
             monthLabel = "${month.year} 年 ${month.monthValue} 月",
             monthWeeks = MonthGrid.build(
@@ -104,7 +123,7 @@ class CalendarViewModel @Inject constructor(
                 zone = zone,
             ),
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarUiState(days = emptyWeek()))
+    }
 
     fun select(date: LocalDate) {
         selected.value = date

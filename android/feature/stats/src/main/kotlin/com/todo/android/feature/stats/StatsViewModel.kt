@@ -1,23 +1,22 @@
 package com.todo.android.feature.stats
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.domain.OpSource
 import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.domain.TaskScope
+import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.TaskScoping
+import com.todo.android.core.domain.WorkspaceProjection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 
 /**
  * 统计时间范围：按 `due_at` 归属，与 Windows 端 `statsRange` 一致。
@@ -39,6 +38,7 @@ data class ListDistribution(
 
 data class StatsUiState(
     val range: StatsRange = StatsRange.WEEK,
+    val tagName: String? = null,
     val scopedTotal: Int = 0,
     val completed: Int = 0,
     val active: Int = 0,
@@ -61,13 +61,37 @@ class StatsViewModel @Inject constructor(
     private val zone: ZoneId get() = ZoneId.systemDefault()
     private val range = MutableStateFlow(StatsRange.WEEK)
 
-    val state: StateFlow<StatsUiState> = combine(projectionHolder.projection, range) { projection, selectedRange ->
-        val now = TimeText.now()
-        val tasks = tasksInRange(
-            TaskScoping.viewTasks(projection.tasks, TaskScope.All, now),
-            selectedRange,
-            now,
-        )
+    val initialState: StatsUiState get() = StatsUiState(range = range.value)
+
+    /** [selectedTag] 携带工作区和标签 ID；按当前投影重新查找，避免沿用旧工作区或已隐藏的标签。 */
+    fun observeState(selectedTag: Flow<Pair<String, String>?>): Flow<StatsUiState> = combine(
+        projectionHolder.projection,
+        range,
+        selectedTag,
+    ) { projection, selectedRange, tagSelection ->
+        StatsSnapshot.build(projection, selectedRange, tagSelection, TimeText.now(), zone)
+    }
+
+    fun selectRange(value: StatsRange) {
+        range.value = value
+    }
+}
+
+internal object StatsSnapshot {
+    fun build(
+        projection: WorkspaceProjection,
+        selectedRange: StatsRange,
+        tagSelection: Pair<String, String>?,
+        now: Long,
+        zone: ZoneId,
+    ): StatsUiState {
+        val tag = tagSelection?.let { (workspaceId, tagId) ->
+            if (workspaceId != projection.activeWorkspaceId) null
+            else projection.tagById(tagId)?.takeIf { it.kind == "tag" && it.showInSidebar == true }
+        }
+        val scope = tag?.let { TaskScope(TaskScopeType.TAG, tagId = it.id) } ?: TaskScope.All
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val tasks = tasksInRange(TaskScoping.viewTasks(projection.tasks, scope, now), selectedRange, today, zone)
         val completed = tasks.count { it.done }
         val active = tasks.count { !it.done }
         val overdue = tasks.count { task ->
@@ -86,10 +110,11 @@ class StatsViewModel @Inject constructor(
             )
         }.filter { it.count > 0 }
 
-        val trend = lastSevenDays(tasks)
+        val trend = lastSevenDays(tasks, today, zone)
 
-        StatsUiState(
+        return StatsUiState(
             range = selectedRange,
+            tagName = tag?.name,
             scopedTotal = total,
             completed = completed,
             active = active,
@@ -104,16 +129,11 @@ class StatsViewModel @Inject constructor(
             todayIndex = 6,
             averagePerDay = String.format("%.1f", trend.sum() / 7f),
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatsUiState())
-
-    fun selectRange(value: StatsRange) {
-        range.value = value
     }
 
     /** 按当前范围裁剪任务集合：`ALL` 不过滤，其余按 `due_at` 落在区间内。 */
-    private fun tasksInRange(tasks: List<TaskItem>, range: StatsRange, now: Long): List<TaskItem> {
+    private fun tasksInRange(tasks: List<TaskItem>, range: StatsRange, today: LocalDate, zone: ZoneId): List<TaskItem> {
         if (range == StatsRange.ALL) return tasks
-        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val start = when (range) {
             StatsRange.TODAY -> today
             // 周一为一周起点（中文习惯）
@@ -136,14 +156,12 @@ class StatsViewModel @Inject constructor(
         }
     }
 
-    private fun lastSevenDays(tasks: List<TaskItem>): List<Float> {
-        val today = Instant.ofEpochMilli(TimeText.now()).atZone(zone).toLocalDate()
-        return (6 downTo 0).map { offset ->
+    private fun lastSevenDays(tasks: List<TaskItem>, today: LocalDate, zone: ZoneId): List<Float> =
+        (6 downTo 0).map { offset ->
             val date = today.minusDays(offset.toLong())
-            tasks.count { task -> task.done && completedDate(task) == date }.toFloat()
+            tasks.count { task -> task.done && completedDate(task, zone) == date }.toFloat()
         }
-    }
 
-    private fun completedDate(task: TaskItem): LocalDate? =
+    private fun completedDate(task: TaskItem, zone: ZoneId): LocalDate? =
         task.completedAtMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
 }

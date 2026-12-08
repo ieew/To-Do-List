@@ -70,6 +70,7 @@ import com.todo.android.core.designsystem.TodoToast
 import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.domain.TaskItem
+import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.WorkspaceItem
 import com.todo.android.core.sync.SyncStatus
 import kotlinx.coroutines.delay
@@ -83,6 +84,7 @@ fun TasksScreen(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: TasksViewModel = viewModel(),
+    onCreateInTag: (String) -> Unit,
 ) {
     // §4.1：用 collectAsState() 而不是 collectAsStateWithLifecycle()。
     // 后者在 STOPPED 时取消收集，于是「后台期间数据变了、界面状态却停在旧值」，
@@ -98,8 +100,13 @@ fun TasksScreen(
     var draft by remember { mutableStateOf("") }
     var sheetOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
-    var actionTarget by remember { mutableStateOf<TaskItem?>(null) }
+    var actionTarget by remember(state.projection.activeWorkspaceId) { mutableStateOf<String?>(null) }
 
+    var tagsOpen by remember(state.projection.activeWorkspaceId) { mutableStateOf(false) }
+    val createTask = {
+        val tag = state.selectedTag?.takeIf { state.scope.type == TaskScopeType.TAG }
+        if (tag != null) onCreateInTag(tag.id) else onOpenDetail(null)
+    }
     val colors = TodoTheme.colors
     val nowMs = TimeText.now()
     val refreshState = rememberPullToRefreshState()
@@ -168,21 +175,25 @@ fun TasksScreen(
                             Text(TimeText.dateLine(nowMs), style = Tokens.Type.chip, color = colors.text3)
                             Spacer(Modifier.height(12.dp))
                             ProgressCard(
+                                title = if (state.scope.type == TaskScopeType.TAG) "标签进度" else "今日进度",
                                 done = state.progressDone,
                                 total = state.progressTotal,
                                 percent = state.percent,
                             )
                             Spacer(Modifier.height(10.dp))
                             ScopeTabs(
-                                allSelected = state.scope.type.name == "ALL",
+                                scopeType = state.scope.type,
+                                tagName = state.selectedTag?.name,
+                                tagsEnabled = state.projection.activeWorkspaceId.isNotEmpty(),
                                 onToday = { viewModel.selectScope(all = false) },
                                 onAll = { viewModel.selectScope(all = true) },
+                                onTags = { tagsOpen = true },
                             )
                             Spacer(Modifier.height(10.dp))
                             QuickAddRow(
                                 value = draft,
                                 onValueChange = { draft = it },
-                                onPlusClick = { onOpenDetail(null) },
+                                onPlusClick = createTask,
                                 onSubmit = {
                                     if (viewModel.quickCreate(draft)) draft = ""
                                 },
@@ -198,7 +209,7 @@ fun TasksScreen(
                                 hint = if (state.search.isNotEmpty()) null else "点右上角搜索或直接输入标题快速创建",
                                 actionLabel = if (state.search.isNotEmpty()) "清除搜索" else "＋ 添加一个",
                                 onAction = {
-                                    if (state.search.isNotEmpty()) viewModel.clearSearch() else onOpenDetail(null)
+                                    if (state.search.isNotEmpty()) viewModel.clearSearch() else createTask()
                                 },
                             )
                         }
@@ -212,7 +223,7 @@ fun TasksScreen(
                                 )
                             }
                             items(state.groups.today, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task }
+                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
                             }
                         }
                         if (state.search.isEmpty() && state.groups.upcoming.isNotEmpty()) {
@@ -224,7 +235,7 @@ fun TasksScreen(
                                 )
                             }
                             items(state.groups.upcoming, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task }
+                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
                             }
                         }
                         if (state.search.isNotEmpty()) {
@@ -236,7 +247,7 @@ fun TasksScreen(
                                 )
                             }
                             items(tasks, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task }
+                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
                             }
                         }
                         if (state.search.isEmpty() && state.groups.completed.isNotEmpty()) {
@@ -248,7 +259,7 @@ fun TasksScreen(
                                 )
                             }
                             items(doneVisible, key = { it.id }) { task ->
-                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task }
+                                TaskListItem(task, state, nowMs, viewModel, onOpenDetail) { actionTarget = task.id }
                             }
                             if (doneRemaining > 0) {
                                 item {
@@ -319,7 +330,20 @@ fun TasksScreen(
         }
     }
 
-    actionTarget?.let { target ->
+    if (tagsOpen) {
+        TaskTagsSheet(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { tagsOpen = false },
+            onSelected = {
+                viewModel.selectTag(state.projection.activeWorkspaceId, it)
+                tagsOpen = false
+                searchOpen = false
+            },
+        )
+    }
+
+    state.projection.tasks.firstOrNull { it.id == actionTarget }?.let { target ->
         ModalBottomSheet(
             onDismissRequest = { actionTarget = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -327,7 +351,7 @@ fun TasksScreen(
         ) {
             TaskQuickActionSheet(
                 task = target,
-                tags = state.projection.tags,
+                tags = state.userTags,
                 onDelete = {
                     actionTarget = null
                     viewModel.deleteTask(target)
@@ -338,7 +362,6 @@ fun TasksScreen(
                 },
                 onToggleTag = { tagId, assigned ->
                     viewModel.toggleTag(target.id, tagId, assigned)
-                    actionTarget = null
                 },
             )
         }
@@ -506,7 +529,7 @@ private fun SearchRow(
 }
 
 @Composable
-private fun ProgressCard(done: Int, total: Int, percent: Int) {
+private fun ProgressCard(title: String, done: Int, total: Int, percent: Int) {
     val colors = TodoTheme.colors
     Column(
         modifier = Modifier
@@ -517,7 +540,7 @@ private fun ProgressCard(done: Int, total: Int, percent: Int) {
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("今日进度", style = Tokens.Type.chip, color = colors.text2)
+            Text(title, style = Tokens.Type.chip, color = colors.text2)
             Spacer(Modifier.weight(1f))
             Text("$done / $total · $percent%", style = Tokens.Type.chip.copy(fontWeight = FontWeight.SemiBold), color = colors.text2)
         }
@@ -527,23 +550,49 @@ private fun ProgressCard(done: Int, total: Int, percent: Int) {
 }
 
 @Composable
-private fun ScopeTabs(allSelected: Boolean, onToday: () -> Unit, onAll: () -> Unit) {
-    val colors = TodoTheme.colors
+private fun ScopeTabs(
+    scopeType: TaskScopeType,
+    tagName: String?,
+    tagsEnabled: Boolean,
+    onToday: () -> Unit,
+    onAll: () -> Unit,
+    onTags: () -> Unit,
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("今天" to !allSelected, "全部" to allSelected).forEach { (label, active) ->
-            Text(
-                text = label,
-                style = Tokens.Type.chip,
-                color = if (active) colors.onPrimary else colors.text2,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Tokens.Radius.full))
-                    .background(if (active) colors.primary else colors.card)
-                    .border(1.dp, if (active) colors.primary else colors.border, RoundedCornerShape(Tokens.Radius.full))
-                    .clickable { if (label == "今天") onToday() else onAll() }
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-            )
-        }
+        ScopeChip("今天", scopeType == TaskScopeType.TODAY, onToday)
+        ScopeChip("全部", scopeType == TaskScopeType.ALL, onAll)
+        ScopeChip(
+            label = if (tagName != null) "标签：$tagName ▾" else "标签 ▾",
+            active = scopeType == TaskScopeType.TAG,
+            onClick = onTags,
+            modifier = Modifier.weight(1f, fill = false),
+            enabled = tagsEnabled,
+        )
     }
+}
+
+@Composable
+private fun ScopeChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val colors = TodoTheme.colors
+    Text(
+        text = label,
+        style = Tokens.Type.chip,
+        color = if (active) colors.onPrimary else if (enabled) colors.text2 else colors.text3,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .clip(RoundedCornerShape(Tokens.Radius.full))
+            .background(if (active) colors.primary else colors.card)
+            .border(1.dp, if (active) colors.primary else colors.border, RoundedCornerShape(Tokens.Radius.full))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    )
 }
 
 @Composable

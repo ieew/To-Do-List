@@ -49,6 +49,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,14 +64,17 @@ import com.todo.android.core.designsystem.Tokens
 import java.time.Instant
 import java.time.ZoneId
 import java.time.LocalDate
+import kotlinx.coroutines.flow.Flow
 
 @Composable
 fun CalendarScreen(
     onOpenDetail: (String) -> Unit,
+    selectedTag: Flow<Pair<String, String>?>,
     modifier: Modifier = Modifier,
     viewModel: CalendarViewModel = viewModel(),
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val states = remember(viewModel, selectedTag) { viewModel.observeState(selectedTag) }
+    val state by states.collectAsStateWithLifecycle(initialValue = viewModel.initialState)
     val colors = TodoTheme.colors
     val nowMs = TimeText.now()
     val listState = rememberLazyListState()
@@ -128,10 +132,23 @@ fun CalendarScreen(
                     Text("${state.selectedDate.year}", style = Tokens.Type.meta, color = colors.text3)
                 }
             }
-            Spacer(Modifier.weight(1f))
-            ScopePill("今天", !state.allSelected) { viewModel.selectScope(false) }
-            Spacer(Modifier.width(6.dp))
-            ScopePill("全部", state.allSelected) { viewModel.selectScope(true) }
+            val tagName = state.tagName
+            if (tagName != null) {
+                Text(
+                    text = "标签：$tagName",
+                    style = Tokens.Type.chip,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+                ScopePill("今天", !state.allSelected) { viewModel.selectScope(false) }
+                Spacer(Modifier.width(6.dp))
+                ScopePill("全部", state.allSelected) { viewModel.selectScope(true) }
+            }
             Spacer(Modifier.width(8.dp))
             Icon(
                 Icons.Rounded.ChevronRight,
