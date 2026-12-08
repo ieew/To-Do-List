@@ -1,0 +1,104 @@
+<script lang="ts">
+  import { Info } from 'lucide-svelte';
+</script>
+
+<!--
+  「关于」面板：全静态，原本是 SettingsOverlay 里 2158 行的一部分。
+  拆出的同时把 .about-hero / .about-mark / .build-chip / .about-list 四个
+  仅此处使用的样式一起搬过来（Svelte 的 style 是组件级作用域，必须跟着走）。
+  .info-banner / .info-icon 是跨面板共享的，留在父组件。
+-->
+<div class="settings-panel">
+  <div class="about-hero">
+    <div class="about-mark">✓</div>
+    <div>
+      <h3>待办清单</h3>
+      <p>Windows 端 UI 原型 · v0.1.0</p>
+    </div>
+    <span class="build-chip">Tauri 2 · Svelte 5</span>
+  </div>
+
+  <div class="setting-group">
+    <div class="setting-group-title">架构摘要</div>
+    <div class="about-list">
+      <div><strong>状态真相</strong><span>op_log 只追加，投影由确定性 reducer 得出。</span></div>
+      <div><strong>冲突裁决</strong><span>字段级 LWW；标签与子任务 OR-Set add-wins。</span></div>
+      <div><strong>前端约束</strong><span>不持久化业务数据，不实现合并与权限逻辑。</span></div>
+      <div><strong>AI</strong><span>只生成普通 op，source=ai 仅用于审计。</span></div>
+    </div>
+  </div>
+
+  <div class="info-banner">
+    <Info size="13" class="info-icon" />
+    <span>当前为交互原型，任务数据在内存中；接入 Rust 后所有读写经 typed IPC commands。</span>
+  </div>
+</div>
+
+<style>
+  .about-hero {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+    padding: var(--space-4);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-card);
+  }
+  .about-mark {
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-md);
+    background: linear-gradient(135deg, var(--color-primary), var(--color-success));
+    color: #fff;
+    font-size: 20px;
+    font-weight: var(--weight-bold);
+  }
+  .about-hero h3 {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: var(--weight-bold);
+  }
+  .about-hero p {
+    margin: 3px 0 0;
+    font-size: var(--text-sm);
+    color: var(--color-text-3);
+  }
+  .build-chip {
+    margin-left: auto;
+    padding: 3px 9px;
+    border-radius: var(--radius-full);
+    background: var(--color-primary-50);
+    color: var(--color-primary);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+  }
+  .about-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .about-list div {
+    display: flex;
+    gap: var(--space-3);
+    padding: 9px var(--space-4);
+    border-bottom: 1px solid var(--color-border-2);
+    font-size: var(--text-base);
+  }
+  .about-list div:last-child {
+    border-bottom: none;
+  }
+  .about-list strong {
+    width: 74px;
+    flex-shrink: 0;
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-2);
+  }
+  .about-list span {
+    color: var(--color-text-3);
+    line-height: 1.6;
+  }
+</style>

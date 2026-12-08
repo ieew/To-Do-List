@@ -674,3 +674,43 @@ body.is-resizing * {
     scroll-behavior: auto !important;
   }
 }
+/* 通用信息横幅：跨 SettingsOverlay 各面板与 AboutPanel 共用。
+   原先是 SettingsOverlay 的组件级样式，拆出 AboutPanel 后发现：Svelte 的 scoped 样式
+   不会作用到子组件内部 DOM（父组件 hash 不会加到子组件元素上），横幅会丢失全部样式。
+   放在全局可让后续继续拆分的面板直接复用，不必每个都复制一遍。 */
+.info-banner {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: 14px;
+  padding: 9px var(--space-3);
+  border: 1px solid #bfdbfe;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary-50);
+  color: var(--color-text-2);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.info-banner.warning {
+  border-color: #fcd34d;
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.info-banner.danger {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+  margin: 0 var(--space-4) 12px;
+}
+
+.info-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+[data-theme='dark'] .info-banner.warning {
+  border-color: rgba(245, 158, 11, 0.3);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+}
