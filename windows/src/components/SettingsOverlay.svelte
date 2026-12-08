@@ -20,6 +20,7 @@
   import { ipc, isTauri } from '../lib/ipc';
   import { store } from '../lib/store.svelte';
   import AboutPanel from './settings/AboutPanel.svelte';
+  import ShortcutsPanel from './settings/ShortcutsPanel.svelte';
   import type { Priority, Role, Settings, SyncPreflight } from '../lib/types';
 
   type SectionId =
@@ -208,17 +209,6 @@
     { value: 'low', label: '低' }
   ];
 
-  const shortcutRows = [
-    ['Esc', '关闭抽屉 / 对话框'],
-    ['Ctrl + N', '新建任务'],
-    ['Ctrl + F', '聚焦搜索'],
-    ['Ctrl + Shift + T', '主窗口 ⇄ 便利贴'],
-    ['Ctrl + ,', '打开设置'],
-    ['Ctrl + Enter', '保存详情'],
-    ['↑ / ↓', '在任务列表内移动焦点'],
-    ['Enter', '打开焦点任务详情'],
-    ['Space', '切换焦点任务完成态']
-  ];
 
   const dirty = $derived(
     JSON.stringify(draft) !== JSON.stringify(store.settings) ||
@@ -1264,21 +1254,7 @@
           </div>
         </div>
       {:else if active === 'shortcuts'}
-        <div class="settings-panel">
-          <p class="panel-desc">所有可点击元素支持 Tab 聚焦；焦点环为 0 0 0 2px primary-50。</p>
-          <div class="setting-group">
-            <table class="shortcut-table">
-              <tbody>
-                {#each shortcutRows as [keys, action] (keys)}
-                  <tr>
-                    <td>{action}</td>
-                    <td><span class="kbd">{keys}</span></td>
-                  </tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <ShortcutsPanel />
       {:else}
         <AboutPanel />
       {/if}
@@ -1446,31 +1422,6 @@
     padding: var(--space-5);
   }
 
-  .settings-panel {
-    animation: fade-in var(--duration-base) var(--ease-standard);
-  }
-
-  .panel-desc {
-    max-width: 640px;
-    margin: 0 0 var(--space-4);
-    color: var(--color-text-2);
-    font-size: var(--text-base);
-    line-height: 1.7;
-  }
-
-  .setting-group {
-    margin-bottom: 14px;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: var(--color-card);
-    overflow: hidden;
-  }
-
-  .setting-group .panel-desc {
-    padding: 0 14px;
-    margin: 0 0 var(--space-2);
-  }
-
   .manage-list {
     display: flex;
     flex-direction: column;
@@ -1546,58 +1497,10 @@
     flex: 1;
   }
 
-  .setting-group-title {
-    padding: 12px var(--space-4) 0;
-    font-size: 10.5px;
-    font-weight: var(--weight-semibold);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--color-text-3);
-  }
-
-  .setting-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-4);
-    padding: 12px var(--space-4);
-    border-bottom: 1px solid var(--color-border-2);
-  }
-
-  .setting-row:last-child {
-    border-bottom: none;
-  }
-
   .setting-row.vertical {
     flex-direction: column;
     align-items: stretch;
     gap: var(--space-2);
-  }
-
-  .setting-label {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .setting-title {
-    font-size: var(--text-base);
-    font-weight: var(--weight-medium);
-    line-height: 1.4;
-    color: var(--color-text);
-  }
-
-  .setting-desc {
-    margin-top: 2px;
-    color: var(--color-text-3);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .setting-control {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    flex-shrink: 0;
   }
 
   .compact-select {
@@ -1867,29 +1770,6 @@
 
   .invite-btn {
     margin-bottom: 14px;
-  }
-
-  .shortcut-table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-
-  .shortcut-table tr {
-    border-bottom: 1px solid var(--color-border-2);
-  }
-
-  .shortcut-table tr:last-child {
-    border-bottom: none;
-  }
-
-  .shortcut-table td {
-    padding: 9px var(--space-4);
-    font-size: var(--text-base);
-    color: var(--color-text-2);
-  }
-
-  .shortcut-table td:last-child {
-    text-align: right;
   }
 
   .key-status {

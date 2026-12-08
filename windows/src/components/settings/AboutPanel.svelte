@@ -1,5 +1,8 @@
 <script lang="ts">
   import { Info } from 'lucide-svelte';
+  // 面板结构样式（settings-panel / setting-group 等）来自共享文件：
+  // 它们被 8 个面板共用，不能靠父组件的 scoped 样式穿过组件边界。
+  import './settings-shared.css';
 </script>
 
 <!--
