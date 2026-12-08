@@ -120,13 +120,32 @@ object AiPromptBuilder {
         tagNameById: Map<String, String>,
         listNameById: Map<String, String>,
     ): String {
-        val subtasks = subtasks.joinToString(",") { sub ->
-            """{"id":"${sub.id}","text":"${sub.text.escape()}","done":${sub.done}}"""
+        // 空值字段一律不输出：每条任务少付十几个字符，任务多时能省下几千 token。
+        // start_at 有值时必须输出：它是「是否已开始 / 会不会出现在今天」的唯一依据，
+        // 漏掉它模型说「改开始时间」时只能去改唯一见到的时间字段 due_at。
+        // 清单同时给 id 与名称：提示词要求优先用 id，只给名称会让模型回名称。
+        val parts = mutableListOf(
+            """"id":"$id"""",
+            """"title":"${title.escape()}"""",
+            """"status":"${if (done) "done" else "todo"}"""",
+            """"priority":"$priority"""",
+            """"list_id":"$listId"""",
+        )
+        listNameById[listId]?.takeIf { it.isNotBlank() }?.let {
+            parts += """"list":"${it.escape()}""""
         }
-        val tagNames = tagIds.mapNotNull { tagNameById[it] }.joinToString(",") { "\"${it.escape()}\"" }
-        return """{"id":"$id","title":"${title.escape()}","status":"${if (done) "done" else "todo"}",""" +
-            """"due_at":"${dueAt ?: ""}","list":"${listNameById[listId].orEmpty().escape()}",""" +
-            """"tags":[$tagNames],"subtasks":[$subtasks]}"""
+        startAt?.takeIf { it.isNotBlank() }?.let { parts += """"start_at":"$it"""" }
+        dueAt?.takeIf { it.isNotBlank() }?.let { parts += """"due_at":"$it"""" }
+        remindAt?.takeIf { it.isNotBlank() }?.let { parts += """"remind_at":"$it"""" }
+        tagIds.mapNotNull { tagNameById[it] }.takeIf { it.isNotEmpty() }?.let { names ->
+            parts += """"tags":[${names.joinToString(",") { "\"${it.escape()}\"" }}]"""
+        }
+        subtasks.takeIf { it.isNotEmpty() }?.let { subs ->
+            parts += """"subtasks":[${subs.joinToString(",") { sub ->
+                """{"id":"${sub.id}","text":"${sub.text.escape()}","done":${sub.done}}"""
+            }}]"""
+        }
+        return parts.joinToString(",", "{", "}")
     }
 
     private fun String.escape(): String = replace("\\", "\\\\").replace("\"", "\\\"")
@@ -153,7 +172,8 @@ object AiPromptBuilder {
 规则：
 1. task_id / subtask_id 只能取快照里出现过的值，不要编造。
 2. update_fields 的 patch 只允许 title / notes / start_at / due_at / remind_at / priority / list_id。
-3. 清单与标签用名称，必须是快照里已存在的名称。
+   start_at=开始时间（决定是否进入「今天」），due_at=截止时间（只是期限），两者不可混用：用户说开始时间只能改 start_at。
+3. 清单优先用快照 tasks 里的 list_id；创建任务时用 lists 里的 name 或 id，且必须已存在。标签用名称。
 4. 时间用带时区的 RFC3339，基于快照里的 now 推算；用户没说时间就不要猜。
 5. 一次最多 ${'$'}MAX_OPERATIONS 条操作，不要输出解释或 Markdown。
 6. 只要用户的说法对应快照里的任务或能新建任务，就必须给出至少一条 operation；

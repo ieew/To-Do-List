@@ -2,6 +2,7 @@ package com.todo.android.core.ai
 
 import com.todo.android.core.data.settings.AiChannels
 import com.todo.android.core.data.time.IsoTime
+import com.todo.android.core.domain.TodoList
 import com.todo.android.core.domain.WorkspaceProjection
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -234,6 +235,9 @@ object AiIntentParser {
             "update_fields" -> {
                 val target = requireTask(op, projection, warnings) ?: return null
                 val patch = linkedMapOf<String, String>()
+                // 空时间值不写进 patch 的空串，转成 clearFields 的 JsonNull，
+                // 否则库里会同时存在 "" 与 null 两种「无值」表示。
+                val emptied = linkedSetOf<String>()
                 val patchObj = op["patch"] as? JsonObject
                 patchObj?.forEach { (key, value) ->
                     if (key !in EDITABLE_FIELDS) {
@@ -242,7 +246,7 @@ object AiIntentParser {
                     }
                     val text = (value as? JsonPrimitive)?.contentOrNull
                     if (text.isNullOrBlank()) {
-                        if (key in setOf("start_at", "due_at", "remind_at")) patch[key] = ""
+                        if (key in setOf("start_at", "due_at", "remind_at")) emptied += key
                         return@forEach
                     }
                     if (key.endsWith("_at") && IsoTime.parseMs(text) == null) {
@@ -253,12 +257,24 @@ object AiIntentParser {
                         warnings += "优先级「$text」不合法，已忽略"
                         return@forEach
                     }
+                    if (key == "list_id") {
+                        // 快照给模型看的是清单名称，这里必须归一化成 id 再落库，
+                        // 否则「工作」这种名称会被直接写成 list_id，任务从此查不到。
+                        val resolved = resolveTaskList(text, projection)
+                        if (resolved == null) {
+                            warnings += "清单「$text」不存在，已忽略这次改清单"
+                            return@forEach
+                        }
+                        patch[key] = resolved.id
+                        return@forEach
+                    }
                     patch[key] = if (key == "priority") text.lowercase() else text
                 }
-                val clearFields = (op["clear_fields"] as? JsonArray)
+                val clearFields = ((op["clear_fields"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     ?.filter { it in EDITABLE_FIELDS }
-                    .orEmpty()
+                    .orEmpty() + emptied)
+                    .distinct()
                 if (patch.isEmpty() && clearFields.isEmpty()) {
                     warnings += "「${target.title}」的修改内容为空，已忽略"
                     return null
@@ -338,12 +354,15 @@ object AiIntentParser {
             warnings += "忽略了一条没有标题的新建操作"
             return null
         }
-        val defaultList = projection.lists.firstOrNull { it.smart } ?: projection.lists.firstOrNull()
+        // 任务归属只能落在普通清单：智能清单（「今天」）是投影出来的虚拟视图，
+        // 把 task.list_id 指向它会让任务落进一个不承载归属的清单，侧栏与筛选都查不到。
+        val defaultList = projection.taskLists.firstOrNull()
+            ?: projection.lists.firstOrNull { !it.smart }
         val listName = (op["list"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val list = if (listName.isBlank()) {
             defaultList
         } else {
-            projection.lists.firstOrNull { it.name.trim() == listName } ?: run {
+            resolveTaskList(listName, projection) ?: run {
                 warnings += "清单「$listName」不存在，已回落到默认清单"
                 defaultList
             }
@@ -391,6 +410,23 @@ object AiIntentParser {
             tagNames = matchedTags.map { it.name },
             subtasks = subtasks,
         )
+    }
+
+    /**
+     * 把模型给的清单说法解析成普通清单。
+     *
+     * 先匹配 id，再匹配名称（大小写不敏感）。**只在 [WorkspaceProjection.taskLists] 内查找**：
+     * 智能清单是投影出来的虚拟视图，任务归属不能落在那里。
+     */
+    private fun resolveTaskList(
+        raw: String,
+        projection: WorkspaceProjection,
+    ): TodoList? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        val lists = projection.taskLists
+        return lists.firstOrNull { it.id == clean }
+            ?: lists.firstOrNull { it.name.trim().equals(clean, ignoreCase = true) }
     }
 
     private fun requireTask(

@@ -78,7 +78,9 @@ class AiIntentParserTest {
         assertEquals(1, plan.operations.size)
         val create = plan.operations.first() as AiOperation.CreateTask
         assertEquals("旧格式任务", create.title)
-        assertEquals("ws-today", create.listId)
+        // 默认清单必须是非 smart 的普通清单：智能清单「今天」只是投影出来的虚拟视图，
+        // 任务归属落在那里会查不到。
+        assertEquals("ws-work", create.listId)
         assertTrue("缺失截止时间应补默认值", create.dueAtIso.isNotBlank())
     }
 
@@ -307,5 +309,74 @@ class AiIntentParserTest {
 
         assertTrue(plan.operations.isEmpty())
         assertEquals(AiChannels.WEB, plan.channel)
+    }
+
+    @Test
+    fun defaultListNeverFallsIntoSmartList() {
+        // 智能清单是投影出来的虚拟视图，任务归属落在那里会查不到。
+        val text = """{"operations":[{"op":"create_task","title":"没指定清单"}]}"""
+
+        val plan = AiIntentParser.parse(text, projection(), now)
+
+        val create = plan.operations.single() as AiOperation.CreateTask
+        assertEquals("ws-work", create.listId)
+        assertTrue("不能落到智能清单", create.listId != "ws-today")
+    }
+
+    @Test
+    fun updateListIdByNameResolvesToRealId() {
+        // 快照给模型看的是清单名称，模型自然回名称；
+        // 若不归一化，字符串「工作」会被当成 list_id 直接落库，任务从此查不到。
+        val text = """
+            {"operations":[{"op":"update_fields","task_id":"task-1","patch":{"list_id":"工作"}}]}
+        """.trimIndent()
+
+        val plan = AiIntentParser.parse(text, projection(), now)
+
+        val update = plan.operations.single() as AiOperation.UpdateFields
+        assertEquals("ws-work", update.patch["list_id"])
+    }
+
+    @Test
+    fun updateListIdToUnknownIsDropped() {
+        // 不存在的清单不能落库，否则 task.list_id 指向一个不存在的 id。
+        // 这条操作只有 list_id 一个字段，被丢弃后就没有可写入的内容，整条操作应被忽略。
+        val text = """
+            {"operations":[{"op":"update_fields","task_id":"task-1","patch":{"list_id":"不存在的清单"}}]}
+        """.trimIndent()
+
+        val plan = AiIntentParser.parse(text, projection(), now)
+
+        assertTrue("未知清单不应产生可写入操作", plan.operations.isEmpty())
+        assertTrue("要给出提示", plan.warnings.any { it.contains("不存在") })
+    }
+
+    @Test
+    fun updateListIdToUnknownKeepsOtherFields() {
+        // 清单无效时只丢这一个字段，不能连带丢掉同一操作里有效的修改。
+        val text = """
+            {"operations":[{"op":"update_fields","task_id":"task-1",
+             "patch":{"list_id":"不存在的清单","priority":"high"}}]}
+        """.trimIndent()
+
+        val plan = AiIntentParser.parse(text, projection(), now)
+
+        val update = plan.operations.single() as AiOperation.UpdateFields
+        assertEquals("high", update.patch["priority"])
+        assertTrue("未知清单不能写进 patch", update.patch["list_id"] == null)
+    }
+
+    @Test
+    fun emptyTimeValueBecomesClearFieldNotEmptyString() {
+        // 库里不能同时存在 "" 与 null 两种「无值」表示。
+        val text = """
+            {"operations":[{"op":"update_fields","task_id":"task-1","patch":{"due_at":""}}]}
+        """.trimIndent()
+
+        val plan = AiIntentParser.parse(text, projection(), now)
+
+        val update = plan.operations.single() as AiOperation.UpdateFields
+        assertTrue("空时间不能写进 patch", update.patch["due_at"] == null)
+        assertTrue("应该转成 clearFields", update.clearFields.contains("due_at"))
     }
 }

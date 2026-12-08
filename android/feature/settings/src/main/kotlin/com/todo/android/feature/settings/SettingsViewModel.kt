@@ -440,6 +440,11 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsStore.update { it.copy(aiImageInput = enabled) } }
     }
 
+    /** 危险操作开关：默认关闭，关闭时 AI 不得标记完成或删除任务。 */
+    fun setAiAllowDestructive(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.update { it.copy(aiAllowDestructive = enabled) } }
+    }
+
     fun setAiEndpoint(endpoint: String) {
         viewModelScope.launch { settingsStore.update { it.copy(aiEndpoint = endpoint.trim()) } }
     }

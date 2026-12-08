@@ -309,6 +309,14 @@ class AiViewModel @Inject constructor(
 
     fun requestWrite() {
         val intent = local.value.intent ?: return
+        // 危险操作必须先被设置项放行，与 Windows 的 ai_destructive_disabled 一致。
+        // 只靠二次确认不够：开关默认关闭时，用户不该被「确认一下」推着删除任务。
+        if (intent.hasDangerous && !currentSettings().aiAllowDestructive) {
+            local.value = local.value.copy(
+                error = "已关闭 AI 修改完成状态/删除任务，请在设置里开启后再试",
+            )
+            return
+        }
         val threshold = settingsThreshold()
         // 危险操作（删除 / 标记完成）无论多少条都需两步确认，其余按阈值。
         val needConfirm = intent.hasDangerous || intent.operations.size >= threshold

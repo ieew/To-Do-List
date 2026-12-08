@@ -90,6 +90,13 @@ data class AppSettings(
     val aiConfirmThreshold: Int = 10,
     /** AI 召回条数：相关任务按时间排序后最多带多少条进上下文。 */
     val aiRecallLimit: Int = 20,
+    /**
+     * 允许 AI 修改任务完成状态与删除任务。
+     *
+     * 默认 false，与 Windows 的 `ai_allow_destructive` 一致：危险操作需要用户显式开启，
+     * 开启后仍会走二次确认。
+     */
+    val aiAllowDestructive: Boolean = false,
     /** 上次使用的 AI 通道（[AiChannels]），决定 AI 助手打开时停在哪个标签页。 */
     val aiChannel: String = AiChannels.API,
 )

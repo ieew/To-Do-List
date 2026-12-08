@@ -55,6 +55,12 @@ internal fun AiPanel(state: SettingsUiState, viewModel: SettingsViewModel) {
         )
         SettingDivider()
         SettingRow(
+            title = "允许修改完成状态/删除",
+            description = "危险操作。关闭时 AI 无法标记完成或删除任务，开启后仍需二次确认",
+            trailing = { TodoSwitch(state.settings.aiAllowDestructive, viewModel::setAiAllowDestructive) },
+        )
+        SettingDivider()
+        SettingRow(
             title = "上次使用的通道",
             description = if (AiChannels.normalize(state.settings.aiChannel) == AiChannels.WEB) {
                 "网页版 DeepSeek，AI 助手打开时直接进入该页"
