@@ -45,6 +45,7 @@ import androidx.activity.compose.BackHandler
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.todo.android.core.designsystem.EmptyState
+import com.todo.android.core.designsystem.InlineWarning
 import com.todo.android.core.designsystem.SkeletonScreen
 import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
@@ -69,6 +70,7 @@ fun TodoApp(
     val screen by viewModel.screen.collectAsStateWithLifecycle()
     val theme by viewModel.themeMode.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val notice by viewModel.notice.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -177,6 +179,18 @@ fun TodoApp(
                         is Screen.History -> HistoryScreen(
                             taskId = current.taskId,
                             onBack = { viewModel.back() },
+                        )
+                    }
+
+                    // 同步告警（被拒修改、时钟漂移、登录问题）：早先这条流无人收集，
+                    // 告警 100% 丢失，用户只看到「改动没生效」却不知原因。
+                    notice?.let { item ->
+                        InlineWarning(
+                            text = item.message,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+                                .clickable { viewModel.dismissNotice() },
                         )
                     }
                 }

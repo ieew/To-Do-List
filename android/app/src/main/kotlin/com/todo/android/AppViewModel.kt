@@ -21,7 +21,6 @@ import com.todo.android.core.sync.SyncState
 import com.todo.android.core.sync.SyncStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,7 +28,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -90,8 +88,20 @@ class AppViewModel @Inject constructor(
     /** 最近一次应用的周期同步间隔（分钟），避免设置每次 emit 都重排 Worker。 */
     private var periodicMinutes = 0
 
-    private val noticeChannel = Channel<SyncNotice>(Channel.BUFFERED)
-    val notices = noticeChannel.receiveAsFlow()
+    /**
+     * 最近一条同步提示；null 表示没有需要展示的提示。
+     *
+     * 早先用的是 `Channel(BUFFERED)` + `receiveAsFlow()`，但全仓没有任何收集点：
+     * 通道填满后转发协程的 `send` 会**永久挂起**，`markRejectedAll` 这类告警 100% 丢失。
+     * 改成 StateFlow 后，没人订阅也不会阻塞、不丢最新一条，UI 接上即可显示。
+     */
+    private val _notice = MutableStateFlow<SyncNotice?>(null)
+    val notice: StateFlow<SyncNotice?> = _notice.asStateFlow()
+
+    /** 关闭当前提示（用户点掉横幅）。 */
+    fun dismissNotice() {
+        _notice.value = null
+    }
 
     val themeMode: StateFlow<ThemeMode> = _settings
         .map { ThemeMode.from(it.theme) }
@@ -124,7 +134,8 @@ class AppViewModel @Inject constructor(
                 if (it.status == SyncStatus.SYNCED) runCatching { reminderScheduler.rescheduleAll() }
             }
         }
-        viewModelScope.launch { syncEngine.notices.collect { noticeChannel.send(it) } }
+        // StateFlow 赋值不会挂起：早先的 Channel.send 在无人收集时会永久阻塞这条协程。
+        viewModelScope.launch { syncEngine.notices.collect { _notice.value = it } }
         viewModelScope.launch {
             syncNotifier.setForeground(true)
             syncNotifier.foregroundRequests.collect { syncEngine.runOnce() }
