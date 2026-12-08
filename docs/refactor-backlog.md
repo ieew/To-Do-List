@@ -189,6 +189,47 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 | ime-plugin | `bash tools/test.sh` | 95 passed（需 AJAR 指向 android-37） |
 
 
+## 七点三、分层修复（进行中，压缩后从这里继续）
+
+### 已完成
+
+**安卓：为 8 个模块补齐 core:domain 显式依赖**（未提交）
+`core/ai`、`core/reminder`、`core/sync`、`feature/calendar`、`feature/detail`、
+`feature/settings`、`feature/stats`、`feature/tasks` 都在用 `core.domain` 的类型
+（`TaskItem` / `TagItem` / `Fields` 等），但没有一处声明 `core:domain` ——
+它们全靠 `core:data` 的 `api(project(":core:domain"))` 传递拿到。
+已在各自 `build.gradle.kts` 的 dependencies 里补 `implementation(project(":core:domain"))`。
+验证：`:app:compileDebugKotlin` 通过。
+
+### 下一步（按顺序）
+
+1. **把 `api` 改成 `implementation`**（这是补齐显式依赖之后才能做的一步）。
+   当前用 `api(project(...))` 的位置：
+   - `core/ai` → `core:data`
+   - `core/data` → `core:domain`
+   - `core/designsystem` → `core:domain`
+   - `core/dsh` → `core:data`、`core:network`
+   - `core/network` → `core:domain`
+   - `core/reminder` → `core:data`
+   - `core/sync` → `core:data`、`core:network`
+   改完必须重跑 `:app:compileDebugKotlin` —— 若有模块还在偷偷依赖传递，会在这里暴露。
+   （`core/data` → `core:domain` 这一条要特别小心：`OpRepository` 的公开签名里用了
+   `Op` / `Hlc` 等 domain 类型，属于真正的 API 面，应保持 `api`。）
+
+2. 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME`（UI 直连网络/数据库）。
+
+3. windows：`reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands` 层（API 层）。
+   注意本机无法编译 Rust，改动需在 Windows 上 `cargo test` 确认。
+
+### 已否决的一条（不要再试）
+
+**服务端 6 份 `port.py` 不是重复，不要合并。**
+诊断记录说它们「除首行 docstring 外完全相同」——属实（实测 5 份字节级一致，
+`sync_push` 版多两个 import）。但这是**有意的依赖倒置**：`server-design.md` §二 明确
+要求「每个功能目录含 handler / usecase / port / schemas」，且每个 slice 只 import
+**自己目录**的 `ServicesPort`（已逐一确认）。合并成公共端口会让所有切片耦合到同一个
+定义上，任一slice 加依赖都要改公共文件，耦合反升。**保持现状。**
+
 ## 七点四、业务完整性评估（本轮重构后专项核查）
 
 用逐字节比对而非目测，结论：**业务逻辑零损失，但发现并修掉了 3 个自身引入的缺陷**。

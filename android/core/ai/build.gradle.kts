@@ -17,6 +17,7 @@ android {
 
 dependencies {
     api(project(":core:data"))
+    implementation(project(":core:domain"))
     implementation(project(":core:network"))
 
     implementation(libs.okhttp)
