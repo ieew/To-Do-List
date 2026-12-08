@@ -1078,6 +1078,15 @@ impl Projection {
             .iter()
             .map(|task| (task.id.clone(), task.title.clone()))
             .collect();
+        // 唯一的物理时钟读取点，且**只服务于 history 的展示文案**：
+        // build_history 用它把 op.physical_ms 渲染成「3 分钟前」「10月24日 18:00」，
+        // 不参与任何合并裁决——裁决只用 op 自带 HLC（见 conventions §四-2 的本意：
+        // 「HLC 的物理分量只能来自传入的 HLC 结构」）。
+        // 投影的数据部分对同一份 op 序列仍完全确定；只有相对时间文案随「现在」变化，
+        // 这是有意的：历史列表要显示「多久之前」。
+        // TODO(windows): 若要为 history 文案写确定性测试，把 now_ms 提为 from_state
+        // 与 Projection::build 的参数（6 个生产调用点 + 6 处测试）。当前无 CI 门禁脚本
+        // 强制检查此项（tools/ 下无对应检查），故按「意图清晰」而非「形式合规」处理。
         let now = Local::now().timestamp_millis();
         let history = build_history(
             &state,
