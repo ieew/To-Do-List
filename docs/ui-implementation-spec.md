@@ -283,7 +283,7 @@
 
 ### 3.18 AI 助手双通道
 
-> `SHOW_WEB_BRIDGE = true`，界面显示「API 直连 / 网页版 DeepSeek」双 Tab。Tab 选择会持久化（Windows `localStorage` 的 `todo.aiMode`，Android `AppSettings.aiChannel`），再次打开 AI 助手直接落到上次使用的通道。
+> `SHOW_WEB_BRIDGE = true`，界面显示「API 直连 / 网页版 DeepSeek」双 Tab。Tab 选择会持久化（Windows Rust `preferences` 表的 `ai_channel` 键，Android `AppSettings.aiChannel`），再次打开 AI 助手直接落到上次使用的通道。
 
 AI 助手弹窗顶部提供两个 Tab：「API 直连」与「网页版 DeepSeek」。两个通道共用输入框、草案预览与写入确认。
 

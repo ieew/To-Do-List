@@ -285,7 +285,8 @@ class AiIntentParserTest {
     }
 
     @Test
-    fun channelOnlyAffectsSourceModel() {        val text = """{"operations":[{"op":"create_task","title":"网页来的任务"}]}"""
+    fun channelOnlyAffectsSourceModel() {
+        val text = """{"operations":[{"op":"create_task","title":"网页来的任务"}]}"""
 
         val api = AiIntentParser.parse(text, projection(), now)
         val web = AiIntentParser.parse(text, projection(), now, channel = AiChannels.WEB)
