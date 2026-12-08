@@ -250,9 +250,20 @@ volatile 字段，并回调 `ensureToken`/`scheduleReconnect`/`fireStatus`。搬
 
 ### 下一步（按顺序）
 
-1. 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME`（UI 直连网络/数据库）。
-   注意：`feature/settings` 现在已显式依赖 `core:network`，改完后若不再直接用到，
-   这条 `implementation(project(":core:network"))` 应一并回收。
+**A2. 设置页不再直连网络 API 与数据库文件名**（✅ 已提交 c6189d9）
+
+两处越层依赖与处理：
+- 注入 `AuthApi` 直接 `apiCall(json){ authApi.health() }` → `AccountManager.checkHealth()`，
+  返回同步层自己的 `HealthSnapshot(status, dbSeq)`。UI 不再认识 `AuthApi`。
+- 全限定名读 `TodoDatabase.NAME` 拼数据库文件名 → `OpRepository.databaseSizeBytes()`，
+  Impl 用已注入的 context 读主库与 `-wal`（WAL 里是未 checkpoint 的数据，漏掉会低估）。
+
+顺带清掉因此失效的注入与 import：`AuthApi`、`json`、`context`、`apiCall`。
+
+**原计划「A2 完成后回收 feature/settings → core:network」经实测不成立**：它仍在用 6 个
+network 符号（`ApiResult`/`BaseUrl`/`ServerConfig`/`SessionManager`/`RecoveryChoice`/
+`RecoveryConflict`）。这些属于设置页固有职责面，继续下沉需要重设计 session 与 recovery
+门面，风险大于收益。**保留该依赖**。
 
 2. windows：`reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands` 层（API 层）。
    注意本机无法编译 Rust，改动需在 Windows 上 `cargo test` 确认。
@@ -485,8 +496,8 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 | # | 任务 | 状态 | 验证方式 |
 | --- | --- | --- | --- |
 | A1 | 安卓 `api(project(...))` → `implementation(...)`：9 处只保留 2 处真 API 面（`core/data`→`core:domain`、`core:designsystem`→`core:domain`） | ✅ 18968a9 | 编译 + 178 项测试 |
-| A2 | 安卓 `SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME` | ⏳ **下一步** | 引入 usecase 后 `./gradlew test` |
-| A2b | 回收 A2 期间临时补的 `feature/settings` → `core:network` 依赖 | ⏳ 随 A2 | 编译 |
+| A2 | 安卓 `SettingsViewModel` 不再直连 `AuthApi` 与 `TodoDatabase.NAME` | ✅ c6189d9 | 编译 + 178 项测试 |
+| A2b | ~~回收 `feature/settings` → `core:network`~~ | ❌ 已否决：实测仍用 6 个 network 符号，属固有职责面 | 见七点三 A2 |
 | A3 | windows `reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands`（API 层） | ⏳ | **本机无法编译 Rust**，需 Windows `cargo test` |
 | A4 | Session.java 拆分评估 | ✅ 只做值对象提取（见七点三） | E2E 全绿 |
 
