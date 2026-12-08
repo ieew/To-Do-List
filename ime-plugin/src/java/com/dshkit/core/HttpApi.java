@@ -28,9 +28,7 @@ public final class HttpApi {
             this.code = code == null ? "" : code;
         }
 
-        public boolean retryable() {
-            return status == 0 || status == 429 || status >= 500;
-        }
+
     }
 
     public static final class Tokens {

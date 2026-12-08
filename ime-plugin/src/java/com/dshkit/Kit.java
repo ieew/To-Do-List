@@ -10,7 +10,6 @@ import android.content.SharedPreferences;
 import android.os.Build;
 
 import com.dshkit.core.Config;
-import com.dshkit.core.EventBus;
 import com.dshkit.core.HttpApi;
 import com.dshkit.core.Json;
 import com.dshkit.core.Levels;
@@ -34,7 +33,7 @@ import java.io.File;
 import java.util.Map;
 
 /**
- * L1 门面 + 组合根：把 L2 内核（Store/Scheduler/EventBus/Log）、
+ * L1 门面 + 组合根：把 L2 内核（Store/Scheduler/Log）、
  * L3 能力（HttpApi / MqttTransport / Session）、L4 模块（Notify）接起来。
  *
  * 对外只有一个稳定 ABI：{@link #call(String, String)}。Lua 侧永远只碰 kit:call。
@@ -63,7 +62,6 @@ public final class Kit {
     private final Queue queue;
     private volatile Config config;
     private final Scheduler sched;
-    private final EventBus bus;
     private final HttpApi api;
     private final MqttTransport transport;
     private final Session session;
@@ -120,7 +118,6 @@ public final class Kit {
 
         this.appInstalled = isPackageInstalled(host.context(), "com.todo.android");
         this.sched = new Scheduler("dsh-kit", log, primary);
-        this.bus = new EventBus(sched.executor(), log);
         this.api = new HttpApi(log);
         this.transport = new MqttTransport(log);
 

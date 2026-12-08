@@ -65,24 +65,11 @@ public final class Levels {
         return Bucket.ALERT;
     }
 
-    public static boolean sound(int level) {
-        return bucket(level) == Bucket.ALERT;
-    }
-
-    public static boolean vibrate(int level) {
-        Bucket b = bucket(level);
-        return b == Bucket.VIBRATE || b == Bucket.ALERT;
-    }
-
-    public static boolean headsUp(int level) {
-        Bucket b = bucket(level);
-        return b == Bucket.HEADS_UP || b == Bucket.VIBRATE || b == Bucket.ALERT;
-    }
-
-    /** 是否进通知中心：0–7 全部可见；0 级只是「不重要 + 不打扰」。 */
-    public static boolean visible(int level) {
-        return true;
-    }
+    // 曾在这里有 sound/vibrate/headsUp/visible 四个布尔判断，已删除：
+    // 产品代码从不调用——实际的通知行为由 NotifySink 用 Android 通知通道表达
+    // （CH_VIBRATE / CH_HEADS / CH_ALERT 各带自己的 IMPORTANCE 与声音震动设置），
+    // 那比在 Java 层再算一遍布尔值更贴近系统行为。visible() 更是恒返回 true 的占位。
+    // 保留 bucket()：NotifySink 的通道选路依赖它。
 
     /** 0 级：划到「不重要/静默」一栏，不出声不悬浮。 */
     public static boolean unimportant(int level) {

@@ -203,16 +203,9 @@ public final class CoreTest {
         check("level.vibrate6", Levels.bucket(6) == Levels.Bucket.VIBRATE);
         check("level.alert7", Levels.bucket(7) == Levels.Bucket.ALERT);
 
-        check("level.sound-only-7", !Levels.sound(6) && Levels.sound(7));
-        check("level.vibrate-6-7",
-                !Levels.vibrate(5) && Levels.vibrate(6) && Levels.vibrate(7));
-        check("level.heads-3-to-7",
-                !Levels.headsUp(2) && Levels.headsUp(3) && Levels.headsUp(5)
-                        && Levels.headsUp(6) && Levels.headsUp(7));
-        check("level.visible-all", Levels.visible(0) && Levels.visible(1) && Levels.visible(7));
+        // 曾在此测 sound/vibrate/headsUp/visible，那四个方法已删（产品代码从不调用，
+        // 实际行为由 NotifySink 的通知通道表达）。保留 bucket 与 unimportant 的断言。
         check("level.unimportant", Levels.unimportant(0) && !Levels.unimportant(1));
-        check("level.l0-quiet",
-                !Levels.headsUp(0) && !Levels.sound(0) && !Levels.vibrate(0));
 
         Map<String, Object> withLevel = Json.obj("level", 5);
         check("level.payload", Levels.fromPayload(withLevel, 3) == 5);
