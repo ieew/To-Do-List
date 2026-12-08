@@ -101,15 +101,15 @@ public final class E2E {
             check("收到第一条通知", a.applier.notifyIds.size() == 1);
             check("通知正文是 JSON 对象", a.applier.payloads.get(0).contains("dsh-kit 自检"));
             check("L7 等级随消息到达", a.applier.payloads.get(0).contains("\"level\":7"));
-            check("L7 默认带声音（客户端映射）", com.dshkit.core.Levels.sound(7));
+            check("L7 归入最高档（悬浮+震动+响铃）",
+                    com.dshkit.core.Levels.bucket(7) == com.dshkit.core.Levels.Bucket.ALERT);
 
             a.session.selfTestPush(0);
             waitCount(a.applier.notifyIds, 2, 15_000, "第二条推送（L0）");
             check("收到第二条通知", a.applier.notifyIds.size() == 2);
             check("L0 也照常送达", a.applier.payloads.get(1).contains("\"level\":0"));
-            check("L0 静默可见（映射）", com.dshkit.core.Levels.visible(0)
-                    && com.dshkit.core.Levels.unimportant(0)
-                    && !com.dshkit.core.Levels.headsUp(0));
+            check("L0 归入静默档（不出声不悬浮）",
+                    com.dshkit.core.Levels.bucket(0) == com.dshkit.core.Levels.Bucket.QUIET);
 
             Map<String, Object> st = a.session.status();
             check("游标已推进", Json.lng(st, "cursor", 0) > 0);
@@ -122,8 +122,8 @@ public final class E2E {
             a.session.selfTestPush(6);
             waitCount(a.applier.notifyIds, 3, 15_000, "重连后的推送");
             check("重连后仍能收到", a.applier.notifyIds.size() == 3);
-            check("L6 震动不出声（映射）",
-                    com.dshkit.core.Levels.vibrate(6) && !com.dshkit.core.Levels.sound(6));
+            check("L6 归入震动档（不响铃）",
+                    com.dshkit.core.Levels.bucket(6) == com.dshkit.core.Levels.Bucket.VIBRATE);
 
             // ---- 剪贴板：第二台设备
             Config cfgB = writeConfig(dir, base, user, pass, "e2e-B");
