@@ -6,7 +6,7 @@ usage() {
     '默认只使用本地镜像；--build-image 先构建工具链镜像，再构建客户端。' \
     '构建工具链镜像可能联网下载基础镜像。' \
     'TODO_WINDOWS_RUST_BASE_IMAGE 和 TODO_WINDOWS_NODE_BASE_IMAGE 可分别指定 Rust 和 Node 基础镜像。' \
-    'TODO_WINDOWS_DOCKER_IMAGE 可覆盖默认镜像 todo-windows-cross:bookworm-xwin0.22。' \
+    'TODO_WINDOWS_DOCKER_IMAGE 可覆盖默认镜像 todo-windows-cross:bookworm-xwin0.23.1。' \
     'TODO_WINDOWS_OUTPUT 可指定产物目录，默认 windows/out-win64。'
 }
 build_image=false
@@ -24,7 +24,7 @@ command -v docker >/dev/null || {
 }
 docker info --format '{{.OSType}}' >/dev/null
 src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-image=${TODO_WINDOWS_DOCKER_IMAGE:-todo-windows-cross:bookworm-xwin0.22}
+image=${TODO_WINDOWS_DOCKER_IMAGE:-todo-windows-cross:bookworm-xwin0.23.1}
 if "$build_image"; then
   docker build --platform linux/amd64 --build-arg "RUST_BASE_IMAGE=${TODO_WINDOWS_RUST_BASE_IMAGE:-rust:1-bookworm}" \
     --build-arg "NODE_BASE_IMAGE=${TODO_WINDOWS_NODE_BASE_IMAGE:-node:24-bookworm}" \
@@ -52,6 +52,12 @@ docker run --rm --pull=never --platform linux/amd64 \
   "$image_id" bash -euo pipefail -c '
     mkdir -p "$HOME"
     work=$(mktemp -d)
+    # Debian 的 clang 包可能没有 clang-cl 别名；Clang 按调用名选择 CL 驱动。
+    if ! command -v clang-cl >/dev/null && clang=$(type -P clang); then
+      mkdir -p "$work/bin"
+      ln -s "$clang" "$work/bin/clang-cl"
+      export PATH="$work/bin:$PATH"
+    fi
     cd "$work"
     tar -C /source --exclude=target -cf - build-linux.sh \
       package.json package-lock.json tsconfig.json vite.config.ts \

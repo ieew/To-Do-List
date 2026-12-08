@@ -39,7 +39,7 @@ Windows 验收：用 `npm run tauri:dev` 启动桌面应用，新建任务并粘
 
 ### 使用已下载的 Docker 镜像构建
 
-运行 `bash windows/build-docker.sh`（可加 `--exe-only`）。脚本只使用 Docker 本地镜像，缺少默认镜像 `todo-windows-cross:bookworm-xwin0.22` 时会列出名称并退出。若已取得镜像归档，可自行运行 `docker load -i <镜像归档>`；若已有其他兼容的 `linux/amd64` 工具链镜像，可设置 `TODO_WINDOWS_DOCKER_IMAGE` 指定它。
+运行 `bash windows/build-docker.sh`（可加 `--exe-only`）。脚本只使用 Docker 本地镜像，缺少默认镜像 `todo-windows-cross:bookworm-xwin0.23.1` 时会列出名称并退出。若已取得镜像归档，可自行运行 `docker load -i <镜像归档>`；若已有其他兼容的 `linux/amd64` 工具链镜像，可设置 `TODO_WINDOWS_DOCKER_IMAGE` 指定它。
 
 要由脚本先构建工具链镜像，再构建客户端，请显式传入 `--build-image`：
 
@@ -48,7 +48,7 @@ bash windows/build-docker.sh --build-image
 bash windows/build-docker.sh --build-image --exe-only
 ```
 
-Rust 和 Node 基础镜像默认分别为 `rust:1-bookworm` 和 `node:24-bookworm`。如果 Docker Hub 加速站返回 `401 Unauthorized`，可设置 `TODO_WINDOWS_RUST_BASE_IMAGE` 和 `TODO_WINDOWS_NODE_BASE_IMAGE`，分别指向能访问的非 Docker Hub 仓库中的兼容镜像（两者都需要 `linux/amd64`）。仓库需要认证时，请先自行登录该仓库。
+Rust 和 Node 基础镜像默认分别为 `rust:1-bookworm` 和 `node:24-bookworm`。工具链固定使用 `cargo-xwin 0.23.1` 和 NSIS 3.13；旧镜像的 cargo-xwin 和 NSIS 版本可能无法读取当前 Windows SDK 或打包模板。如果 Docker Hub 加速站返回 `401 Unauthorized`，可设置 `TODO_WINDOWS_RUST_BASE_IMAGE` 和 `TODO_WINDOWS_NODE_BASE_IMAGE`，分别指向能访问的非 Docker Hub 仓库中的兼容镜像（两者都需要 `linux/amd64`）。仓库需要认证时，请先自行登录该仓库。
 
 `--build-image` 会执行 Docker 构建（可复用构建缓存），可能联网获取基础镜像；不传该参数时不会自动创建或下载镜像。两种模式启动容器时都禁止拉取镜像，但容器内的 npm、Cargo 和 cargo-xwin 仍可能联网获取项目依赖或 Windows SDK。产物目录与本机构建脚本相同。
 
