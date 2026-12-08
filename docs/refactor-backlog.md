@@ -254,6 +254,21 @@ ui-delivery-checklist 三份文档正文。实测独立文件已分别覆盖其 
 以及 `dist/assets/*.js` 里对应 DOM 是否带同一个 hash。带不上就是丢了。
 本机无浏览器（无 chromium/edge），所以靠编译产物做结构化校验，不靠截图。
 
+### 删除 CSS 的陷阱（实际踩了两次）
+
+**逗号选择器组共用规则体，按单个选择器字符串删除会破坏结构。**
+
+- 第一次：`:global(dark) .dirty-badge, :global(dark) .role-badge-lg.owner { ... }`
+  只删后者 → `.dirty-badge,` 悬空 → svelte-check 报解析失败。
+- 第二次：`.member-remove:hover, .member-remove.confirming { ... }` 与
+  `.invite-grid .field-input, .invite-grid .field-select { ... }`，同样只删一个选择器，
+  留下悬空逗号。
+
+**正确做法**：先把整个规则块（含所有逗号兄弟选择器）整块取出，判断它们是否都该迁走；
+只该走一部分时，在目标组件里补出完整的选择器组，再从父组件删掉整块。
+svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行号才看得出。
+搬完可用脚本自检：扫描以逗号结尾、但下一行不是合法选择器的行。
+
 ### 已有结构
 
 - `components/settings/settings-shared.css`：面板共用结构类
