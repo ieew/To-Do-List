@@ -16,7 +16,9 @@
 | 插件单实例标志泄漏 | ✅ 已修 | 3.6，另修 requestReceiver 不注销 |
 | 插件游标越过未落盘消息 | ✅ 已修 | 3.7 |
 | 插件 Store 非原子写 / 损坏静默清空 | ✅ 已修 | 3.8，测试 95 → 100 |
-| Windows 三条 P0 | ⬜ 未开始 | 见 4.x 前的环境说明 |
+| Windows 投影缓存死锁 | ✅ 已修 | 3.4，改为无锁原子标记（根治，未搬锁） |
+| Windows `retry_rejected` 缓存不失效 | ✅ 已修 | 3.3，+ 新增 storage 测试 |
+| Windows `pref/meta` 静默吞错 | 🟡 部分修 | 3.5，先消除静默；改签名待有编译环境 |
 | 安卓 notices 零订阅 | ⬜ 未开始 | 3.2 |
 | 安卓架构门禁 C2 | ⬜ 未开始 | 见第四节 |
 
@@ -69,20 +71,20 @@
 - **后果**：`markRejectedAll` 的「你的修改未被服务端接受」100% 丢失；Channel 满后转发协程永久阻塞
 - 修法：接上 UI 常驻横幅，或 Channel 改 CONFLATED/trySend 兜底
 
-### 3.3 Windows：`retry_rejected` 不清投影缓存
+### 3.3 Windows：`retry_rejected` 不清投影缓存（✅ 已修，commit 6dca988）
 - `commands.rs:1094-1108` 只把 `sync_state` 改回 pending，**没有** `clear_projection_cache()`
 - 而 `storage.rs:255-260` 的增量查询是 `WHERE sync_state <> 'rejected'`，水位已越过这些行
 - **后果**：点「重试被拒操作」→ 推送成功但本机投影永远缺这批数据（服务端有、电脑上看不到）
 - 修法：`retry_rejected` 在 `with_db` 之后加 `state.clear_projection_cache()`
 
-### 3.4 Windows：投影缓存锁与 db 锁反序 → 真死锁
+### 3.4 Windows：投影缓存锁与 db 锁反序 → 真死锁（✅ 已修，commit 6dca988）
 - `commands.rs:96-97` 声明锁顺序「缓存 → 数据库」，但三条反序路径存在：
   `sync/engine.rs:288-299`、`sync/engine.rs:305-313`、`commands.rs:605-610`
 - 它们持 db 锁时调 `clear_projection_cache()`（`lib.rs:56-60` 用阻塞 `lock()` 而非 try_lock）
 - **后果**：同步线程持 db 等 cache，IPC/提醒线程持 cache 等 db → 全应用卡死
 - 修法：清缓存挪到锁释放之后；或收敛成 `ProjectionService` 单一入口
 
-### 3.5 Windows：`pref_get` / `meta_get` 吞掉所有 SQLite 错误
+### 3.5 Windows：`pref_get` / `meta_get` 吞掉所有 SQLite 错误（🟡 部分修，commit 6dca988）
 - `storage.rs:597-606` `conn.query_row(...).optional().ok().flatten()` 把任何错误转成 None
 - **后果**：一次读失败 → `load_session` 认为未登录（静默登出）；`cursor()` 返回 0 → 全量重拉
 - 修法：改 `Result<Option<String>>`，只有 `NotFound` 才映射 None
@@ -150,7 +152,11 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 ## 六、环境约束（本机）
 
 - **无 PowerShell**：windows 的 `verify:*.ps1` 全部跑不了；`npm run check`、`npm run build`、`npm test` 可用
-- **cargo 1.65**：读不了 lock file v4，**Windows Rust 侧无法编译验证**，需在 Windows 机器上跑 `cargo test`
+- **Windows Rust 侧无法编译验证**：真正原因是**依赖源码缓存不存在**——`ai-core/target/debug/deps/*.d`
+  记录依赖原本位于 `/usr/local/cargo/registry`，该路径现已不存在，`~/.cargo` 也为空。
+  （此前记作「cargo 1.65 读不了 lock v4」并不准确：主 crate 的 `Cargo.lock` 是 v3，cargo 1.65 能读；
+  只有 `ai-core/Cargo.lock` 是 v4。且 `CARGO_HOME` 可指向可写目录绕开只读 HOME。）
+  结论不变：改动需在 Windows 机器上跑 `cargo test` 确认。
 - **android 构建**：需 `DSH_KEYSTORE` 指向 `.toolchain/keystore/qianxue.jks`（`local.properties` 只配了密码）
 - **Robolectric 测试**：需 `TODO_TEST_HOME` 指向可写目录，否则只读 HOME 建锁文件失败
 - **server 门禁**：`pytest` 186 项全过；`ruff check` 目前 **70 个错误**（63 个 E501 行宽，集中在 `reauth.py` 29 处与 `test_reauth.py` 21 处）
