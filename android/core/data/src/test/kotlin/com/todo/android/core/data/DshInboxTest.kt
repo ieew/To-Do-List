@@ -75,6 +75,40 @@ class DshInboxTest {
     }
 
     @Test
+    fun `清理只删已过期记录 不碰尚未过期的`() = runBlocking {
+        val dao = db.dshInboxDao()
+        val day = 24L * 3600 * 1000
+        // 关键构造：两条记录的 received_at 都很旧（100 天前），但 long-ttl 那条
+        // 的 expires_at 还很远。
+        // - 按 expires_at 判断（正确）：只删 expired 那条。
+        // - 按固定时间窗判断（错误，如「received_at 早于 7 天前就删」）：
+        //   两条都会被删 —— long-ttl 这条尚未过期、可能还没展示过，属误删。
+        // 服务端 ttl_s 允许长达 30 天（schemas.py 的 le=30*24*3600），这类长 TTL
+        // 消息一旦按窗口清理就会被静默丢掉。
+        val now = 100L * day
+        dao.insertIgnore(
+            listOf(
+                DshInboxEntity(
+                    msgId = "long-ttl", seq = 1, kind = "notify",
+                    payload = "{}", receivedAt = 1_000L,
+                    expiresAt = now + 20 * day,
+                ),
+                DshInboxEntity(
+                    msgId = "expired", seq = 2, kind = "notify",
+                    payload = "{}", receivedAt = 1_000L,
+                    expiresAt = now - day,
+                ),
+            ),
+        )
+
+        val removed = dao.purgeExpired(now)
+
+        assertEquals("只应删掉已过期的那条", 1, removed)
+        val left = dao.pending(now)
+        assertEquals(listOf("long-ttl"), left.map { it.msgId })
+    }
+
+    @Test
     fun `落库失败时不 ack 的场景可以重放`() = runBlocking {
         val dao = db.dshInboxDao()
         // 模拟「落库成功但进程在 ack 前被杀」：记录仍在，重启后仍能被捞出来展示

@@ -742,10 +742,12 @@ class DshManager @Inject constructor(
                 // 落库成功才把消息交给「新消息提示」：这条流现在只是提示，丢了不影响正确性，
                 // 真正的展示由 presenter 从 dsh_inbox 里读。
                 page.messages.forEach { _messages.tryEmit(it) }
-                // dsh_inbox 只增不减会长到几十万行（每 20 秒一轮拉取），而 purgeBefore
-                // 此前全仓零调用。回收窗口取 INBOX_RETENTION_MS（远大于 24h TTL），
-                // 保证早已过期、不可能再展示的记录才被删；失败不影响本轮接收。
-                runCatching { inboxDao.purgeBefore(now - INBOX_RETENTION_MS) }
+                // dsh_inbox 只增不减会长到几十万行（每 20 秒一轮拉取），此前没有任何清理调用。
+                // 按 **expires_at 已过期** 判断而不是固定时间窗：服务端允许 ttl_s 长达 30 天
+                // （schemas.py le=30*24*3600），用固定窗口会误删尚未过期的消息。
+                // 展示端只取 `displayed_at IS NULL AND expires_at > now`，所以已过期的
+                // 记录不可能再被展示，删之安全。失败不影响本轮接收。
+                runCatching { inboxDao.purgeExpired(now) }
             }
             val accepted = page.messages.map { it.seq }
             if (accepted.isNotEmpty()) {
@@ -841,12 +843,7 @@ class DshManager @Inject constructor(
         /** 未展示记录的保留时长：超过就不再弹（开机补显时只记为 skipped）。 */
         const val INBOX_TTL_MS = 24L * 3600_000L
 
-        /**
-         * `dsh_inbox` 的本地保留窗口，远大于 [INBOX_TTL_MS]。
-         * 过期消息本该被服务端丢弃，但本地仍要留一段供排查；取 7 天是为了
-         * 既不让表无限增长，也不至于把「上周那条提醒为什么没弹」的证据删掉。
-         */
-        const val INBOX_RETENTION_MS = 7L * 24 * 3600_000L
+
 
         /**
          * 5 分钟一次兜底。
