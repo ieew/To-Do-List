@@ -511,6 +511,8 @@ export type Settings_Deserialize = {
 	aiEndpoint?: string,
 	aiModel?: string,
 	aiConfirmThreshold?: number,
+	/**  AI 召回条数：按说法筛出的相关任务最多带多少条进上下文。 */
+	aiRecallLimit?: number,
 	/**  允许 AI 修改任务完成状态与删除任务（危险操作仍需二次确认）。 */
 	aiAllowDestructive?: boolean,
 	/**  允许在 AI 助手中附加图片（仅发送给用户自配端点，不落盘）。 */
@@ -546,6 +548,8 @@ export type Settings_Serialize = {
 	aiEndpoint: string,
 	aiModel: string,
 	aiConfirmThreshold: number,
+	/**  AI 召回条数：按说法筛出的相关任务最多带多少条进上下文。 */
+	aiRecallLimit: number,
 	/**  允许 AI 修改任务完成状态与删除任务（危险操作仍需二次确认）。 */
 	aiAllowDestructive: boolean,
 	/**  允许在 AI 助手中附加图片（仅发送给用户自配端点，不落盘）。 */

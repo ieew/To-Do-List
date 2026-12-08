@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 mod intent;
 pub use intent::*;
 
+mod recall;
+pub use recall::*;
+
 pub const MAX_TASKS: usize = 50;
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_SUBTASKS: usize = 20;
@@ -77,7 +80,11 @@ pub struct TaskRef {
     pub status: String,
     pub priority: String,
     pub list_id: String,
+    /// 开始时间。**必须进上下文**：它是「是否已开始 / 会不会出现在今天」的唯一依据，
+    /// 模型看不到它就没法响应「改开始时间」这类说法，只能去改它唯一见到的 `due_at`。
+    pub start_at: Option<String>,
     pub due_at: Option<String>,
+    pub remind_at: Option<String>,
     pub tag_ids: Vec<String>,
     pub subtasks: Vec<SubtaskRef>,
 }
@@ -137,7 +144,7 @@ pub fn context_json(context: &PlanContext) -> String {
         "lists": lists,
         "tags": tags,
     });
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 fn weekday_zh(now: &DateTime<Local>) -> &'static str {

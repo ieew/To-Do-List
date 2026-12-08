@@ -17,7 +17,7 @@
   import { store } from '../lib/store.svelte';
   import { errorMessage, ipc, isTauri } from '../lib/ipc';
   import type { AiIntentResponse, AiOperation, Priority } from '../lib/types';
-  import { formatDueShort } from '../lib/utils';
+  import { formatDueShort, formatStartShort } from '../lib/utils';
 
   type AiMode = 'api' | 'web';
   type Step = 'input' | 'preview' | 'confirm';
@@ -207,7 +207,11 @@
   function displayPatch(field: string, value: unknown): string {
     if (value === null || value === undefined) return '清空';
     if (field === 'priority') return priorityText(value as Priority);
-    if (/^(due_at|start_at|remind_at|dueAt|startAt|remindAt)$/.test(field)) {
+    if (/^(start_at|startAt)$/.test(field)) {
+      // 开始时间不能用截止文案渲染，否则「今天 09:00 截止」会把用户看到的字段也带偏。
+      return typeof value === 'string' ? formatStartShort(value) : String(value);
+    }
+    if (/^(due_at|remind_at|dueAt|remindAt)$/.test(field)) {
       return typeof value === 'string' ? formatDueShort(value) : String(value);
     }
     if (field === 'status') return value === 'done' ? '已完成' : '未完成';

@@ -112,6 +112,7 @@ export const defaultSettings: Settings = {
   aiEndpoint: 'http://127.0.0.1:11434/v1',
   aiModel: 'qwen2.5-7b',
   aiConfirmThreshold: 10,
+  aiRecallLimit: 20,
   aiAllowDestructive: false,
   aiImageInput: true,
   pushEnabled: true,

@@ -171,6 +171,8 @@ export interface Settings {
   aiEndpoint: string;
   aiModel: string;
   aiConfirmThreshold: number;
+  /** AI 召回条数：按说法筛出的相关任务最多带多少条进上下文。 */
+  aiRecallLimit: number;
   /** 允许 AI 修改完成状态与删除任务。 */
   aiAllowDestructive: boolean;
   /** 允许在 AI 助手中附加图片。 */

@@ -894,6 +894,23 @@
             </div>
             <div class="setting-row">
               <div class="setting-label">
+                <div class="setting-title">上下文召回条数</div>
+                <div class="setting-desc">
+                  AI 按你的说法只挑相关的那几条任务进上下文，最多 {draft.aiRecallLimit} 条。
+                  调大可减少“找不到任务”的情况，但每次都按 token 计费。
+                </div>
+              </div>
+              <div class="setting-control">
+                <select class="field-input compact-input" bind:value={draft.aiRecallLimit}>
+                  <option value={20}>20 条（推荐）</option>
+                  <option value={50}>50 条</option>
+                  <option value={100}>100 条</option>
+                  <option value={200}>200 条（最贵）</option>
+                </select>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
                 <div class="setting-title">批量确认阈值</div>
                 <div class="setting-desc">影响 ≥ N 条任务时先弹确认摘要，再写入 op。</div>
               </div>

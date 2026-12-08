@@ -160,7 +160,8 @@ pub const INTENT_RULES: &str = r#"你是一个待办清单助手。请根据用�
    - delete_task: {taskId}
 4. taskId 只能使用上下文 tasks 中已经出现的 id；创建任务用 tempId 标识，禁止编造或修改 id。
 5. priority 只能是 high、mid、low；listId 必须来自上下文 lists，优先使用 id，也可以使用完全匹配的 name。
-6. dueAt / startAt / remindAt 必须是带时区的 ISO 8601 时间；需要清空字段时放进 clearFields，不要传 null。
+6. dueAt / startAt / remindAt 必须是带时区的 ISO 8601；清空字段用 clearFields，不要传 null。
+   startAt=开始时间（决定是否进入「今天」），dueAt=截止时间（只是期限），两者不可混用：用户说开始时间只能改 startAt。
 7. tags 只能从上下文 tags 的 name 或 id 中选择；没有合适的标签就使用空数组。
 8. 不要修改没有在用户输入中提到的任务；一次最多 50 个操作。
 9. 删除任务、把任务标记完成属于危险操作，只有用户明确要求时才输出。
@@ -227,7 +228,41 @@ pub fn intent_context_json_web(context: &PlanContext) -> String {
         "lists": lists,
         "tags": tags,
     });
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// 单条任务的快照。**空值字段一律不输出**：`startAt:null` 这样的键对模型没有信息量，
+/// 但每条要多付约 15 个字符，200 条任务就是几千 token。
+fn task_ref_json(task: &TaskRef) -> Value {
+    let mut object = serde_json::Map::new();
+    object.insert("id".into(), json!(task.id));
+    object.insert("title".into(), json!(task.title));
+    object.insert("status".into(), json!(task.status));
+    object.insert("priority".into(), json!(task.priority));
+    object.insert("listId".into(), json!(task.list_id));
+    if let Some(start_at) = &task.start_at {
+        object.insert("startAt".into(), json!(start_at));
+    }
+    if let Some(due_at) = &task.due_at {
+        object.insert("dueAt".into(), json!(due_at));
+    }
+    if let Some(remind_at) = &task.remind_at {
+        object.insert("remindAt".into(), json!(remind_at));
+    }
+    if !task.tag_ids.is_empty() {
+        object.insert("tagIds".into(), json!(task.tag_ids));
+    }
+    if !task.subtasks.is_empty() {
+        object.insert(
+            "subtasks".into(),
+            json!(task
+                .subtasks
+                .iter()
+                .map(|sub| json!({ "id": sub.id, "text": sub.text, "done": sub.done }))
+                .collect::<Vec<_>>()),
+        );
+    }
+    Value::Object(object)
 }
 
 pub fn intent_context_json(context: &PlanContext) -> String {
@@ -245,22 +280,7 @@ pub fn intent_context_json(context: &PlanContext) -> String {
     let tasks: Vec<Value> = context
         .tasks
         .iter()
-        .map(|task| {
-            json!({
-                "id": task.id,
-                "title": task.title,
-                "status": task.status,
-                "priority": task.priority,
-                "listId": task.list_id,
-                "dueAt": task.due_at,
-                "tagIds": task.tag_ids,
-                "subtasks": task.subtasks.iter().map(|sub| json!({
-                    "id": sub.id,
-                    "text": sub.text,
-                    "done": sub.done,
-                })).collect::<Vec<_>>(),
-            })
-        })
+        .map(task_ref_json)
         .collect();
     let payload = json!({
         "now": now.to_rfc3339(),
@@ -270,7 +290,7 @@ pub fn intent_context_json(context: &PlanContext) -> String {
         "tags": tags,
         "tasks": tasks,
     });
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 pub fn parse_intent_text(text: &str, context: &PlanContext) -> Result<AiIntentResponse, String> {
@@ -682,7 +702,9 @@ mod tests {
                 status: "todo".into(),
                 priority: "mid".into(),
                 list_id: "me-work".into(),
+                start_at: Some("2026-11-19T09:00:00+08:00".into()),
                 due_at: None,
+                remind_at: None,
                 tag_ids: vec![],
                 subtasks: vec![SubtaskRef {
                     id: "sub-1".into(),
@@ -742,6 +764,80 @@ mod tests {
         assert!(rules.contains("update_fields"));
         assert!(user.contains("task-1"));
         assert!(user.contains("写周报"));
+    }
+
+    #[test]
+    fn context_exposes_start_at_alongside_due_at() {
+        let mut context_with_due = context();
+        context_with_due.tasks[0].due_at = Some("2026-11-21T18:00:00+08:00".into());
+        let context = intent_context_json(&context_with_due);
+
+        // 「改开始时间」被错写到截止时间，根因就是快照里只有 dueAt。
+        // 模型看不到 startAt，只能把它唯一见到的时间字段当成「开始时间」。
+        assert!(context.contains("\"startAt\""), "必须暴露开始时间字段");
+        assert!(
+            context.contains("2026-11-19T09:00:00+08:00"),
+            "开始时间的值必须出现在上下文里"
+        );
+        assert!(context.contains("\"dueAt\""), "截止时间仍要保留");
+    }
+
+    #[test]
+    fn context_omits_empty_fields_to_save_tokens() {
+        // 空值字段对模型没有信息量，却要按条付 token，因此一律不输出。
+        let context = intent_context_json(&context());
+
+        assert!(!context.contains("\"dueAt\""), "空截止时间不应输出");
+        assert!(!context.contains("\"remindAt\""), "空提醒时间不应输出");
+        assert!(!context.contains("\"tagIds\""), "空标签不应输出");
+        // 紧凑输出：不应出现美化 JSON 的换行与缩进。
+        assert!(!context.contains('\n'), "上下文必须是紧凑 JSON");
+    }
+
+    #[test]
+    fn context_keeps_start_at_even_when_other_fields_empty() {
+        // 只省略空值，绝不能把有值的开始时间一起省掉——那正是最初的 bug。
+        let context = intent_context_json(&context());
+
+        assert!(context.contains("\"startAt\""));
+        assert!(context.contains("2026-11-19T09:00:00+08:00"));
+    }
+
+    #[test]
+    fn rules_distinguish_start_at_from_due_at() {
+        // 提示词必须显式区分两个字段，否则模型会持续混淆。
+        assert!(INTENT_RULES.contains("startAt"));
+        assert!(INTENT_RULES.contains("dueAt"));
+        assert!(
+            INTENT_RULES.contains("不可混用"),
+            "要明确禁止把开始时间当成截止时间"
+        );
+    }
+
+    #[test]
+    fn update_fields_accepts_start_at() {
+        let value = json!({
+            "operations":[{
+                "op":"update_fields",
+                "taskId":"task-1",
+                "patch":{"startAt":"2026-11-25T08:00:00+08:00"}
+            }]
+        });
+        let response = parse_intent_value(&value, &context()).unwrap();
+        match &response.operations[0] {
+            AiOperation::UpdateFields { patch, .. } => {
+                // camelCase 必须落到 snap 层的 start_at，而不是被当成未知字段丢弃。
+                assert_eq!(
+                    patch.get("start_at").and_then(|value| value.as_str()),
+                    Some("2026-11-25T08:00:00+08:00")
+                );
+                assert!(
+                    patch.get("due_at").is_none(),
+                    "改开始时间不能顺手写入截止时间"
+                );
+            }
+            other => panic!("unexpected op: {other:?}"),
+        }
     }
 
     #[test]

@@ -17,9 +17,10 @@ use std::time::Duration;
 use tauri::{AppHandle, State};
 use todo_ai_core::{
     build_api_messages, build_intent_messages, build_web_intent_prompt, build_web_prompt,
-    chat_completions_url, extract_chat_content, parse_intent_text, parse_plan_text, AiIntentResponse,
-    AiOperation, AiPlanResponse, ListRef, PlanContext, SubtaskRef, TagRef, TaskRef,
-    MAX_OPERATIONS,
+    chat_completions_url, effective_recall_limit, extract_chat_content, now_millis,
+    parse_intent_text, parse_plan_text,
+    recall_tasks, AiIntentResponse, AiOperation, AiPlanResponse, ListRef, PlanContext, SubtaskRef,
+    TagRef, TaskRef, MAX_OPERATIONS,
 };
 use uuid::Uuid;
 
@@ -131,7 +132,7 @@ pub fn ai_build_prompt(
     if clean.is_empty() {
         return Err("请先描述你想让 AI 做什么".to_string());
     }
-    let context = load_context(&state, workspace_id, false)?;
+    let context = load_context(&state, workspace_id, false, Some(clean))?;
     Ok(build_web_prompt(&context.plan, clean))
 }
 
@@ -146,7 +147,7 @@ pub async fn ai_generate_tasks(
     if clean.is_empty() {
         return Err("请先描述你想让 AI 做什么".to_string());
     }
-    let context = load_context(&state, workspace_id, true)?;
+    let context = load_context(&state, workspace_id, true, Some(&clean))?;
     let (api_key, model, endpoint) = prepared(&context)?;
     let (system, user) = build_api_messages(&context.plan, &clean);
     let content = request_chat(
@@ -173,7 +174,7 @@ pub async fn ai_plan(
     if clean.is_empty() {
         return Err("请先描述你想让 AI 做什么".to_string());
     }
-    let context = load_context(&state, workspace_id, true)?;
+    let context = load_context(&state, workspace_id, true, Some(&clean))?;
     let (api_key, model, endpoint) = prepared(&context)?;
     let (system, user) = build_intent_messages(&context.plan, &clean);
     let images = images.unwrap_or_default();
@@ -192,7 +193,7 @@ pub fn ai_build_intent_prompt(
     if clean.is_empty() {
         return Err("请先描述你想让 AI 做什么".to_string());
     }
-    let context = load_context(&state, workspace_id, false)?;
+    let context = load_context(&state, workspace_id, false, Some(clean))?;
     Ok(build_web_intent_prompt(&context.plan, clean))
 }
 
@@ -207,7 +208,7 @@ pub fn ai_parse_intent(
     if clean.is_empty() {
         return Err("请先粘贴模型输出".to_string());
     }
-    let context = load_context(&state, workspace_id, false)?;
+    let context = load_context(&state, workspace_id, false, None)?;
     parse_intent_text(clean, &context.plan)
 }
 
@@ -588,16 +589,22 @@ pub fn ai_parse_plan(
     if clean.is_empty() {
         return Err("请先粘贴模型输出".to_string());
     }
-    let context = load_context(&state, workspace_id, false)?;
+    let context = load_context(&state, workspace_id, false, None)?;
     parse_plan_text(clean, &context.plan)
 }
 
 /* ------------------------------- 上下文 ------------------------------- */
 
+/// 构建 AI 上下文。
+///
+/// `query` 是用户这次的说法，用来做**相关度召回**：只把相关的任务放进提示词。
+/// 传 `None`（例如解析模型输出这一步拿不到用户原话）时退回全量上限，
+/// 保证模型回过来的 `taskId` 仍能通过校验。
 fn load_context(
     state: &AppState,
     workspace_id: Option<String>,
     require_key: bool,
+    query: Option<&str>,
 ) -> Result<AiContext, String> {
     let guard = state
         .db
@@ -630,13 +637,50 @@ fn load_context(
     };
 
     Ok(AiContext {
-        plan: plan_context(&projection, &settings),
+        plan: plan_context(&projection, &settings, query),
         settings,
         api_key,
     })
 }
 
-fn plan_context(projection: &Projection, settings: &Settings) -> PlanContext {
+fn plan_context(projection: &Projection, settings: &Settings, query: Option<&str>) -> PlanContext {
+    let all_tasks: Vec<TaskRef> = projection
+        .tasks
+        .iter()
+        .map(|task| TaskRef {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            status: task.status.clone(),
+            priority: task.priority.clone(),
+            list_id: task.list_id.clone(),
+            start_at: task.start_at.clone(),
+            due_at: task.due_at.clone(),
+            remind_at: task.remind_at.clone(),
+            tag_ids: task.tag_ids.clone(),
+            subtasks: task
+                .subtasks
+                .iter()
+                .map(|sub| SubtaskRef {
+                    id: sub.id.clone(),
+                    text: sub.text.clone(),
+                    done: sub.done,
+                })
+                .collect(),
+        })
+        .collect();
+
+    // 按用户说法做相关度召回：一条任务约 260 字符，无脑塞 200 条要两万多 token，
+    // 而用户通常只想改其中一两条。拿不到用户原话时（解析模型输出那一步）
+    // 保留原有的全量上限，否则模型回过来的 taskId 会因不在上下文里而被判为无效。
+    let tasks = match query.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(query) => {
+            // 召回条数取自设置，换算规则见 effective_recall_limit。
+            let limit = effective_recall_limit(settings.ai_recall_limit);
+            recall_tasks(&all_tasks, query, now_millis(), limit).tasks
+        }
+        None => all_tasks.into_iter().take(200).collect(),
+    };
+
     PlanContext {
         lists: projection
             .lists
@@ -655,30 +699,7 @@ fn plan_context(projection: &Projection, settings: &Settings) -> PlanContext {
                 name: tag.name.clone(),
             })
             .collect(),
-        // 只把最近的任务作为可修改目标，避免提示词无限膨胀；AI 不得引用列表外的 id。
-        tasks: projection
-            .tasks
-            .iter()
-            .take(200)
-            .map(|task| TaskRef {
-                id: task.id.clone(),
-                title: task.title.clone(),
-                status: task.status.clone(),
-                priority: task.priority.clone(),
-                list_id: task.list_id.clone(),
-                due_at: task.due_at.clone(),
-                tag_ids: task.tag_ids.clone(),
-                subtasks: task
-                    .subtasks
-                    .iter()
-                    .map(|sub| SubtaskRef {
-                        id: sub.id.clone(),
-                        text: sub.text.clone(),
-                        done: sub.done,
-                    })
-                    .collect(),
-            })
-            .collect(),
+        tasks,
         default_priority: settings.default_priority.clone(),
     }
 }

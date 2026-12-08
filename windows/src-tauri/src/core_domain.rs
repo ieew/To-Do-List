@@ -186,6 +186,9 @@ pub struct Settings {
     pub ai_endpoint: String,
     pub ai_model: String,
     pub ai_confirm_threshold: i64,
+    /// AI 召回条数：按用户说法筛出的相关任务最多带多少条进上下文。
+    /// 调大会增加 token 且收益递减，默认 20。
+    pub ai_recall_limit: i64,
     /// 允许 AI 修改任务完成状态与删除任务（危险操作仍需二次确认）。
     pub ai_allow_destructive: bool,
     /// 允许在 AI 助手中附加图片（仅发送给用户自配端点，不落盘）。
@@ -218,6 +221,7 @@ impl Default for Settings {
             ai_endpoint: "http://127.0.0.1:11434/v1".into(),
             ai_model: "qwen2.5-7b".into(),
             ai_confirm_threshold: 10,
+            ai_recall_limit: 20,
             ai_allow_destructive: false,
             ai_image_input: true,
             push_enabled: true,
