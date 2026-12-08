@@ -75,6 +75,15 @@ async def append_server_op(
     seq = await ops_repo.insert_op(conn, op)
     op.seq = seq
     await update_caches(conn, op, now_ms)
+    # 提醒索引必须和落库在同一事务里维护，否则「恢复 / 成员变更 / 标签迁移」生成的
+    # task op 不会进索引：已改期的任务仍按旧时间提醒，已删除的任务继续推送，
+    # 而且重启也不会自愈（backfill_index 见索引非空就跳过）。
+    # 之前只有 sync_push 与 reauth 两条路径显式调用，服务端自己生成的 op 全漏了。
+    #
+    # 延迟导入：reminder 依赖 usecase（dsh 切片），模块级 import 会成环。
+    from app.features.dsh import reminder as dsh_reminder
+
+    await dsh_reminder.apply_op_index(conn, op)
     return op
 
 
