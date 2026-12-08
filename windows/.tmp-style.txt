@@ -1,0 +1,85 @@
+<style>
+  /* 面板专属样式：.manage-* 只用于分类 / 标签管理区，随组件一起搬出父组件。
+     共享结构类（settings-panel / setting-group / setting-row 等）来自 settings-shared.css。 */
+  .manage-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px 14px 10px;
+  }
+
+  .manage-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .manage-dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+
+  .manage-name {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .manage-hint {
+    flex-shrink: 0;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    background: var(--color-sidebar);
+    color: var(--color-text-3);
+    font-size: var(--text-sm);
+    line-height: 18px;
+  }
+
+  .manage-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--color-text-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .manage-action {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+  }
+
+  .manage-action:hover {
+    border-color: var(--color-danger);
+    color: var(--color-danger);
+  }
+
+  .manage-action.danger {
+    border-color: var(--color-danger);
+    background: #fef2f2;
+    color: var(--color-danger);
+  }
+
+  .manage-add {
+    display: flex;
+    gap: 8px;
+    padding: 0 14px 14px;
+  }
+
+  .manage-add .field-input {
+    flex: 1;
+  }
+
+  /* app.css 已有 .segmented 的外壳与按钮底色，这里只补本面板按钮的内部排版（圆点 + 文字）。 */
+  .segmented button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+</style>

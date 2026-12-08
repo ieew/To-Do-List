@@ -36,7 +36,6 @@ logger = logging.getLogger("todo.dsh")
 
 _TASK_FIELDS = ("remind_at", "__deleted", "status", "title")
 
-
 @dataclass(frozen=True, slots=True)
 class Reminder:
     workspace_id: str
@@ -44,7 +43,6 @@ class Reminder:
     remind_at_ms: int
     remind_at_raw: str
     title: str
-
 
 def parse_rfc3339(value: Any) -> int | None:
     """RFC 3339 → 毫秒；解析不了返回 None（脏值不提醒，也不报错）。"""
@@ -61,44 +59,6 @@ def parse_rfc3339(value: Any) -> int | None:
         moment = moment.replace(tzinfo=UTC)
     return int(moment.timestamp() * 1000)
 
-
-async def latest_task_fields(
-    conn: aiosqlite.Connection,
-) -> dict[tuple[str, str], dict[str, Any]]:
-    """op_log 里每个 (workspace, task) 各字段的 LWW 最新值（HLC 全序）。"""
-    placeholders = ",".join("?" for _ in _TASK_FIELDS)
-    cursor = await conn.execute(
-        f"""
-        WITH ranked AS (
-          SELECT workspace_id, entity_id, field, value_json,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY workspace_id, entity_id, field
-                   ORDER BY physical_ms DESC, counter DESC, node_id DESC, op_id DESC
-                 ) AS rn
-          FROM op_log
-          WHERE entity_type = 'task' AND field IN ({placeholders})
-        )
-        SELECT workspace_id, entity_id, field, value_json
-        FROM ranked WHERE rn = 1
-        """,  # noqa: S608 - placeholders 是常量
-        _TASK_FIELDS,
-    )
-    rows = await cursor.fetchall()
-    await cursor.close()
-
-    out: dict[tuple[str, str], dict[str, Any]] = defaultdict(dict)
-    for row in rows:
-        try:
-            import json
-
-            out[(str(row["workspace_id"]), str(row["entity_id"]))][str(row["field"])] = json.loads(
-                row["value_json"]
-            )
-        except (TypeError, ValueError):
-            continue
-    return out
-
-
 def hlc_key(physical_ms: int, counter: int, node_id: str, op_id: str) -> str:
     """HLC 全序的字符串编码（字典序 = 全序），与 op_log 的 LWW 规则完全一致。
 
@@ -107,9 +67,7 @@ def hlc_key(physical_ms: int, counter: int, node_id: str, op_id: str) -> str:
     """
     return f"{int(physical_ms):013d}:{int(counter):06d}:{node_id}:{op_id}"
 
-
 _INDEX_FIELDS = ("remind_at", "title", "status", "__deleted")
-
 
 async def apply_op_index(conn: aiosqlite.Connection, op: Any) -> None:
     """把一条已接受的 task op 写进提醒索引（§4.1）。
@@ -180,7 +138,6 @@ async def apply_op_index(conn: aiosqlite.Connection, op: Any) -> None:
             """,
             (ws, tid, deleted, key),
         )
-
 
 async def backfill_index(services: Services) -> int:
     """首次启动时从 `op_log` 回填一次（索引非空就跳过，所以重启是幂等的）。
@@ -277,7 +234,6 @@ async def backfill_index(services: Services) -> int:
     logger.info("提醒索引回填完成：%s 个 task", count)
     return int(count)
 
-
 async def workspace_members(
     conn: aiosqlite.Connection, workspace_ids: list[str]
 ) -> dict[str, list[str]]:
@@ -297,7 +253,6 @@ async def workspace_members(
     for row in rows:
         out[str(row["workspace_id"])].append(str(row["user_id"]))
     return out
-
 
 async def due_reminders(services: Services, *, now: int) -> list[Reminder]:
     settings = services.settings
@@ -335,13 +290,11 @@ async def due_reminders(services: Services, *, now: int) -> list[Reminder]:
         )
     return due
 
-
 def reminder_msg_id(reminder: Reminder) -> str:
     digest = hashlib.sha256(
         f"{reminder.workspace_id}|{reminder.task_id}|{reminder.remind_at_ms}".encode()
     ).hexdigest()[:24]
     return f"remind-{digest}"
-
 
 async def _mark_fired(services: Services, reminder: Reminder, user_id: str, now: int) -> bool:
     """记一条触发记录；已经记过返回 False。"""
@@ -366,7 +319,6 @@ async def _mark_fired(services: Services, reminder: Reminder, user_id: str, now:
         return bool(inserted)
 
     return bool(await services.writer.submit(txn))
-
 
 async def sweep(services: Services, *, now: int | None = None) -> int:
     """扫一遍到点提醒，返回本次新推送的条数（按用户计）。"""
@@ -416,26 +368,3 @@ async def sweep(services: Services, *, now: int | None = None) -> int:
                 fired += 1
     dsh_metrics.METRICS.note_sweep(fired=fired, elapsed_ms=(time.perf_counter() - started) * 1000)
     return fired
-
-
-async def recent_fires(services: Services, limit: int = 20) -> list[dict[str, Any]]:
-    async with services.read.acquire() as conn:
-        cursor = await conn.execute(
-            """
-            SELECT workspace_id, task_id, remind_at, user_id, fired_at
-            FROM dsh_reminder_fires ORDER BY fired_at DESC LIMIT ?
-            """,
-            (limit,),
-        )
-        rows = await cursor.fetchall()
-        await cursor.close()
-    return [
-        {
-            "workspace_id": row["workspace_id"],
-            "task_id": row["task_id"],
-            "remind_at": int(row["remind_at"]),
-            "user_id": row["user_id"],
-            "fired_at": int(row["fired_at"]),
-        }
-        for row in rows
-    ]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
 from typing import Any
 
 import aiosqlite
@@ -12,7 +11,6 @@ from app.core_domain.hlc import Hlc, next_hlc
 from app.core_domain.op import Op
 
 SERVER_NODE_ID = "srv"
-
 
 def row_to_op(row: aiosqlite.Row) -> Op:
     raw_meta = row["source_meta_json"]
@@ -36,7 +34,6 @@ def row_to_op(row: aiosqlite.Row) -> Op:
         seq=row["seq"],
         received_at=row["received_at"],
     )
-
 
 async def insert_op(conn: aiosqlite.Connection, op: Op) -> int:
     meta = (
@@ -78,13 +75,11 @@ async def insert_op(conn: aiosqlite.Connection, op: Op) -> int:
     await cursor.close()
     return seq
 
-
 async def find_op_seq(conn: aiosqlite.Connection, op_id: str) -> int | None:
     cursor = await conn.execute("SELECT seq FROM op_log WHERE op_id = ?", (op_id,))
     row = await cursor.fetchone()
     await cursor.close()
     return int(row[0]) if row else None
-
 
 async def load_ops(
     conn: aiosqlite.Connection,
@@ -114,13 +109,11 @@ async def load_ops(
     await cursor.close()
     return [row_to_op(row) for row in rows]
 
-
 async def latest_seq(conn: aiosqlite.Connection) -> int:
     cursor = await conn.execute("SELECT COALESCE(MAX(seq), 0) FROM op_log")
     row = await cursor.fetchone()
     await cursor.close()
     return int(row[0]) if row else 0
-
 
 async def max_workspace_hlc(
     conn: aiosqlite.Connection, workspace_id: str
@@ -137,7 +130,6 @@ async def max_workspace_hlc(
     row = await cursor.fetchone()
     await cursor.close()
     return (int(row[0]), int(row[1])) if row else None
-
 
 async def next_server_hlc(
     conn: aiosqlite.Connection,
@@ -171,7 +163,6 @@ async def next_server_hlc(
     )
     return hlc
 
-
 async def server_hlc_snapshot(conn: aiosqlite.Connection) -> Hlc:
     cursor = await conn.execute("SELECT physical_ms, counter, node_id FROM server_hlc WHERE id = 1")
     row = await cursor.fetchone()
@@ -179,7 +170,6 @@ async def server_hlc_snapshot(conn: aiosqlite.Connection) -> Hlc:
     if row is None:
         return Hlc(0, 0, SERVER_NODE_ID)
     return Hlc(int(row[0]), int(row[1]), str(row[2]))
-
 
 async def get_entity_workspace(
     conn: aiosqlite.Connection, entity_type: str, entity_id: str
@@ -191,7 +181,6 @@ async def get_entity_workspace(
     row = await cursor.fetchone()
     await cursor.close()
     return str(row[0]) if row else None
-
 
 async def bind_entity(
     conn: aiosqlite.Connection,
@@ -208,7 +197,6 @@ async def bind_entity(
         """,
         (entity_type, entity_id, workspace_id, seq),
     )
-
 
 async def upsert_workspace(
     conn: aiosqlite.Connection,
@@ -237,7 +225,6 @@ async def upsert_workspace(
             None if deleted is None else (1 if deleted else 0),
         ),
     )
-
 
 async def refresh_membership_cache(
     conn: aiosqlite.Connection, workspace_id: str, user_id: str, now_ms: int
@@ -278,7 +265,3 @@ async def refresh_membership_cache(
         """,
         (workspace_id, user_id, role or "viewer", 1 if removed else 0, now_ms),
     )
-
-
-async def op_rows_to_wire(rows: Sequence[aiosqlite.Row]) -> list[dict[str, Any]]:
-    return [row_to_op(row).to_wire() for row in rows]

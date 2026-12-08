@@ -13,7 +13,6 @@ from app.core_domain.reducer import State
 def iso_from_ms(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).astimezone().isoformat(timespec="seconds")
 
-
 # 「失去全部分类」任务的兜底容器：每个工作区一个，按需创建，不预置进种子。
 # 三端必须一致（Windows core_domain.rs / 安卓 Projection.kt）。
 LEGACY_ALL_ID = "all"
@@ -22,18 +21,14 @@ LEGACY_ALL_ID = "all"
 FALLBACK_LIST_NAME = "全部"
 FALLBACK_LIST_COLOR = "#64748B"
 
-
 def is_smart_list(list_id: str) -> bool:
     return list_id == "today" or list_id.endswith("-today")
-
 
 def all_list_id(workspace_id: str) -> str:
     return f"{workspace_id}-all"
 
-
 def is_fallback_list(list_id: str, workspace_id: str) -> bool:
     return list_id == all_list_id(workspace_id) or list_id == LEGACY_ALL_ID
-
 
 def workspace_role(state: State, workspace_id: str, user_id: str) -> str | None:
     membership_id = f"{workspace_id}:{user_id}"
@@ -41,47 +36,10 @@ def workspace_role(state: State, workspace_id: str, user_id: str) -> str | None:
         return None
     return state.text("membership", membership_id, "__role")
 
-
-def build_workspace_summaries(state: State, user_id: str) -> list[dict[str, Any]]:
-    summaries: list[dict[str, Any]] = []
-    for workspace_id in state.entities("workspace"):
-        if state.deleted("workspace", workspace_id):
-            continue
-        role = workspace_role(state, workspace_id, user_id)
-        if role is None:
-            continue
-        member_count = 0
-        for entity_id in state.entities("membership"):
-            workspace_part, _, _user_part = entity_id.partition(":")
-            if workspace_part != workspace_id:
-                continue
-            if state.flag("membership", entity_id, "__removed"):
-                continue
-            if state.text("membership", entity_id, "__role") is None:
-                continue
-            member_count += 1
-        meta = state.meta_for("workspace", workspace_id)
-        created_at = state.text("workspace", workspace_id, "__created") or iso_from_ms(
-            meta.first_ms if meta else 0
-        )
-        summaries.append(
-            {
-                "workspace_id": workspace_id,
-                "name": state.text("workspace", workspace_id, "name") or "未命名空间",
-                "role": role,
-                "member_count": member_count,
-                "created_at": created_at,
-            }
-        )
-    summaries.sort(key=lambda item: (item["name"], item["workspace_id"]))
-    return summaries
-
-
 def build_projection(ops: Iterable[Op], workspace_id: str, current_user_id: str) -> dict[str, Any]:
     state = State()
     state.apply_all(ops)
     return project_state(state, workspace_id, current_user_id)
-
 
 def project_state(state: State, workspace_id: str, current_user_id: str) -> dict[str, Any]:
     lists, list_workspace = _project_lists(state, workspace_id)
@@ -95,7 +53,6 @@ def project_state(state: State, workspace_id: str, current_user_id: str) -> dict
         "members": members,
         "tasks": tasks,
     }
-
 
 def _project_lists(state: State, workspace_id: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
     lists: list[dict[str, Any]] = []
@@ -119,7 +76,6 @@ def _project_lists(state: State, workspace_id: str) -> tuple[list[dict[str, Any]
         )
     lists.sort(key=lambda item: (item["order"], item["id"]))
     return lists, list_workspace
-
 
 def _project_tags(
     state: State, workspace_id: str, lists: list[dict[str, Any]]
@@ -180,7 +136,6 @@ def _project_tags(
     )
     return tags
 
-
 def _project_members(state: State, workspace_id: str, current_user_id: str) -> list[dict[str, Any]]:
     members: list[dict[str, Any]] = []
     for entity_id in state.entities("membership"):
@@ -215,7 +170,6 @@ def _project_members(state: State, workspace_id: str, current_user_id: str) -> l
         )
     )
     return members
-
 
 def _project_tasks(
     state: State, workspace_id: str, list_workspace: dict[str, str]
