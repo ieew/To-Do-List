@@ -7,6 +7,7 @@ import com.todo.android.core.domain.HlcClock
 import com.todo.android.core.domain.Op
 import com.todo.android.core.domain.OpOperation
 import com.todo.android.core.domain.OpSource
+import com.todo.android.core.domain.WorkspaceProjection
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,6 +34,7 @@ class TaskCommands @Inject constructor(
         model: String? = null,
         remindAtIso: String? = null,
         categoryIds: List<String> = emptyList(),
+        tagIds: List<String> = emptyList(),
     ): String = createTaskWithOps(
         workspaceId = workspaceId,
         listId = listId,
@@ -44,6 +46,7 @@ class TaskCommands @Inject constructor(
         model = model,
         remindAtIso = remindAtIso,
         categoryIds = categoryIds,
+        tagIds = tagIds,
     ).first
 
     /**
@@ -61,7 +64,13 @@ class TaskCommands @Inject constructor(
         model: String? = null,
         remindAtIso: String? = null,
         categoryIds: List<String> = emptyList(),
+        tagIds: List<String> = emptyList(),
     ): Pair<String, List<String>> {
+        val tags = tagIds.distinct()
+        if (tags.isNotEmpty()) {
+            val projection = requireTagWorkspace(workspaceId, allowEditor = true)
+            tags.forEach { requireOrdinaryTag(projection, it) }
+        }
         val taskId = newId("task")
         val now = wallClock.nowMs()
         // 与服务端约束（|order| <= 1e9）和 Windows 端 next_task_order 保持一致：
@@ -81,9 +90,9 @@ class TaskCommands @Inject constructor(
                 remindAtIso?.let {
                     context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.REMIND_AT, JsonPrimitive(it))
                 },
-            ) + categories.map { categoryId ->
+            ) + (categories + tags).distinct().map { labelId ->
                 // 分类与附加标签共用 __tag OR-Set：分类 id 即清单 id。
-                context.op(taskId, EntityType.TASK, OpOperation.ADD, Fields.TAG, JsonPrimitive(categoryId))
+                context.op(taskId, EntityType.TASK, OpOperation.ADD, Fields.TAG, JsonPrimitive(labelId))
             }
         }
         return taskId to ops.map { it.opId }
@@ -110,6 +119,7 @@ class TaskCommands @Inject constructor(
     private companion object {
         /** 与服务端 `|order| <= 1e9` 一致。 */
         const val ORDER_LIMIT = 1_000_000_000.0
+        val HEX_COLOR = Regex("#[0-9A-Fa-f]{6}")
     }
 
     suspend fun updateField(
@@ -180,7 +190,69 @@ class TaskCommands @Inject constructor(
         write(listId, workspaceId, EntityType.LIST, OpOperation.SET, Fields.DELETED, JsonPrimitive(true))
     }
 
-    /** 新建工作区：工作区 + owner membership + 4 清单 + 5 标签，与服务端种子一致。 */
+    /** 新建普通标签；同一事务内先写创建记录，再写归属及初始属性。 */
+    suspend fun createTag(workspaceId: String, name: String): String {
+        val cleanName = cleanTagName(name)
+        requireTagWorkspace(workspaceId, allowEditor = false)
+        val tagId = newId("tag")
+        val createdIso = IsoTime.nowIso(wallClock.nowMs())
+        append(workspaceId) { context ->
+            context.createTagOps(tagId, createdIso, cleanName, "#EFF6FF", "#2563EB")
+        }
+        return tagId
+    }
+
+    suspend fun renameTag(tagId: String, workspaceId: String, name: String) {
+        val cleanName = cleanTagName(name)
+        requireOrdinaryTag(requireTagWorkspace(workspaceId, allowEditor = true), tagId)
+        write(tagId, workspaceId, EntityType.TAG, OpOperation.SET, Fields.NAME, JsonPrimitive(cleanName))
+    }
+
+    suspend fun setTagSidebarVisible(tagId: String, workspaceId: String, visible: Boolean) {
+        requireOrdinaryTag(requireTagWorkspace(workspaceId, allowEditor = true), tagId)
+        write(tagId, workspaceId, EntityType.TAG, OpOperation.SET, Fields.SHOW_IN_SIDEBAR, JsonPrimitive(visible))
+    }
+
+    suspend fun setTagColors(tagId: String, workspaceId: String, bg: String, fg: String) {
+        val cleanBg = cleanTagColor(bg)
+        val cleanFg = cleanTagColor(fg)
+        requireOrdinaryTag(requireTagWorkspace(workspaceId, allowEditor = true), tagId)
+        append(workspaceId) { context ->
+            listOf(
+                context.op(tagId, EntityType.TAG, OpOperation.SET, Fields.BG, JsonPrimitive(cleanBg)),
+                context.op(tagId, EntityType.TAG, OpOperation.SET, Fields.FG, JsonPrimitive(cleanFg)),
+            )
+        }
+    }
+
+    /** 只写标签墓碑；保留任务的 OR-Set 关联，标签恢复后可重新显示。 */
+    suspend fun deleteTag(tagId: String, workspaceId: String) {
+        requireOrdinaryTag(requireTagWorkspace(workspaceId, allowEditor = false), tagId)
+        write(tagId, workspaceId, EntityType.TAG, OpOperation.SET, Fields.DELETED, JsonPrimitive(true))
+    }
+
+    private fun cleanTagName(name: String): String = name.trim().also {
+        require(it.codePointCount(0, it.length) in 1..60) { "标签名称需为 1–60 个字符" }
+    }
+
+    private fun cleanTagColor(color: String): String = color.trim().also {
+        require(it == "transparent" || HEX_COLOR.matches(it)) { "标签颜色须为 #RRGGBB 或 transparent" }
+    }
+
+    private suspend fun requireTagWorkspace(workspaceId: String, allowEditor: Boolean): WorkspaceProjection {
+        val projection = repository.loadWorkspaceProjection(workspaceId)
+        // 投影找不到请求工作区时会回退。不能拿回退工作区的标签或角色验证本次写入。
+        require(workspaceId.isNotBlank() && projection.activeWorkspaceId == workspaceId) { "工作区不可访问" }
+        val role = projection.members.firstOrNull { it.userId == projection.currentUserId }?.role
+        require(role == "owner" || (allowEditor && role == "editor")) { "当前角色没有该操作权限" }
+        return projection
+    }
+
+    private fun requireOrdinaryTag(projection: WorkspaceProjection, tagId: String) {
+        require(projection.tagById(tagId)?.kind == "tag") { "此工作区没有该普通标签" }
+    }
+
+    /** 新建工作区：工作区 + owner membership + 4 清单 + 2 个附加标签。 */
     suspend fun createWorkspace(name: String, userId: String): String {
         val workspaceId = newId("ws")
         val now = wallClock.nowMs()
@@ -190,12 +262,10 @@ class TaskCommands @Inject constructor(
             Triple("life", "生活", "#10B981"),
             Triple("study", "学习", "#8B5CF6"),
         )
+        // 与 Windows storage::seed_workspace_presets / presetTags() 保持一致。
         val tags = listOf(
-            Quad("work", "工作", "#EFF6FF", "#2563EB"),
-            Quad("life", "生活", "#ECFDF5", "#059669"),
-            Quad("study", "学习", "#F5F3FF", "#7C3AED"),
-            Quad("important", "重要", "#FEF3C7", "#B45309"),
-            Quad("week", "本周", "#EFF6FF", "#3B82F6"),
+            Quad("important", "重要", "#FEF2F2", "#DC2626"),
+            Quad("week", "本周", "#FEF3C7", "#B45309"),
         )
         val createdIso = IsoTime.nowIso(now)
         append(workspaceId) { context ->
@@ -224,11 +294,7 @@ class TaskCommands @Inject constructor(
                 }
                 tags.forEach { tag ->
                     val tagId = "$workspaceId-tag-${tag.suffix}"
-                    add(context.op(tagId, EntityType.TAG, OpOperation.SET, Fields.CREATED, JsonPrimitive(createdIso)))
-                    add(context.op(tagId, EntityType.TAG, OpOperation.SET, Fields.WORKSPACE_ID, JsonPrimitive(workspaceId)))
-                    add(context.op(tagId, EntityType.TAG, OpOperation.SET, Fields.NAME, JsonPrimitive(tag.name)))
-                    add(context.op(tagId, EntityType.TAG, OpOperation.SET, Fields.BG, JsonPrimitive(tag.bg)))
-                    add(context.op(tagId, EntityType.TAG, OpOperation.SET, Fields.FG, JsonPrimitive(tag.fg)))
+                    addAll(context.createTagOps(tagId, createdIso, tag.name, tag.bg, tag.fg))
                 }
             }
         }
@@ -324,6 +390,15 @@ class TaskCommands @Inject constructor(
         private val source: OpSource,
         private val model: String?,
     ) {
+        fun createTagOps(id: String, createdIso: String, name: String, bg: String, fg: String): List<Op> = listOf(
+            op(id, EntityType.TAG, OpOperation.SET, Fields.CREATED, JsonPrimitive(createdIso)),
+            op(id, EntityType.TAG, OpOperation.SET, Fields.WORKSPACE_ID, JsonPrimitive(workspaceId)),
+            op(id, EntityType.TAG, OpOperation.SET, Fields.NAME, JsonPrimitive(name)),
+            op(id, EntityType.TAG, OpOperation.SET, Fields.BG, JsonPrimitive(bg)),
+            op(id, EntityType.TAG, OpOperation.SET, Fields.FG, JsonPrimitive(fg)),
+            op(id, EntityType.TAG, OpOperation.SET, Fields.SHOW_IN_SIDEBAR, JsonPrimitive(true)),
+        )
+
         fun op(
             entityId: String,
             entityType: EntityType,

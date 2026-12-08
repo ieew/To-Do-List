@@ -80,6 +80,20 @@ class TaskScopingTest {
     }
 
     @Test
+    fun `标签范围只匹配附加标签且保留未开始任务`() {
+        val now = at(2026, 11, 29, 12)
+        val future = task("upcoming", done = false, startAtMs = at(2026, 11, 30, 8)).copy(tagIds = listOf("important"))
+        val categoryOnly = task("category", done = false).copy(categoryIds = listOf("important"))
+        val untagged = task("untagged", done = false)
+        val scope = TaskScope(TaskScopeType.TAG, tagId = "important")
+
+        val scoped = TaskScoping.viewTasks(listOf(future, categoryOnly, untagged), scope, now)
+
+        assertEquals(listOf(future), TaskScoping.group(scoped, now, scope.type).upcoming)
+        assertTrue(TaskScoping.group(scoped, now, scope.type).today.isEmpty())
+    }
+
+    @Test
     fun `全部清单保留所有已完成并按完成时间倒序`() {
         val now = at(2026, 11, 29, 12)
         val tasks = listOf(

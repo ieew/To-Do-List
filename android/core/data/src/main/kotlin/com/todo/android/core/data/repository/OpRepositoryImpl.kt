@@ -87,6 +87,10 @@ class OpRepositoryImpl @Inject constructor(
         ).copy(revision = revision)
     }.distinctUntilChanged()
 
+    override suspend fun loadWorkspaceProjection(workspaceId: String): WorkspaceProjection = db.withTransaction {
+        Projection.build(opLogDao.loadLive().mapNotNull(OpMapper::toDomain), workspaceId, currentUserId())
+    }
+
     override suspend fun appendOp(workspaceId: String, build: (HlcClock) -> Op): Op =
         appendOps(workspaceId) { clock -> listOf(build(clock)) }.first()
 

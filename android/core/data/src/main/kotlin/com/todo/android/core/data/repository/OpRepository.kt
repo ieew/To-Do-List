@@ -86,6 +86,9 @@ fun interface DataChangeListener {
 interface OpRepository {
     fun observeProjection(): Flow<WorkspaceProjection>
 
+    /** 读取指定工作区的最新有效投影，不依赖 UI 当前选中的工作区。 */
+    suspend fun loadWorkspaceProjection(workspaceId: String): WorkspaceProjection
+
     /**
      * 数据变化的低延迟信号（值为当时已知的 revision）。
      *
