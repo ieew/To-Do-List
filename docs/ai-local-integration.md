@@ -102,8 +102,17 @@
 - `notes`：可选，最长保留 2000 字符。
 - `priority`：`high` / `mid` / `low`，兼容中文「高 / 中 / 低」与 `medium`；非法值回退默认优先级并告警。
 - `listId`：优先匹配清单 id，其次匹配清单名称（大小写不敏感）；未知清单回退到默认非智能清单并告警。
+  **改清单时也必须做同样的归一化**：快照里给模型看的是清单名，若直接把名称当 id 落库，
+  任务的 `list_id` 会指向一个不存在的清单，侧栏与筛选都查不到——这是静默的数据损坏。
 - `dueAt`：必须是带时区的 ISO 8601 时间或 `null`；无法解析时清空并告警。
-- `startAt`：不由 AI 输出；所有创建入口（含 AI）统一由前端 `store.createTask` 填充创建时刻，Rust `create_task` 再兼底，之后可在详情中修改。
+- 默认清单只能是**非 smart** 的普通清单：智能清单（「今天」）是投影出来的虚拟视图，
+  不承载任务归属。Android 用 `WorkspaceProjection.taskLists` 取。
+- `startAt`：**创建**时不由 AI 输出；所有创建入口（含 AI）统一由前端 `store.createTask` 填充创建时刻，Rust `create_task` 再兼底。
+  **修改**已有任务时 `startAt` 是合法目标字段：用户说「改开始时间」就必须写进 `patch.startAt`，
+  而上下文快照必须带上 `startAt` 的当前值——否则模型看不到这个字段，只能去改它唯一见到的 `dueAt`，
+  表现就是「说改开始时间、结果改了截止时间」。
+- `startAt` 与 `dueAt` 语义不同：前者决定是否已开始、会不会进入「今天」，后者只是期限
+  （见 [`task-time-and-scope-model.md`](./task-time-and-scope-model.md)）。
 - `subtasks`：字符串数组，去空、去重，最多 20 个。
 - `tags`：标签名称或 id，按当前工作区标签归一化为 `tagIds`；未知标签忽略并告警。
 - 最多一次导入 50 条任务；超过直接拒绝并提示缩小范围。
