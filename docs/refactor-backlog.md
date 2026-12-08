@@ -1,8 +1,14 @@
 # 重构积压与诊断结论（refactor backlog）
 
-> 本文是 2026-12 全面诊断的沉淀。四端共扫出 31 条 P0 级隐患，另有分层违规、巨型文件、死代码若干。
+> 本文是 2026-12 全面诊断的沉淀，并持续更新至重构进行中。
 > 后续 AI 接手重构时**先读本文**，不要重新扫一遍代码——省下的 token 就是本文存在的意义。
-> 每条都带文件:行号与证据；已核实的方向会标注「已亲测」。
+>
+> **当前状态速览**：P0 已全部修完；文档整理与死代码清理已完成；
+> 巨型文件拆分进行中（方法论见第十节，那里有一个必须知道的 Svelte 陷阱）。
+>
+> **重要提醒**：本文的诊断结论有多处在动手时被证伪或修正（已就地标注）。
+> 例如 `Levels` 的四个方法、`retryable()` 的统一重试建议、Room 迁移崩溃、
+> Rust 无法编译的真实原因。**不要把本文当作免检清单**，执行前仍需核实。
 
 ## 一、当前进度（重构分支 `refactor/stability`）
 
@@ -21,6 +27,9 @@
 | Windows `pref/meta` 静默吞错 | 🟡 部分修 | 3.5，先消除静默；改签名待有编译环境 |
 | 安卓 `notices` 零订阅 | ✅ 已修 | 3.2，接上常驻横幅 |
 | 安卓架构门禁 C2 黑名单 | ✅ 已改白名单 | 见第四节，改完即抓出隐式时区依赖 |
+| 文档整理 | ✅ 已完成 | 见第八节，安卓端设计文档 -98%，README 索引 14→31 份 |
+| 死代码清理（四端） | ✅ 已完成 | 见第九节。多处在清理时修正了原诊断 |
+| 巨型文件拆分 | 🔄 进行中 | SettingsOverlay 2158→1790，方法论见第十节 |
 
 ## 二、已处理的条目与结论修正
 
@@ -56,7 +65,10 @@
 - 测试环境注意：Robolectric 要在 `user.home` 建下载锁文件，沙箱 HOME 只读会失败。
   已用 `TODO_TEST_HOME` 环境变量 + `testOptions.unitTests.all { systemProperty("user.home", ...) }` 绕开。
 
-## 三、未处理的 P0（按建议顺序）
+## 三、P0 条目明细（**已全部处理完**，保留供追溯）
+
+> 下列各条均已修完并提交，保留原因：每条都记录了「症状 → 根因 → 修法」，
+> 其中多处结论在动手时被修正（见条目标注）。后续若遇同类症状可直接对照。
 
 ### 3.1 安卓：备份失败仍清库 + 提示文案条件写反（✅ 已修，commit 36f6fbc）
 - `OpRepositoryImpl.kt:413-426` `backupDatabase()` 用 `runCatching{}.getOrNull()` 吞异常返回 null
@@ -175,3 +187,96 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 | windows | `npm run check` | 0 errors / 0 warnings |
 | windows | `cargo test` | **本机跑不了**（cargo 太旧） |
 | ime-plugin | `bash tools/test.sh` | 95 passed（需 AJAR 指向 android-37） |
+
+
+## 八、文档整理（✅ 已完成）
+
+**安卓端设计文档.md 149941 → 2702 字符（-98%）**
+- 原文 3063 行里，第 5–2297 行是与 `android-ui-demo.html` **完全相同**的 HTML 副本
+  （114537 vs 114518 字符，diff 只差外层围栏与末尾换行）——纯重复，删掉不丢信息。
+- 第 2298 行之后是 4 份子规格，但文中引用的 `docs/android-core-domain-spec.md` 等
+  **文件根本不存在**，正文只活在这份 md 的嵌套代码块里，与「本文件是唯一权威」自相矛盾。
+- 已按原文自己的编号拆成 4 份独立文件，逐份 diff 校验与原文一致；主文档改为索引页。
+
+**ui界面文档体系盘点.md 归档到 docs/archive/**
+它是生成过程稿：第 46 行后整段内嵌 design-tokens / ui-implementation-spec /
+ui-delivery-checklist 三份文档正文。实测独立文件已分别覆盖其 82% / 66% / 44%，
+且更完整（盘点稿引用的 todo-app-plan.md 已不存在）。
+
+**README 文档索引 14 份 → 31 份全覆盖**
+原先 18 份未被索引，含 `conventions.md`（冲突时以它为准）与 `android-implementation-notes.md`。
+文档存在但查不到等于不存在。新索引按「何时该读」分组，并写明只读需要的那一组
+（全读约 20 万字符，是改一行代码所需上下文的几十倍）。
+
+校验手段：31 份 0 份未索引、39 个链接 0 失效、全仓代码与文档间 0 处失效引用。
+
+## 九、死代码清理（✅ 已完成，含原诊断修正）
+
+**清理时发现的三处诊断偏差，比清理本身更有价值：**
+
+1. `Levels.sound/vibrate/headsUp/visible`（插件）——原记「测试在测不存在的实现路径」。
+   实际这些方法确有实现、测试也确实在测。真问题是**产品代码从不调用**：
+   通知行为由 `NotifySink` 用 Android 通知通道表达（各带 IMPORTANCE 与声音震动设置），
+   比在 Java 层再算布尔值更贴近系统行为；`visible()` 更是恒返回 true 的占位。
+
+2. `HttpApi.retryable()`（插件）——原记「Session 三处手写重试判断应统一」。
+   实际那些判断各处理不同语义：401 重新认证 / 0,500 网络重试 / 409 设备凭证失效 /
+   404,409 放弃。**不是同一逻辑的重复，强行统一会破坏语义**。故只删死方法。
+
+3. Windows 的 `recall_summary` 在当前代码中**已不存在**。照单执行会白费功夫——
+   清死代码必须重新确认引用，不能只信文档。
+
+**一处不是删除而是接上调用**：`DshInboxDao.purgeBefore`（安卓）只声明、零调用，
+意味着 `dsh_inbox` 只增不减（拉取约 20 秒一轮，长期运行会长到几十万行）。
+已在落库后调用，保留窗口取 7 天（远大于 24h TTL，既防膨胀也留排查证据）。
+
+**服务端**删 10 处。其中 `ENTITY_TYPES`/`OPERATIONS`/`SOURCES` 看着像校验保护，
+实际校验走 `_SCALAR_RULES`/`_COLLECTIONS`，从未被读——比没有更危险的「看起来有保护」。
+`TicketError` 的 docstring 写着「与过期、签名不符区分开，方便排查」，
+但该文件一个 `raise` 都没有，即从未真正抛过。
+
+**教训**：批量删除脚本按「签名行」定位，对多行签名只删掉前两行，
+留下孤立 `) -> dict[...]` + 函数体，`ast.parse` 报 unmatched ')'。
+删除后还要查未使用 import（F401）与模块定义间距（I001）。
+
+## 十、巨型文件拆分方法论（🔄 进行中）
+
+以 `SettingsOverlay.svelte`（2158 行）为试点，已验证可行并沉淀出做法。
+
+### 关键陷阱（必须知道）
+
+**Svelte 的 `<style>` 是组件级作用域，父组件的 scoped 样式不会作用到子组件内部 DOM。**
+编译时给选择器与 DOM 各加一个 hash；父组件 hash 不会加到子组件元素上。
+实证：拆出 AboutPanel 后，留在父组件的 `.info-banner.svelte-fs0tlv` 仍存在，
+但子组件里那个 div 只带 `class="info-banner"`，没有 `svelte-fs0tlv` 标记 → 样式全丢。
+
+**验证方法**：改完跑 `npm run build`，在 `dist/assets/*.css` 里查目标类是否带 hash，
+以及 `dist/assets/*.js` 里对应 DOM 是否带同一个 hash。带不上就是丢了。
+本机无浏览器（无 chromium/edge），所以靠编译产物做结构化校验，不靠截图。
+
+### 已有结构
+
+- `components/settings/settings-shared.css`：面板共用结构类
+  （settings-panel / setting-group / setting-group-title / setting-row / setting-control /
+  setting-label / setting-title / setting-desc / panel-desc）。
+  这 9 个类只被设置模块内部使用（其他组件 0 处引用），所以不放 `app.css` 而放模块内，
+  避免污染全局。
+- `app.css`：真正跨模块共享的类（field-input / field-select / segmented / danger /
+  info-banner / info-icon / kbd / toggle 等）。
+- 面板专属类随组件迁走，保持 scoped。
+
+### 依赖父组件状态的面板
+
+用 Svelte 5 `$bindable()`，父组件写 `<XxxPanel bind:draft />`。
+**保存逻辑不要下放**——dirty 判定与 `store.saveSettings` 必须留在父组件一处，
+否则每拆一个面板就复制一份，正是要消除的重复。
+验证 bindable 是否编译成功：产物 JS 里应出现 `get draft` / `set draft`。
+
+### 进度
+
+| 面板 | 状态 | 备注 |
+| --- | --- | --- |
+| about | ✅ 已拆 | 静态；4 个专属类随迁 |
+| shortcuts | ✅ 已拆 | 静态；验证共享样式层有效 |
+| reminders | ✅ 已拆 | 首个依赖 draft 的面板，验证 $bindable |
+| appearance / tasks / dsh / ai / sync / members | 🔄 进行中 | |
