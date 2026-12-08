@@ -136,12 +136,8 @@ public final class Session {
     private volatile boolean revoked;
     private volatile long lastAuthProbeAt;
     private volatile Listener listener;
-    /** App 下发的设置快照：插件兜底展示提醒时据此判断静默/提前量。 */
-    private volatile boolean notificationsEnabled = true;
-    private volatile boolean dndEnabled;
-    private volatile String dndStart = "22:00";
-    private volatile String dndEnd = "08:00";
-    private volatile int reminderLead;
+    /** App 下发的设置快照：插件兜底展示提醒时据此判断静默/提前量。整体替换，不逐字段更新。 */
+    private volatile SessionPreferences prefs = SessionPreferences.DEFAULT;
 
     public Session(Config cfg, HttpApi api, Transport transport, Store store, Scheduler sched,
                    Log log, Applier applier, Queue queue) {
@@ -706,11 +702,12 @@ public final class Session {
         if (!cred.isEmpty()) {
             saveCredential(cred, Json.lng(info, "credential_expires_at", 0));
         }
-        notificationsEnabled = Json.bool(info, "notifications", true);
-        dndEnabled = Json.bool(info, "dnd_enabled", false);
-        dndStart = Json.str(info, "dnd_start", "22:00");
-        dndEnd = Json.str(info, "dnd_end", "08:00");
-        reminderLead = Json.integer(info, "reminder_lead", 0);
+        prefs = SessionPreferences.of(
+                Json.bool(info, "notifications", true),
+                Json.bool(info, "dnd_enabled", false),
+                Json.str(info, "dnd_start", "22:00"),
+                Json.str(info, "dnd_end", "08:00"),
+                Json.integer(info, "reminder_lead", 0));
         store.saveIfDirty();
         return hasCredential();
     }
@@ -1298,39 +1295,20 @@ public final class Session {
 
     /** App 的设置快照（插件兜底时用）。 */
     public boolean notificationsEnabled() {
-        return notificationsEnabled;
+        return prefs.notificationsEnabled();
     }
 
     public boolean dndEnabled() {
-        return dndEnabled;
+        return prefs.dndEnabled();
     }
 
     public int reminderLead() {
-        return reminderLead;
+        return prefs.reminderLead();
     }
 
-    /** 免打扰判定（支持跨天）。 */
+    /** 免打扰判定（支持跨天）。实现见 {@link SessionPreferences#inDnd(long)}。 */
     public boolean inDnd(long nowMs) {
-        if (!dndEnabled) return false;
-        int start = minutesOfDay(dndStart);
-        int end = minutesOfDay(dndEnd);
-        if (start < 0 || end < 0 || start == end) return false;
-        java.util.Calendar c = java.util.Calendar.getInstance();
-        c.setTimeInMillis(nowMs);
-        int now = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE);
-        return start < end ? (now >= start && now < end) : (now >= start || now < end);
-    }
-
-    private static int minutesOfDay(String hhmm) {
-        try {
-            String[] parts = hhmm.split(":");
-            int h = Integer.parseInt(parts[0].trim());
-            int m = Integer.parseInt(parts[1].trim());
-            if (h < 0 || h > 23 || m < 0 || m > 59) return -1;
-            return h * 60 + m;
-        } catch (Throwable t) {
-            return -1;
-        }
+        return prefs.inDnd(nowMs);
     }
 
     public void noteApplied() {
