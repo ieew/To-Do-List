@@ -19,8 +19,8 @@
 | Windows 投影缓存死锁 | ✅ 已修 | 3.4，改为无锁原子标记（根治，未搬锁） |
 | Windows `retry_rejected` 缓存不失效 | ✅ 已修 | 3.3，+ 新增 storage 测试 |
 | Windows `pref/meta` 静默吞错 | 🟡 部分修 | 3.5，先消除静默；改签名待有编译环境 |
-| 安卓 notices 零订阅 | ⬜ 未开始 | 3.2 |
-| 安卓架构门禁 C2 | ⬜ 未开始 | 见第四节 |
+| 安卓 `notices` 零订阅 | ✅ 已修 | 3.2，接上常驻横幅 |
+| 安卓架构门禁 C2 黑名单 | ✅ 已改白名单 | 见第四节，改完即抓出隐式时区依赖 |
 
 ## 二、已处理的条目与结论修正
 
@@ -66,7 +66,7 @@
 - **后果**：磁盘满/WAL checkpoint 失败 → 备份 null → 库被清 → 用户看到「已导出备份」→ 数据永久丢失
 - 修法：`existing.isNotEmpty() && backup == null` 时拒绝清库并抛领域错误；文案条件改正
 
-### 3.2 安卓：`notices` 流零订阅者
+### 3.2 安卓：`notices` 流零订阅者（✅ 已修，commit c624174）
 - `app/AppViewModel.kt:93-94` 定义 `notices`，全仓无任何收集点
 - **后果**：`markRejectedAll` 的「你的修改未被服务端接受」100% 丢失；Channel 满后转发协程永久阻塞
 - 修法：接上 UI 常驻横幅，或 Channel 改 CONFLATED/trySend 兜底
@@ -117,7 +117,10 @@
   `services/` 是按技术层而非业务切片划分；`core_domain.rs:1081` 读物理时钟（违反 CI 门禁 §四-2）
 - android：`SettingsViewModel` 直接 import `AuthApi` 与 `TodoDatabase.NAME`（UI 直连网络/数据库）；
   `core/*` 大量用 `api()` 而非 `implementation()` 是根因；
-  `TaskScoping.kt:71` `TimeZone.getDefault()` 违反纯数据结构要求，且门禁黑名单没覆盖
+  ~~`TaskScoping.kt:71` `TimeZone.getDefault()` 违反纯数据结构要求，且门禁黑名单没覆盖~~
+  **已修（commit 5a06835）**：门禁改白名单后立刻抓出这条 —— 真问题不是 `getDefault()` 本身，
+  而是它被写成 `group`/`todayProgress`/`isWithinLocalDays` 的**默认参数**，
+  5 处生产调用全靠默认值隐式读设备时区。现改为显式传入，并有专项门禁守住。
 - server：6 份 `port.py` 除首行 docstring 外**完全相同**（已核实）；`features/seed` 承担 6 种职责成为事实上的横向层；
   `reauth*` 跨切片 import `sync_push` 的私有函数
 
