@@ -888,10 +888,4 @@ private fun WorkspaceSheet(
     }
 }
 
-private fun emptyTitle(state: TasksUiState): String = when {
-    state.search.isNotEmpty() -> "没有找到匹配的任务"
-    state.scope.type == TaskScopeType.LIST -> "这个分类还没有任务"
-    state.scope.type == TaskScopeType.ALL -> "还没有任务"
-    state.scope.type == TaskScopeType.TAG -> "这个标签还没有任务"
-    else -> "今天没有进行中的任务"
-}
+
