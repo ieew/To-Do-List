@@ -12,7 +12,13 @@
 | 根目录 `data/` 未忽略 | ✅ 已修 | `.gitignore` 补 `/data/` |
 | 安卓迁移测试缺失 | ✅ 已补 | 新增 `MigrationTest`（3 例）+ room-testing 依赖 + schema 挂测试 assets |
 | 安卓 `attempts` 默认值不一致 | ✅ 已修（严重度已降级） | 见 2.2 |
-| 其余 P0 | ⬜ 未开始 | 见第三节 |
+| 安卓换账号备份失败仍清库 | ✅ 已修 | 3.1 |
+| 插件单实例标志泄漏 | ✅ 已修 | 3.6，另修 requestReceiver 不注销 |
+| 插件游标越过未落盘消息 | ✅ 已修 | 3.7 |
+| 插件 Store 非原子写 / 损坏静默清空 | ✅ 已修 | 3.8，测试 95 → 100 |
+| Windows 三条 P0 | ⬜ 未开始 | 见 4.x 前的环境说明 |
+| 安卓 notices 零订阅 | ⬜ 未开始 | 3.2 |
+| 安卓架构门禁 C2 | ⬜ 未开始 | 见第四节 |
 
 ## 二、已处理的条目与结论修正
 
@@ -50,7 +56,7 @@
 
 ## 三、未处理的 P0（按建议顺序）
 
-### 3.1 安卓：备份失败仍清库 + 提示文案条件写反（最危险，建议先修）
+### 3.1 安卓：备份失败仍清库 + 提示文案条件写反（✅ 已修，commit 36f6fbc）
 - `OpRepositoryImpl.kt:413-426` `backupDatabase()` 用 `runCatching{}.getOrNull()` 吞异常返回 null
 - `OpRepositoryImpl.kt:377-389` 备份为 null 也不阻止后续，`:380-388` 照样 `deleteAll()`
 - `feature/settings/SettingsViewModel.kt:372-378` 三元条件反了：
@@ -81,7 +87,7 @@
 - **后果**：一次读失败 → `load_session` 认为未登录（静默登出）；`cursor()` 返回 0 → 全量重拉
 - 修法：改 `Result<Option<String>>`，只有 `NotFound` 才映射 None
 
-### 3.6 ime-plugin：单实例标志泄漏（每次发版必命中）
+### 3.6 ime-plugin：单实例标志泄漏（✅ 已修，commit a786c54）
 - `Kit.java:91-98` 用 `System.setProperty("dshkit.kit.primary","1")` 判主实例，
   `shutdown()`（`:719-746`）只清 `INSTANCE`，**没有 `System.clearProperty`**
 - `TodoOverlay.java:67-69` 的 `OWNER_KEY` 同构，同样漏清
@@ -90,13 +96,13 @@
   而 `statusText()` 还显示「附加实例：网络/剪贴板/通知由主实例负责」
 - 修法：`shutdown()` 里 `if (primary) System.clearProperty(...)`；两处都要改
 
-### 3.7 ime-plugin：游标越过未落盘的消息（丢消息）
+### 3.7 ime-plugin：游标越过未落盘的消息（✅ 已修，commit a786c54）
 - `Session.java:1096-1101` `queue.append` 失败只 `continue` 不 ack，但 `:1132` 仍把游标推到 `maxSeq`
 - 服务端 `dsh/port.py:211-224` 的 `fetch_pending` 同时要求 `NOT EXISTS ack` **和** `seq > since_seq`
   → 游标过了就再也取不到，「等服务端补投」的注释是错的
 - 修法：本页只要有一次 append 失败就整页不推进游标
 
-### 3.8 ime-plugin：`Store` 非原子写 + 损坏即静默清空
+### 3.8 ime-plugin：`Store` 非原子写 + 损坏即静默清空（✅ 已修，commit a786c54）
 - `Store.java:43-45` `catch (Throwable ignored) { data.clear(); }` — 配置损坏就归零，不记日志
 - `Store.java:93-118` `save()` 只 flush 无 fsync；删不掉 tmp 时直接覆盖原文件
 - 19 处调用点全部忽略 `save()` 返回值

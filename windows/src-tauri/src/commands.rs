@@ -108,6 +108,10 @@ pub(crate) fn build_projection_cached(state: &AppState, cache_key: &str) -> Resu
         .projection_cache
         .lock()
         .map_err(|_| "投影缓存锁失败，请重试".to_string())?;
+    // 已持缓存锁再清空，与失效标记的置位互不阻塞（置位是无锁的原子写）。
+    if state.take_projection_dirty() {
+        cache.clear();
+    }
     let entry = cache
         .entry(cache_key.to_string())
         .or_insert_with(ProjectionCache::new);
@@ -1100,6 +1104,10 @@ pub async fn retry_rejected(state: State<'_, AppState>) -> Result<usize, String>
         storage::retry_rejected(conn)
     })?;
     if count > 0 {
+        // 必须失效缓存：增量查询只取 sync_state <> 'rejected' 的行，水位早已越过这些 op，
+        // 而 max_op_rowid 统计全表 —— 行改回 pending 后水位不会退回。
+        // 不整体失效，这批数据会永远缺在投影里（服务端有、本机看不到）。
+        state.clear_projection_cache();
         if let Ok(outcome) = engine::run_once(&state).await {
             sync::publish(&state, &outcome);
         }
