@@ -314,9 +314,38 @@ svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行�
 
 ### 进度
 
-| 面板 | 状态 | 备注 |
-| --- | --- | --- |
-| about | ✅ 已拆 | 静态；4 个专属类随迁 |
-| shortcuts | ✅ 已拆 | 静态；验证共享样式层有效 |
-| reminders | ✅ 已拆 | 首个依赖 draft 的面板，验证 $bindable |
-| appearance / tasks / dsh / ai / sync / members | 🔄 进行中 | |
+| 面板 | 状态 | 行数 | 备注 |
+| --- | --- | --- | --- |
+| about | ✅ | 106 | 静态；4 个专属类随迁 |
+| shortcuts | ✅ | 57 | 静态；验证共享样式层有效 |
+| reminders | ✅ | 111 | 首个依赖 draft 的面板 |
+| appearance | ✅ | 131 | 两个 bindable（draft + sidebarDraft） |
+| tasks | ✅ | 287 | 局部编辑状态下放 |
+| members | ✅ | 208 | 状态与 handler 下放 |
+| dsh | ✅ | 159 | 无状态，纯展示+动作 |
+| ai | ✅ | 224 | Key 状态**不下放**（父组件 $effect 重置） |
+| sync | ✅ | 482 | 19 状态 + 5 函数下放 |
+
+**结果：SettingsOverlay.svelte 2158 → 397 行（-81.6%）。**
+
+### 拆分中发现的三类自身引入问题（务必警惕）
+
+1. **共享类在拆分中静默丢失**——父组件那份 scoped 样式随某个面板迁走或被删后，
+   其它也在用该类的面板会安静地丢样式。实测缺过：AiPanel 的 mono-input /
+   setting-row.vertical / danger-outline，SyncPanel 的 compact-select / danger-outline。
+   **对策**：搬完跑审计——遍历每个面板 markup 的类名，检查是否在「自身 style /
+   settings-shared.css / app.css」三者之一有定义，缺失即报。肉眼极难发现这类问题。
+
+2. **只复制未删除**——把状态与 handler 复制进子组件却忘了从父组件删，
+   造成两处同名死代码（MembersPanel 的 inviteName 等 9 个符号，父组件 markup 已 0 引用，
+   但 `$effect` 仍在重置它们）。搬完必须回头删父组件那一份。
+
+3. **bindable 判断要逐个查**，不能一刀切下放。AiPanel 的 apiKeyInput / showKey /
+   keySaving / confirmClearKey 看似面板私有，实际父组件 $effect 在开关设置时重置、
+   clearKey() 也会写——下放必然两处不同步，只能 $bindable 传。
+
+### 已知遗留（拆分前即存在）
+
+TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓任何位置都没有定义
+（追溯 3a21930 确认当时也只有使用点、无定义）。`.field-input` 有完整基础样式，
+不影响可用性，只是缺「小号」变体。要补需先确定设计意图，留作单独议题。
