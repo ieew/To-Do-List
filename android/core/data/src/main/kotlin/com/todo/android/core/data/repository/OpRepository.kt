@@ -150,6 +150,9 @@ interface OpRepository {
 
     suspend fun counts(): OpCounts
 
+    /** 数据库文件占用字节数（含 WAL）。设置页展示用，避免 UI 自己拼数据库文件名。 */
+    fun databaseSizeBytes(): Long
+
     suspend fun markSynced(items: List<Pair<String, Long>>)
 
     suspend fun markRejected(opId: String, error: String)

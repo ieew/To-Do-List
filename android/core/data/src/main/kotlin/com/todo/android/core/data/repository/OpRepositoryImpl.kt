@@ -252,6 +252,13 @@ class OpRepositoryImpl @Inject constructor(
         rejected = opLogDao.rejectedCount(),
     )
 
+    override fun databaseSizeBytes(): Long {
+        val name = TodoDatabase.NAME
+        // WAL 模式下的未 checkpoint 数据在 -wal 里，漏掉它会显著低估占用。
+        return context.getDatabasePath(name).length() +
+            context.getDatabasePath("$name-wal").length()
+    }
+
     override suspend fun markSynced(items: List<Pair<String, Long>>) {
         db.withTransaction {
             items.forEach { (opId, seq) -> opLogDao.markSynced(opId, seq) }

@@ -167,6 +167,15 @@ class AccountManager @Inject constructor(
     /** 启动时恢复登录态：有可用令牌才算已登录（被判定失效的会话只是「登录过期」）。 */
     suspend fun restore(): Boolean = sessionManager.load()?.hasCredentials == true
 
+    /** 健康检查快照：收成同步层自己的小类型，免得 UI 为了打一次 /health 就认识 AuthApi。 */
+    data class HealthSnapshot(val status: String, val dbSeq: Long)
+
+    /** 打 `/v1/health`：设置页「测试连接」用它区分「连不上」与「配置不对」。 */
+    suspend fun checkHealth(): ApiResult<HealthSnapshot> = apiCall(json) {
+        val response = authApi.health()
+        HealthSnapshot(response.status, response.dbSeq)
+    }
+
     /**
      * 凭证已校验：判断是否需要换账号。
      *

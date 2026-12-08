@@ -2,8 +2,6 @@ package com.todo.android.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.data.repository.OpRepository
 import com.todo.android.core.ai.AiKeyStore
@@ -20,8 +18,6 @@ import com.todo.android.core.dsh.DshStatus
 import com.todo.android.core.network.ApiResult
 import com.todo.android.core.network.BaseUrl
 import com.todo.android.core.network.ServerConfig
-import com.todo.android.core.network.api.AuthApi
-import com.todo.android.core.network.apiCall
 import com.todo.android.core.network.session.SessionManager
 import com.todo.android.core.reminder.KeepAliveManager
 import com.todo.android.core.reminder.KeepAliveStats
@@ -44,7 +40,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
@@ -81,11 +76,10 @@ class SettingsViewModel @Inject constructor(
     private val backupService: BackupService,
     private val repository: OpRepository,
     private val serverConfig: ServerConfig,
-    private val authApi: AuthApi,
+
     private val sessionManager: SessionManager,
     private val dshManager: DshManager,
-    private val json: Json,
-    @ApplicationContext private val context: Context,
+
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalState())
     private val aiKeyConfigured = MutableStateFlow(false)
@@ -194,8 +188,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun databaseSizeText(): String {
-        val name = com.todo.android.core.data.db.TodoDatabase.NAME
-        val bytes = context.getDatabasePath(name).length() + context.getDatabasePath("$name-wal").length()
+        val bytes = repository.databaseSizeBytes()
         return when {
             bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
             else -> String.format("%.0f KB", bytes / 1024.0)
@@ -253,7 +246,7 @@ class SettingsViewModel @Inject constructor(
     fun testConnection() {
         viewModelScope.launch {
             local.value = local.value.copy(busy = true)
-            val result = apiCall(json) { authApi.health() }
+            val result = accountManager.checkHealth()
             local.value = local.value.copy(
                 busy = false,
                 toast = when (result) {
