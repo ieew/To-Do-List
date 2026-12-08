@@ -19,7 +19,7 @@ pub struct Hlc {
     pub node_id: String,
 }
 
-/// op 信封。字段命名与 docs/todo-app-plan.md 2.1 对齐。
+/// op 信封。字段命名与 `docs/server-protocol.md` 的 op 信封定义对齐。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Op {

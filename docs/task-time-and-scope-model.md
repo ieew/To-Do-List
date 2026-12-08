@@ -164,7 +164,6 @@ hasStarted(task, new Date(store.nowMs))
 
 - 本文 `docs/task-time-and-scope-model.md`
 - `docs/ui-implementation-spec.md`（布局、任务行、抽屉、侧栏、空态、固定文案）
-- `docs/ui界面文档体系盘点.md`（镜像章节）
 - `docs/ui-delivery-checklist.md`（交互、数据、验收、常见坑）
 - `docs/windows-frontend-spec.md`（状态分层、IPC）
 - `docs/sticky-note-spec.md`（便利贴范围）
