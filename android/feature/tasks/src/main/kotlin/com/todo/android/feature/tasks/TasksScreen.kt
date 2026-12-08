@@ -382,7 +382,12 @@ private fun TaskPage(
         }
     }
     val groups = remember(scope, state.projection.tasks, nowMs) {
-        TaskScoping.group(TaskScoping.viewTasks(state.projection.tasks, scope, nowMs), nowMs, scope.type)
+        TaskScoping.group(
+            TaskScoping.viewTasks(state.projection.tasks, scope, nowMs),
+            nowMs,
+            scope.type,
+            TaskScoping.localOffsetMs(nowMs),
+        )
     }
     val tasks = groups.today + groups.upcoming + groups.completed
     // 只有「全部」折叠已完成；其余范围全量展示。

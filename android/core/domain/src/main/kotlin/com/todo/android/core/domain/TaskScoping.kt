@@ -67,14 +67,20 @@ object TaskScoping {
 
     fun hasStarted(startAtMs: Long?, nowMs: Long): Boolean = startAtMs == null || startAtMs <= nowMs
 
-    /** 本地时区在 `nowMs` 时刻的 UTC 偏移（毫秒），只读取时区设置、不读取时钟。 */
+    /**
+     * 本地时区在 `nowMs` 时刻的 UTC 偏移（毫秒），只读取时区设置、不读取时钟。
+     *
+     * **这是领域层唯一允许接触环境的出口，且只能由调用方显式调用。**
+     * 早先它被写成下面几个函数的默认参数，调用方不传就隐式读设备时区，
+     * 使这些纯函数产生环境依赖 —— 同一份数据在不同时区的设备上会算出不同的「今天」。
+     */
     fun localOffsetMs(nowMs: Long): Long = TimeZone.getDefault().getOffset(nowMs).toLong()
 
     /** 时间戳是否落在 `nowMs` 所在的本地日期；null 视为不在今天。 */
     fun isSameLocalDay(
         ms: Long?,
         nowMs: Long,
-        offsetMs: Long = localOffsetMs(nowMs),
+        offsetMs: Long,
     ): Boolean {
         if (ms == null) return false
         val day = (ms + offsetMs) / MILLIS_PER_DAY
@@ -90,7 +96,7 @@ object TaskScoping {
         ms: Long?,
         nowMs: Long,
         days: Int,
-        offsetMs: Long = localOffsetMs(nowMs),
+        offsetMs: Long,
     ): Boolean {
         if (ms == null) return false
         val day = (ms + offsetMs) / MILLIS_PER_DAY
@@ -124,10 +130,15 @@ object TaskScoping {
         }
     }
 
+    /**
+     * 分组。`offsetMs` 必须由调用方传入（通常是 `localOffsetMs(nowMs)`），
+     * 不设默认值是为了让环境依赖在调用点可见。
+     */
     fun group(
         tasks: List<TaskItem>,
         nowMs: Long,
         scopeType: TaskScopeType = TaskScopeType.TODAY,
+        offsetMs: Long,
     ): TaskGroups {
         val active = tasks.filterNot { it.done }
         val windowDays = completedWindowDays(scopeType)
@@ -139,16 +150,16 @@ object TaskScoping {
             completed = tasks
                 .filter {
                     it.done &&
-                        (windowDays == null || isWithinLocalDays(it.completedAtMs, nowMs, windowDays))
+                        (windowDays == null || isWithinLocalDays(it.completedAtMs, nowMs, windowDays, offsetMs))
                 }
                 .sortedByDescending { it.completedAtMs ?: Long.MIN_VALUE },
         )
     }
 
     /** 今日进度：今天未完成 / （今天未完成 + 今天完成）；昨天的完成不进今日进度。 */
-    fun todayProgress(tasks: List<TaskItem>, nowMs: Long): Pair<Int, Int> {
+    fun todayProgress(tasks: List<TaskItem>, nowMs: Long, offsetMs: Long): Pair<Int, Int> {
         val todayActive = tasks.filterNot { it.done }.count { hasStarted(it.startAtMs, nowMs) }
-        val todayDone = tasks.count { it.done && isSameLocalDay(it.completedAtMs, nowMs) }
+        val todayDone = tasks.count { it.done && isSameLocalDay(it.completedAtMs, nowMs, offsetMs) }
         return todayDone to (todayActive + todayDone)
     }
 

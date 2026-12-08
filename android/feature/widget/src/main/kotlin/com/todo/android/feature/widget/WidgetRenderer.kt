@@ -10,6 +10,7 @@ import android.widget.RemoteViews
 import com.todo.android.core.data.repository.OpRepository
 import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.domain.TaskScope
+import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.TaskScoping
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -105,6 +106,8 @@ object WidgetRenderer {
         val groups = TaskScoping.group(
             TaskScoping.viewTasks(projection.tasks, TaskScope.Today, now),
             now,
+            TaskScope.Today.type,
+            TaskScoping.localOffsetMs(now),
         )
         return Triple(groups.today, groups.completed.size, groups.today.size + groups.completed.size)
     }

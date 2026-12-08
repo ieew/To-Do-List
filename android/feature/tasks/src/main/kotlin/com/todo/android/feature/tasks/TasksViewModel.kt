@@ -163,13 +163,15 @@ class TasksViewModel @Inject constructor(
         } else {
             tasks
         }
-        val (progressDone, progressTotal) = TaskScoping.todayProgress(progressTasks, now)
+        // 时区偏移在调用点显式取一次，避免领域函数隐式读设备环境。
+        val offsetMs = TaskScoping.localOffsetMs(now)
+        val (progressDone, progressTotal) = TaskScoping.todayProgress(progressTasks, now, offsetMs)
         TasksUiState(
             projection = projection,
             scope = scope,
             selectedTag = selectedTag,
             selectedCategory = selectedCategory,
-            groups = TaskScoping.group(viewTasks, now, scope.type),
+            groups = TaskScoping.group(viewTasks, now, scope.type, offsetMs),
             progressDone = progressDone,
             progressTotal = progressTotal,
             search = localState.search,
