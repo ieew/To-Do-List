@@ -464,6 +464,29 @@ svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行�
 
 **结果：SettingsOverlay.svelte 2158 → 397 行（-81.6%）。**
 
+### 第二个案例：AiIntentModal.svelte（1207 → 1031）
+
+与 SettingsOverlay 不同，这个文件**没有拆成子组件**，而是把能力搬到 lib：
+
+| 提取物 | 行数 | 判断依据 |
+| --- | --- | --- |
+| `lib/ai-intent-view.ts` | 119 | `priorityText`/`fieldLabel`/`displayPatch`/`viewOf` 是「操作 → 文案」映射 |
+| `lib/ai-image-picker.svelte.ts` | 102 | 选图/压缩/粘贴，要动 `createImageBitmap`/`canvas`/`FileReader` |
+
+**`viewOf` 并不纯**：它读 `store.listName`/`tagName`/`taskById`。这恰恰说明它不该住在 UI
+组件里——它依赖业务数据，但不依赖界面状态。依赖 store 不是留在组件里的理由。
+
+**为什么停在 1031 行、不按 step 拆成三个子组件**：剩下的是 markup 245 行 + style 403 行。
+三个步骤视图（input / preview / confirm）共享 `modal-body` / `modal-actions` 结构，拆开需要
+8+ 个 `$bindable` 与 10+ 个回调，样式还必须逐块迁走（陷阱 1）。那是「为拆而拆」——
+耦合没减少，只是换成了 props 传递。
+
+**判定标准（沉淀）：能搬到 lib 的搬，只能靠 props 才能搬走的留在原地。**
+前者是真的降低耦合，后者只是把耦合换了个形态。
+
+**顺带发现的重复**：preview 与 confirm 两块的 `op-item` 渲染（12 行）完全相同。但合并它需要
+为 `viewOf` 结果建子组件并把 `.op-list` 系列样式迁走，行数不减反增，故本轮未做，留作已知项。
+
 ### 拆分中发现的三类自身引入问题（务必警惕）
 
 1. **共享类在拆分中静默丢失**——父组件那份 scoped 样式随某个面板迁走或被删后，
@@ -510,7 +533,7 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 | `windows/src-tauri/src/commands.rs` | 1411 | Rust，同上；71 个 IPC 命令注册处 |
 | `windows/src/lib/store.svelte.ts` | 2071 | 最大单文件；拆分前先补行为测试 |
 | ~~`ime-plugin/.../Session.java`~~ | ~~1399~~ → 1377 | ✅ 已评估：只提取了 SessionPreferences，其余不宜拆（七点三 A4） |
-| `windows/src/components/AiIntentModal.svelte` | 1207 | 同 SettingsOverlay 模式，第十节陷阱全部适用 |
+| ~~`windows/src/components/AiIntentModal.svelte`~~ | ~~1207~~ → 1031 | ✅ 已到合理终点：script 搬出 221 行到 lib，markup/style 不再拆（见第十节第二个案例） |
 | `ime-plugin/.../TodoPanelView.java` | 1107 | Java，测试可本地跑 |
 
 ### C. 零散遗留（需先确认设计意图，不能直接改）
