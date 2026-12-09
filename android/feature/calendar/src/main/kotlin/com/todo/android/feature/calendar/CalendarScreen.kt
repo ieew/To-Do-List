@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.todo.android.core.designsystem.EmptyState
@@ -308,19 +309,27 @@ fun CalendarScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                // 面板必须画在周条上面。Column 里后声明的子项绘制在上层，周条排在面板
+                // 之后，不提升层级的话展开中的月网格会被周条压着 —— 就是「垫在下面」的观感。
+                .zIndex(1f)
                 .clipToBounds()
-                .partialHeight { panelProgress.floatValue },
+                .partialHeight { panelProgress.floatValue }
+                // 跟着进度淡入，与周条的淡出交叉。缺了这一层时面板一露头就是全不透明，
+                // 和下面还没收完的周条硬叠在一起，中间态就会同时看到两份日期。
+                .graphicsLayer { alpha = panelProgress.floatValue },
         ) {
             MonthSection(state = state, pagerState = pagerState, today = today, onSelect = viewModel::selectFromMonth)
         }
 
         // 周条同步让位：高度收缩 + 淡出，展开完成后不再占位。
+        // 淡出比收缩快一倍，进度过半时周条已经看不见 —— 否则它会一直留着一层
+        // 半透明的残影，和上面正在淡入的月网格叠成两份日期。
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clipToBounds()
                 .partialHeight { 1f - panelProgress.floatValue }
-                .graphicsLayer { alpha = 1f - panelProgress.floatValue },
+                .graphicsLayer { alpha = (1f - panelProgress.floatValue * 2f).coerceIn(0f, 1f) },
         ) {
             WeekStrip(
                 days = state.days,
