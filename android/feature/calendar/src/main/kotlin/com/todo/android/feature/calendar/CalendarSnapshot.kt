@@ -43,7 +43,7 @@ object CalendarSnapshot {
 
         val days = (0..6).map { offset ->
             val date = weekStart.plusDays(offset.toLong())
-            val dayTasks = scoped.filter { dueDate(it, zone) == date }
+            val dayTasks = scoped.filter { occupies(it, date, zone) }
             CalendarDay(
                 date = date,
                 count = dayTasks.count { !it.done },
@@ -116,7 +116,7 @@ object CalendarSnapshot {
                 compareBy<TaskItem> { it.dueAtMs ?: Long.MAX_VALUE }.thenBy { it.order }.thenBy { it.id },
             )
         } else {
-            scoped.filter { dueDate(it, zone) == date }
+            scoped.filter { occupies(it, date, zone) }
                 .sortedBy { it.dueAtMs ?: Long.MAX_VALUE }
         }
     }
@@ -146,7 +146,41 @@ object CalendarSnapshot {
             ?: if (allSelected) TaskScope.All else TaskScope.Today
 
     fun dueDate(task: TaskItem, zone: ZoneId): LocalDate? =
-        task.dueAtMs?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+        task.dueAtMs?.let { toDate(it, zone) }
+
+    /**
+     * 任务的起始日。
+     *
+     * 优先用 `startAt`；老数据没有开始时间时回落到创建时间（新建任务本来就把两者
+     * 写成同一时刻）。两者都缺失（创建时间也是 0）时返回 null，交给 [spanOf] 退化处理。
+     */
+    fun startDate(task: TaskItem, zone: ZoneId): LocalDate? =
+        (task.startAtMs ?: task.createdAtMs.takeIf { it > 0L })?.let { toDate(it, zone) }
+
+    /**
+     * 任务在日历上占据的日期区间（闭区间）。
+     *
+     * 一个任务从开始日到截止日之间的每一天都算它「在办」，不是只在截止日出现。
+     * 没有截止时间时区间收缩成开始那一天 —— 否则它会无限延伸、把整个日历占满。
+     * 只有截止时间的历史数据保持原行为，落在截止日。
+     */
+    fun spanOf(task: TaskItem, zone: ZoneId): ClosedRange<LocalDate>? {
+        val start = startDate(task, zone)
+        val due = dueDate(task, zone)
+        return when {
+            start != null && due != null -> minOf(start, due)..maxOf(start, due)
+            due != null -> due..due
+            start != null -> start..start
+            else -> null
+        }
+    }
+
+    /** 任务是否归属于 [date]；没有时间的任务无法归日，返回 false。 */
+    fun occupies(task: TaskItem, date: LocalDate, zone: ZoneId): Boolean =
+        spanOf(task, zone)?.let { date in it } ?: false
+
+    private fun toDate(ms: Long, zone: ZoneId): LocalDate =
+        Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
 
     /**
      * 改期只写 `due_at`，保留原 HH:mm；没有截止时间时落 09:00（与 Windows 端一致）。

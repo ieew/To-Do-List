@@ -10,6 +10,7 @@ import com.todo.android.core.domain.WorkspaceProjection
 import java.time.LocalDate
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -138,5 +139,38 @@ class CalendarSnapshotTest {
         val noDue = CalendarSnapshot.rescheduleIso(task("y", dueDay = null, categories = listOf("cat-work")), today, zone)
         assertTrue(noDue, noDue.contains("T09:00"))
         assertTrue(noDue, noDue.startsWith("2026-11-29"))
+    }
+
+    @Test
+    fun `任务从开始日一直覆盖到截止日`() {
+        val spanning = task("span", dueDay = 29).copy(startAtMs = ms(25))
+        assertTrue(CalendarSnapshot.occupies(spanning, LocalDate.of(2026, 11, 25), zone))
+        assertTrue(CalendarSnapshot.occupies(spanning, LocalDate.of(2026, 11, 27), zone))
+        assertTrue(CalendarSnapshot.occupies(spanning, LocalDate.of(2026, 11, 29), zone))
+        assertFalse(CalendarSnapshot.occupies(spanning, LocalDate.of(2026, 11, 24), zone))
+        assertFalse(CalendarSnapshot.occupies(spanning, LocalDate.of(2026, 11, 30), zone))
+    }
+
+    @Test
+    fun `没有截止时间时只落在开始那一天`() {
+        val open = task("open", dueDay = null).copy(startAtMs = ms(27))
+        assertTrue(CalendarSnapshot.occupies(open, LocalDate.of(2026, 11, 27), zone))
+        // 不能往后无限延伸，否则一个长期任务会把整个日历都染上。
+        assertFalse(CalendarSnapshot.occupies(open, LocalDate.of(2026, 11, 28), zone))
+        assertFalse(CalendarSnapshot.occupies(open, LocalDate.of(2026, 11, 26), zone))
+    }
+
+    @Test
+    fun `缺少开始时间时用创建时间当起点`() {
+        val legacy = task("legacy", dueDay = null).copy(startAtMs = null, createdAtMs = ms(20))
+        assertTrue(CalendarSnapshot.occupies(legacy, LocalDate.of(2026, 11, 20), zone))
+        assertFalse(CalendarSnapshot.occupies(legacy, LocalDate.of(2026, 11, 21), zone))
+    }
+
+    @Test
+    fun `只有截止时间的老数据仍落在截止日`() {
+        val old = task("old", dueDay = 26)
+        assertTrue(CalendarSnapshot.occupies(old, LocalDate.of(2026, 11, 26), zone))
+        assertFalse(CalendarSnapshot.occupies(old, LocalDate.of(2026, 11, 25), zone))
     }
 }

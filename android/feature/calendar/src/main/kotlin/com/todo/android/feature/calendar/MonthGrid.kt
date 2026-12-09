@@ -9,13 +9,23 @@ import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.floor
 
-/** 月视图里的一个日格；`inMonth=false` 表示跨月补位。 */
+/**
+ * 月视图里的一个日格；`inMonth=false` 表示跨月补位。
+ *
+ * 四类计数互斥，加就是当天全部任务：逾期（红）、明天到期（黄）、普通未完成（绿）、
+ * 已完成（灰）。日格下方那条比例色条直接按这四个数分配宽度。
+ */
 data class MonthCell(
     val date: LocalDate,
+    /** 未完成任务总数（逾期 + 明天到期 + 普通未完成）。 */
     val count: Int,
     val hasOverdue: Boolean,
     val isToday: Boolean,
     val inMonth: Boolean,
+    val overdueCount: Int = 0,
+    val dueTomorrowCount: Int = 0,
+    val openCount: Int = 0,
+    val doneCount: Int = 0,
 )
 
 /** 月视图底板的连续格坐标：column ∈ [0, 7)，row ∈ [0, 6]，两者都可带小数。 */
@@ -40,25 +50,42 @@ object MonthGrid {
         val firstOfMonth = month.atDay(1)
         val gridStart = firstOfMonth.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 
+        val gridEnd = gridStart.plusDays((WEEKS * DAYS - 1).toLong())
+        // 任务按 [开始, 截止] 区间铺到区间内的每一天，不再是只看截止日 —— 否则没有
+        // 截止时间的任务永远不会出现在这里。区间可能很长，先裁到网格范围内再逐日铺开。
         val byDate = HashMap<LocalDate, MutableList<TaskItem>>()
         tasks.forEach { task ->
-            val dueMs = task.dueAtMs ?: return@forEach
-            val date = Instant.ofEpochMilli(dueMs).atZone(zone).toLocalDate()
-            byDate.getOrPut(date) { mutableListOf() }.add(task)
+            val span = CalendarSnapshot.spanOf(task, zone) ?: return@forEach
+            val from = maxOf(span.start, gridStart)
+            val to = minOf(span.endInclusive, gridEnd)
+            var date = from
+            while (date <= to) {
+                byDate.getOrPut(date) { mutableListOf() }.add(task)
+                date = date.plusDays(1)
+            }
         }
 
         return (0 until WEEKS).map { week ->
             (0 until DAYS).map { offset ->
                 val date = gridStart.plusDays((week * DAYS + offset).toLong())
                 val dayTasks = byDate[date].orEmpty()
+                val pending = dayTasks.filter { !it.done }
+                val tomorrow = today.plusDays(1)
+                val overdueCount = pending.count { (it.dueAtMs ?: Long.MAX_VALUE) < nowMs }
+                val dueTomorrowCount = pending.count { task ->
+                    val due = task.dueAtMs ?: return@count false
+                    due >= nowMs && Instant.ofEpochMilli(due).atZone(zone).toLocalDate() == tomorrow
+                }
                 MonthCell(
                     date = date,
-                    count = dayTasks.count { !it.done },
-                    hasOverdue = dayTasks.any { task ->
-                        !task.done && (task.dueAtMs ?: Long.MAX_VALUE) < nowMs
-                    },
+                    count = pending.size,
+                    hasOverdue = overdueCount > 0,
                     isToday = date == today,
                     inMonth = YearMonth.from(date) == month,
+                    overdueCount = overdueCount,
+                    dueTomorrowCount = dueTomorrowCount,
+                    openCount = pending.size - overdueCount - dueTomorrowCount,
+                    doneCount = dayTasks.size - pending.size,
                 )
             }
         }

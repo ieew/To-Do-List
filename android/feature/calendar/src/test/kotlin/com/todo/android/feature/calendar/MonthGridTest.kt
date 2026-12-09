@@ -136,4 +136,51 @@ class MonthGridTest {
             index += 0.05f
         }
     }
+
+    @Test
+    fun `任务按开始到截止的区间铺满每一天`() {
+        val spanning = task("span", dueMs = ms(2026, 11, 27)).copy(startAtMs = ms(2026, 11, 25))
+        val grid = MonthGrid.build(
+            month = november,
+            tasks = listOf(spanning),
+            nowMs = ms(2026, 11, 20, 12),
+            today = LocalDate.of(2026, 11, 20),
+            zone = zone,
+        )
+        val occupied = grid.flatten().filter { it.count > 0 }.map { it.date }
+        assertEquals(
+            listOf(
+                LocalDate.of(2026, 11, 25),
+                LocalDate.of(2026, 11, 26),
+                LocalDate.of(2026, 11, 27),
+            ),
+            occupied,
+        )
+    }
+
+    @Test
+    fun `月格把任务分成逾期 明天到期 未完成 已完成四类`() {
+        val today = LocalDate.of(2026, 11, 20)
+        val now = ms(2026, 11, 20, 12)
+        val grid = MonthGrid.build(
+            month = november,
+            // 四个任务都从 20 日开始，才会同时落在 20 日这一格里 —— 归日是区间，
+            // 只有 21 日截止的任务本身不会出现在 20 日。
+            tasks = listOf(
+                task("overdue", dueMs = ms(2026, 11, 20, 9)).copy(startAtMs = ms(2026, 11, 20, 8)),
+                task("due-tomorrow", dueMs = ms(2026, 11, 21, 9)).copy(startAtMs = ms(2026, 11, 20, 8)),
+                task("open", dueMs = ms(2026, 11, 25, 9)).copy(startAtMs = ms(2026, 11, 20, 8)),
+                task("done", dueMs = ms(2026, 11, 20, 9), done = true).copy(startAtMs = ms(2026, 11, 20, 8)),
+            ),
+            nowMs = now,
+            today = today,
+            zone = zone,
+        )
+        val cell = grid.flatten().first { it.date == today }
+        assertEquals(1, cell.overdueCount)
+        assertEquals(1, cell.dueTomorrowCount)
+        assertEquals(1, cell.openCount)
+        assertEquals(1, cell.doneCount)
+        assertEquals(3, cell.count)
+    }
 }

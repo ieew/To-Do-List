@@ -17,11 +17,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +71,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -108,7 +111,34 @@ private const val SWIPE_RANGE_DAYS = 180
 
 /** 月视图格子固定高度：底板要按行列算位置，高度必须可知。 */
 private val MonthCellHeight = 38.dp
+private val MonthStatusBarWidth = 18.dp
+private val MonthStatusBarHeight = 3.dp
 
+
+/** 一次翻月需要的垂直拖动距离：太短会误触，太长又拖不动。 */
+private val MonthSwipeThreshold = 48.dp
+
+/**
+ * 在月视图面板上上/下滑动切换相邻月份。
+ *
+ * 只在面板完全展开时挂上：此时这块区域已经没有别的滚动职责，
+ * 手势归属明确，不会和收起面板的手势互相抢。
+ */
+private fun Modifier.monthSwipe(onShiftMonth: (Int) -> Unit): Modifier = pointerInput(Unit) {
+    val threshold = MonthSwipeThreshold.toPx()
+    var dragged = 0f
+    detectVerticalDragGestures(
+        onDragStart = { dragged = 0f },
+        onDragCancel = { dragged = 0f },
+        onDragEnd = {
+            // 往上滑看下个月，往下滑看上个月 —— 和日期表上下排布的直觉一致。
+            if (dragged <= -threshold) onShiftMonth(1) else if (dragged >= threshold) onShiftMonth(-1)
+            dragged = 0f
+        },
+    ) { _, delta ->
+        dragged += delta
+    }
+}
 @Composable
 fun CalendarScreen(
     onOpenDetail: (String) -> Unit,
@@ -316,7 +346,10 @@ fun CalendarScreen(
                 .partialHeight { panelProgress.floatValue }
                 // 跟着进度淡入，与周条的淡出交叉。缺了这一层时面板一露头就是全不透明，
                 // 和下面还没收完的周条硬叠在一起，中间态就会同时看到两份日期。
-                .graphicsLayer { alpha = panelProgress.floatValue },
+                .graphicsLayer { alpha = panelProgress.floatValue }
+                // 完全展开后，这块区域的上/下拖动用来翻月。收起和展开中不挂这个手势，
+                // 免得和外层的「下拉展开 / 上推收起」抢同一片触摸区。
+                .then(if (state.expanded) Modifier.monthSwipe { viewModel.shiftMonth(it.toLong()) } else Modifier),
         ) {
             MonthSection(state = state, pagerState = pagerState, today = today, onSelect = viewModel::selectFromMonth)
         }
@@ -728,19 +761,48 @@ private fun MonthDayCell(
                 else -> colors.text
             },
         )
-        Spacer(Modifier.height(2.dp))
-        Box(
-            modifier = Modifier
-                .size(4.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        cell.hasOverdue -> if (lit) colors.onPrimary else colors.danger
-                        cell.count > 0 -> if (lit) colors.onPrimary else colors.primary
-                        else -> Color.Transparent
-                    },
-                ),
-        )
+        Spacer(Modifier.height(3.dp))
+        MonthStatusBar(cell = cell, lit = lit)
+    }
+}
+
+/**
+ * 日期下方那条比例色条：按四类任务的数量占比分段着色。
+ *
+ * 逾期红、明天到期黄、普通未完成绿、已完成灰 —— 一眼能看出这一天是「有活没干」、
+ * 「快到期了」还是「已经清空」。高亮态（底板是主色）下整条改成反色，保证看得见。
+ */
+@Composable
+private fun MonthStatusBar(cell: MonthCell, lit: Boolean) {
+    val colors = TodoTheme.colors
+    val total = cell.overdueCount + cell.dueTomorrowCount + cell.openCount + cell.doneCount
+    if (total <= 0) {
+        // 空着也要占同样的高度，否则有任务和没任务的行高不一致，网格会抖。
+        Spacer(Modifier.height(MonthStatusBarHeight))
+        return
+    }
+    val segments = listOf(
+        cell.overdueCount to (if (lit) colors.onPrimary else colors.danger),
+        cell.dueTomorrowCount to (if (lit) colors.onPrimary else colors.warning),
+        cell.openCount to (if (lit) colors.onPrimary else colors.success),
+        cell.doneCount to (if (lit) colors.onPrimary else colors.text3),
+    )
+    Row(
+        modifier = Modifier
+            .width(MonthStatusBarWidth)
+            .height(MonthStatusBarHeight)
+            .clip(RoundedCornerShape(MonthStatusBarHeight / 2)),
+    ) {
+        segments.forEach { (count, color) ->
+            if (count > 0) {
+                Box(
+                    modifier = Modifier
+                        .weight(count.toFloat())
+                        .fillMaxHeight()
+                        .background(color),
+                )
+            }
+        }
     }
 }
 

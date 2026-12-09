@@ -183,7 +183,9 @@ class TaskDetailViewModel @Inject constructor(
             title = task.title,
             notes = task.notes,
             priority = task.priority,
-            startAt = task.startAt,
+            // 开始时间是必填：老数据没有就直接用创建时间，
+            // 否则这个任务在日历上无处安放（区间起点算不出来）。
+            startAt = task.startAt ?: task.createdAt,
             dueAt = task.dueAt,
             remindAt = task.remindAt,
             listId = task.listId,
@@ -349,8 +351,11 @@ class TaskDetailViewModel @Inject constructor(
                 if (before == null || before.priority != state.priority) {
                     commands.updateField(taskId, workspaceId, "priority", JsonPrimitive(state.priority))
                 }
-                if (before?.startAt != state.startAt) {
-                    commands.updateField(taskId, workspaceId, "start_at", state.startAt?.let(::JsonPrimitive) ?: JsonNull)
+                // 开始时间不允许被清空：用户清掉就回落原值，再没有就用当前时刻。
+                // 写 JsonNull 会让任务失去区间起点，日历里再也看不到它。
+                val startValue = state.startAt ?: before?.startAt ?: TimeText.isoNow()
+                if (before?.startAt != startValue) {
+                    commands.updateField(taskId, workspaceId, "start_at", JsonPrimitive(startValue))
                 }
                 if (before?.dueAt != state.dueAt) {
                     commands.updateField(taskId, workspaceId, "due_at", state.dueAt?.let(::JsonPrimitive) ?: JsonNull)
