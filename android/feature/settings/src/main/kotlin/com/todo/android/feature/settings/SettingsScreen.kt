@@ -204,6 +204,8 @@ fun SettingsScreen(
     }
 
     if (expiredAccount != null && (loginOpen || recovery != null)) {
+        DeleteAccountSheet(state = state, viewModel = viewModel)
+
         RecoveryDialog(
             account = expiredAccount,
             review = recovery,

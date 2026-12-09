@@ -17,6 +17,8 @@ import com.todo.android.core.dsh.DshManager
 import com.todo.android.core.dsh.DshStatus
 import com.todo.android.core.network.ApiResult
 import com.todo.android.core.network.BaseUrl
+import com.todo.android.core.network.api.AccountApi
+import com.todo.android.core.network.apiCall
 import com.todo.android.core.network.ServerConfig
 import com.todo.android.core.network.session.SessionManager
 import com.todo.android.core.reminder.KeepAliveManager
@@ -26,6 +28,9 @@ import com.todo.android.core.sync.AccountManager
 import com.todo.android.core.sync.LoginOutcome
 import com.todo.android.core.sync.RecoveryManager
 import com.todo.android.core.sync.RecoveryOutcome
+import com.todo.android.core.network.wire.DeleteConfirmRequest
+import com.todo.android.core.network.wire.DeletePrepareRequest
+import com.todo.android.core.network.wire.DeletePreflightResponse
 import com.todo.android.core.network.wire.RecoveryChoice
 import com.todo.android.core.network.wire.RecoveryConflict
 import com.todo.android.core.sync.SwitchPreview
@@ -35,11 +40,30 @@ import com.todo.android.core.sync.SyncStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/** 永久删除账号的确认阶段。任一步都可取消，取消即丢弃令牌、什么都不做。 */
+enum class DeleteStage { WARNING, PASSWORD, CONFIRM }
+
+/**
+ * 三阶段确认的界面状态。
+ *
+ * 拆成阶段而不是一次表单，是因为这一步不可逆：先让人读完后果、再验证身份、
+ * 最后还要亲手打出用户名。三个阶段之间不保留密码。
+ */
+data class DeleteAccountUiState(
+    val stage: DeleteStage,
+    val preflight: DeletePreflightResponse? = null,
+    val token: String? = null,
+    val busy: Boolean = false,
+    val error: String? = null,
+)
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
@@ -58,6 +82,8 @@ data class SettingsUiState(
     val keepAliveBeatCount: Long = 0L,
     /** 非空时显示「换账号会清空本地未推送修改」确认框，默认取消。 */
     val switchPreview: SwitchPreview? = null,
+    /** 非空时显示「永久删除账号」的三阶段确认。 */
+    val deleteAccount: DeleteAccountUiState? = null,
 ) {
     val signedIn: Boolean get() = sync.status != SyncStatus.SIGNED_OUT
     val accountName: String get() = sync.account?.displayName ?: sync.account?.username ?: "未登录"
@@ -79,6 +105,8 @@ class SettingsViewModel @Inject constructor(
 
     private val sessionManager: SessionManager,
     private val dshManager: DshManager,
+    private val accountApi: AccountApi,
+    private val json: Json,
 
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalState())
@@ -92,6 +120,7 @@ class SettingsViewModel @Inject constructor(
         val toast: String? = null,
         val busy: Boolean = false,
         val switchPreview: SwitchPreview? = null,
+        val deleteAccount: DeleteAccountUiState? = null,
     )
 
     private data class LocalBundle(
@@ -132,6 +161,7 @@ class SettingsViewModel @Inject constructor(
             keepAliveLastBeatMs = bundle.keepAlive.lastBeatMs,
             keepAliveBeatCount = bundle.keepAlive.beatCount,
             switchPreview = bundle.local.switchPreview,
+            deleteAccount = bundle.local.deleteAccount,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
@@ -433,6 +463,117 @@ class SettingsViewModel @Inject constructor(
             _recovery.value = null
             local.value = local.value.copy(toast = "已退出登录（本地数据保留）")
         }
+    }
+
+    // ---- 永久删除账号：三阶段确认 ----
+    //
+    // 三个阶段都从 local 里读最新值再改，避免用户连点或阶段切换时用旧状态覆盖新状态。
+    // 任何阶段 cancel 都只是把 deleteAccount 置空：令牌随即丢弃，什么都不发生。
+
+    /** 打开第一阶段的警告页，并拉一次预检（能删吗、被什么挡住、会删掉多少）。 */
+    fun openDeleteAccount() {
+        if (local.value.deleteAccount != null) return
+        local.value = local.value.copy(
+            deleteAccount = DeleteAccountUiState(stage = DeleteStage.WARNING),
+        )
+        viewModelScope.launch {
+            val result = apiCall(json) { accountApi.preflight() }
+            updateDeleteAccount { dialog ->
+                when (result) {
+                    is ApiResult.Success -> dialog.copy(
+                        preflight = result.value,
+                        error = null,
+                        busy = false,
+                    )
+                    is ApiResult.Failure -> dialog.copy(
+                        error = result.failure.message,
+                        busy = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /** 第一阶段读完警告后进入密码验证（按钮在倒计时结束前是禁用的）。 */
+    fun continueToPassword() {
+        updateDeleteAccount { it.copy(stage = DeleteStage.PASSWORD, error = null) }
+    }
+
+    /** 任何阶段取消：丢弃令牌，服务端不留任何东西。 */
+    fun cancelDeleteAccount() {
+        if (local.value.deleteAccount?.busy == true) return
+        local.value = local.value.copy(deleteAccount = null)
+    }
+
+    /** 第二阶段：用密码换一次性令牌。密码校验失败时留在本阶段，可以重试。 */
+    fun submitDeletePassword(password: String) {
+        val dialog = local.value.deleteAccount ?: return
+        if (dialog.busy || password.isBlank()) return
+        updateDeleteAccount { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            val result = apiCall(json) {
+                accountApi.prepare(DeletePrepareRequest(password = password))
+            }
+            updateDeleteAccount { current ->
+                when (result) {
+                    is ApiResult.Success -> current.copy(
+                        stage = DeleteStage.CONFIRM,
+                        token = result.value.token,
+                        preflight = result.value.summary,
+                        busy = false,
+                        error = null,
+                    )
+                    is ApiResult.Failure -> current.copy(
+                        busy = false,
+                        error = result.failure.message,
+                    )
+                }
+            }
+        }
+    }
+
+    /** 第三阶段：真正执行。成功后清本地库并退出登录。 */
+    fun confirmDeleteAccount() {
+        val dialog = local.value.deleteAccount ?: return
+        val token = dialog.token ?: return
+        if (dialog.busy) return
+        updateDeleteAccount { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            val result = apiCall(json) {
+                accountApi.deleteAccount(DeleteConfirmRequest(token = token))
+            }
+            when (result) {
+                is ApiResult.Success -> finishAccountDeletion()
+                is ApiResult.Failure -> updateDeleteAccount { current ->
+                    current.copy(busy = false, error = result.failure.message)
+                }
+            }
+        }
+    }
+
+    private fun updateDeleteAccount(transform: (DeleteAccountUiState) -> DeleteAccountUiState) {
+        local.update { current ->
+            val dialog = current.deleteAccount ?: return@update current
+            current.copy(deleteAccount = transform(dialog))
+        }
+    }
+
+    private suspend fun finishAccountDeletion() {
+        // 服务端已经删掉了，本地必须跟着清空；清不掉也要退出登录，不能停在半截状态。
+        // resetForAccount 会先备份本地库再清 op_log，备份失败会抛异常（磁盘满等）。
+        val cleared = runCatching { repository.resetForAccount(null) }.isSuccess
+        runCatching { accountManager.logout() }
+        recoveryManager.cancel()
+        syncEngine.bootstrap()
+        _recovery.value = null
+        local.value = local.value.copy(
+            deleteAccount = null,
+            toast = if (cleared) {
+                "账号已永久删除"
+            } else {
+                "账号已删除，但本地缓存未能清除，请在系统里清除应用数据"
+            },
+        )
     }
 
     fun setAiEnabled(enabled: Boolean) {

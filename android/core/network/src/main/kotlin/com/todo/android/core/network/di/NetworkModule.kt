@@ -4,6 +4,7 @@ import com.todo.android.core.network.BaseUrlInterceptor
 import com.todo.android.core.network.JsonConverterFactory
 import com.todo.android.core.network.ServerConfig
 import com.todo.android.core.network.api.AuthApi
+import com.todo.android.core.network.api.AccountApi
 import com.todo.android.core.network.api.DshApi
 import com.todo.android.core.network.api.MemberApi
 import com.todo.android.core.network.api.SyncApi
@@ -73,6 +74,10 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideDshApi(retrofit: Retrofit): DshApi = retrofit.create(DshApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideAccountApi(retrofit: Retrofit): AccountApi = retrofit.create(AccountApi::class.java)
 
     @Provides
     @Singleton

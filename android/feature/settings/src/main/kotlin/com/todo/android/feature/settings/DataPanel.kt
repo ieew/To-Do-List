@@ -45,6 +45,15 @@ internal fun DataPanel(state: SettingsUiState, viewModel: SettingsViewModel) {
         )
     }
 
+    SettingsGroup(title = "账号") {
+        SettingRow(
+            title = "永久删除账号",
+            description = "账号、设备与登录令牌一并删除，无法恢复；仅安卓端提供",
+            danger = true,
+            onClick = viewModel::openDeleteAccount,
+        )
+    }
+
     SettingsGroup(title = "本地存储") {
         SettingRow(title = "数据库大小", description = state.databaseSize)
         SettingDivider()
