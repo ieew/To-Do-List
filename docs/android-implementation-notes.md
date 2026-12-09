@@ -397,22 +397,32 @@ Room 事务回调在哪个线程、什么时候到，UI 不必关心。
 `core/designsystem/PagerSelection.kt` 里的 `pagerSelection(pagerState): Float`：
 
 ```kotlin
-val raw = if (pagerState.isScrollInProgress) {
-    pagerState.currentPage + pagerState.currentPageOffsetFraction   // 跟手
-} else {
-    pagerState.settledPage.toFloat()                               // 落定
+@Composable
+fun pagerSelection(pagerState: PagerState): Float {
+    val selection = remember(pagerState) { Animatable(pagerState.currentPage.toFloat()) }
+    LaunchedEffect(pagerState) {
+        snapshotFlow {
+            pagerState.isScrollInProgress to
+                (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+        }.collect { (scrolling, position) ->
+            if (scrolling) selection.snapTo(position)                     // 拖动：贴着 pager 走
+            else selection.animateTo(position, tween(Tokens.Motion.BASE))  // 落定：滑到目标页
+        }
+    }
+    return selection.value
 }
-val animated by animateFloatAsState(raw, tween(Tokens.Motion.BASE))
-return if (pagerState.isScrollInProgress) raw else animated        // 拖动时绕过动画通道
 ```
 
-三点要点：
+两条硬约束，都是踩过的坑：
 
-1. **滚动中返回原值**，不走动画通道，才真的贴着手指走（走通道会滞后 1–2 帧）。
-2. **非滚动时返回插值结果**：`scrollToPage` 瞬移时 target 一次从旧页换成新页，tween 把它插值过去，
-   看到的就是「从原来的滑到新的」。`scrollToPage` 的 `isScrollInProgress` 在同一帧内 true→false，
-   composition 观察不到中间态，所以不会先瞬跳再回弹。
-3. **插值器始终被喂原值**：松手那一刻两者只差最后几个百分点，切回插值只是补收尾，不会把位置拉回旧页。
+1. **锚点只能有一个**。别在 `settledPage` 和 `currentPage` 之间按滚动状态切换：松手吸附结束的那一帧
+   `settledPage` 可能还是旧页，而 `currentPage` 已是目标页 —— 切换会先跳回旧页、下一帧再跳回新页，
+   用户看到的就是「闪一下，然后不闪了」。全程只用 `currentPage + currentPageOffsetFraction` 一个锚点。
+2. **跟随别用 `animateFloatAsState`**。它每次 target 变化都重启一段 tween，拖动时值一路滞后；
+   而滚动中又直接展示原值，松手切回插值时滞后量一次性暴露，又是一闪。改用 `Animatable`：
+   滚动中每帧 `snapTo`，内部值与展示值始终一致，没有滞后量可暴露；非滚动时才 `animateTo`，
+   `scrollToPage` 瞬移（`isScrollInProgress` 在同一帧内 true→false，composition 观察不到）
+   因此在同一帧内把位置从旧页插值到新页，看到的就是「从原来的滑到新的」。
 
 再向上，`positionInGroup(page, groupStartPage, count)` 负责把绝对页号换算成格位
 （日历页号是「距今天多少天」，周条只有 7 格 —— 忘了换算，强调值会整条落到 0 之外，高亮凭空消失），
