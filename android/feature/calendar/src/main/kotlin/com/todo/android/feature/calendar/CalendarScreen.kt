@@ -1,6 +1,7 @@
 package com.todo.android.feature.calendar
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
@@ -79,6 +80,8 @@ import com.todo.android.core.designsystem.TaskRow
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
+import com.todo.android.core.designsystem.PagerMotion
+import com.todo.android.core.designsystem.PagerSlideMotion
 import com.todo.android.core.designsystem.pagerSelection
 import com.todo.android.core.designsystem.positionInGroup
 import com.todo.android.core.designsystem.selectionEmphasis
@@ -154,7 +157,7 @@ fun CalendarScreen(
             // 每页都要现算列表，既卡顿又看不出中间那些天。跳转时高亮仍由 pagerSelection
             // 平滑插值，所以看起来是「高亮滑到新位置」，不是闪。
             if (abs(target - pagerState.settledPage) <= 1) {
-                pagerState.animateScrollToPage(target, animationSpec = tween(Tokens.Motion.PAGER))
+                pagerState.animateScrollToPage(target, animationSpec = PagerMotion)
             } else {
                 pagerState.scrollToPage(target)
             }
@@ -206,10 +209,15 @@ fun CalendarScreen(
                         transitionSpec = {
                             // 按月份先后定方向，不能用标题字符串比较（"12月" < "9月"）。
                             val forward = targetState.isAfter(initialState)
-                            (slideInHorizontally { width -> if (forward) width / 3 else -width / 3 } + fadeIn())
+                            (slideInHorizontally(PagerSlideMotion) { width ->
+                                if (forward) width / 3 else -width / 3
+                            } + fadeIn(PagerMotion))
                                 .togetherWith(
-                                    slideOutHorizontally { width -> if (forward) -width / 3 else width / 3 } + fadeOut(),
+                                    slideOutHorizontally(PagerSlideMotion) { width ->
+                                        if (forward) -width / 3 else width / 3
+                                    } + fadeOut(PagerMotion),
                                 )
+                                .using(SizeTransform(clip = false))
                         },
                         label = "monthTitle",
                     ) { month ->
@@ -414,7 +422,7 @@ private fun WeekStrip(
             if (scrolling) {
                 position.snapTo(target)
             } else {
-                position.animateTo(target, tween(Tokens.Motion.PAGER))
+                position.animateTo(target, PagerMotion)
             }
         }
     }
@@ -515,12 +523,11 @@ private fun MonthSection(state: CalendarUiState, onSelect: (LocalDate) -> Unit) 
             } else {
                 targetState.first().first().date >= initialState.first().first().date
             }
-            val slide = tween<IntOffset>(Tokens.Motion.PAGER)
-            val fade = tween<Float>(Tokens.Motion.PAGER)
-            (slideInVertically(slide) { height -> if (forward) height else -height } + fadeIn(fade))
+            (slideInVertically(PagerSlideMotion) { height -> if (forward) height else -height } + fadeIn(PagerMotion))
                 .togetherWith(
-                    slideOutVertically(slide) { height -> if (forward) -height else height } + fadeOut(fade),
+                    slideOutVertically(PagerSlideMotion) { height -> if (forward) -height else height } + fadeOut(PagerMotion),
                 )
+                .using(SizeTransform(clip = false))
         },
         label = "monthGrid",
     ) { weeks ->
@@ -541,7 +548,7 @@ private fun MonthGridBlock(
     // 强调度按序号距离插值，于是高亮在两格之间滑过去：跨行是斜着走，跨月由外层滑动接住。
     val position = remember { Animatable(target) }
     LaunchedEffect(target) {
-        position.animateTo(target, tween(Tokens.Motion.PAGER))
+        position.animateTo(target, PagerMotion)
     }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {

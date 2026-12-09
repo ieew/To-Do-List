@@ -73,6 +73,7 @@ import com.todo.android.core.designsystem.StatusBadge
 import com.todo.android.core.designsystem.SwipeTaskRow
 import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.TodoToast
+import com.todo.android.core.designsystem.PagerMotion
 import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.domain.TaskItem
@@ -216,7 +217,7 @@ fun TasksScreen(
                     // 会一路掠过中间页，每页都在现算任务列表。跳转时高亮由 pagerSelection
                     // 插值，看到的是「高亮滑到新位置」而不是瞬切。
                     if (abs(target - scopePager.settledPage) <= 1) {
-                        scopePager.animateScrollToPage(target, animationSpec = tween(Tokens.Motion.PAGER))
+                        scopePager.animateScrollToPage(target, animationSpec = PagerMotion)
                     } else {
                         scopePager.scrollToPage(target)
                     }

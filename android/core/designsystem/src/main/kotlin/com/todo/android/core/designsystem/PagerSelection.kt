@@ -1,13 +1,24 @@
 package com.todo.android.core.designsystem
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.unit.IntOffset
 import kotlin.math.abs
+
+/** 页面切换的统一节奏：内容滑动、高亮插值、标题过渡都用同一个时长与曲线。 */
+val PagerMotion: FiniteAnimationSpec<Float> =
+    tween(Tokens.Motion.PAGER, easing = FastOutSlowInEasing)
+
+/** 同上，给 slideIn/slideOut 这种以像素位移为目标的动画用。 */
+val PagerSlideMotion: FiniteAnimationSpec<IntOffset> =
+    tween(Tokens.Motion.PAGER, easing = FastOutSlowInEasing)
 
 /**
  * 分页的连续选中位置，单位是页：2.5 表示 2 号页正滑到一半。
@@ -46,7 +57,7 @@ fun pagerSelection(pagerState: PagerState): Float {
                 // 非滚动：目标页。起点就是刚才 snapTo 的位置，所以不会回退。
                 // 程序化 scrollToPage 的 isScrollInProgress 在同一帧内 true→false，观察不到，
                 // 于是这里把位置从旧页插值到新页 —— 跨页跳转看起来是「滑过去」。
-                selection.animateTo(position, tween(Tokens.Motion.PAGER))
+                selection.animateTo(position, PagerMotion)
             }
         }
     }
