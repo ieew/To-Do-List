@@ -564,26 +564,31 @@ private fun MonthGridBlock(
     val density = LocalDensity.current
     val gridStart = weeks.firstOrNull()?.firstOrNull()?.date
     val baseOffset = gridStart?.let { ChronoUnit.DAYS.between(it, today).toFloat() } ?: 0f
-    // 高亮坐标用 (列, 行) 二维表示，不用「月内第几天」这种一维序号。
-    // 一维序号换算列必须取模，取模会在行末回卷：跨行时底板先滑出右边界、再跳回行首。
-    // 拆成两个分量后各自线性插值，跨行就是点到点的斜线平移。
-    fun cellOf(dayIndex: Float) = Offset(dayIndex.mod(7f), floor(dayIndex / 7f))
+    // 格坐标换算在 MonthGrid 里（纯函数 + 单元测试）：跨行时在相邻两个整数日之间做二维
+    // 线性插值，底板走点到点的斜线，不会滑出网格右边界再跳回行首。
+    fun cellAt(dayIndex: Float): Offset =
+        MonthGrid.cellAt(dayIndex).let { Offset(it.column, it.row) }
     val initial = baseOffset + (pagerState.currentPage.toFloat() - SWIPE_RANGE_DAYS)
-    val position = remember { Animatable(cellOf(initial), Offset.VectorConverter) }
+    val position = remember { Animatable(cellAt(initial), Offset.VectorConverter) }
     LaunchedEffect(pagerState, gridStart) {
         var last = pagerState.currentPage + pagerState.currentPageOffsetFraction
-        position.snapTo(cellOf(baseOffset + (last - SWIPE_RANGE_DAYS)))
+        position.snapTo(cellAt(baseOffset + (last - SWIPE_RANGE_DAYS)))
         snapshotFlow {
             (pagerState.currentPage + pagerState.currentPageOffsetFraction) to pagerState.isScrollInProgress
         }.collect { (selection, scrolling) ->
             val jump = abs(selection - last)
             last = selection
-            val target = cellOf(baseOffset + (selection - SWIPE_RANGE_DAYS))
-            // 拖动跟手；相邻一天平滑；跨多天或换月一次到位（整块面板本来就在滑）。
-            if (scrolling || jump > 1.05f) {
-                position.snapTo(target)
-            } else {
-                position.animateTo(target, tween(Tokens.Motion.PAGER, easing = FastOutSlowInEasing))
+            val target = cellAt(baseOffset + (selection - SWIPE_RANGE_DAYS))
+            val spec = tween<Offset>(Tokens.Motion.PAGER, easing = FastOutSlowInEasing)
+            when {
+                // 跨多天（点月格里隔几天、换周）：不让底板瞬移，一次斜线滑到位。
+                jump > 1.05f -> position.animateTo(target, spec)
+                // 拖动或翻页动画进行中：逐帧贴合，保持跟手。
+                scrolling -> position.snapTo(target)
+                // 同一次跳转里 isScrollInProgress 会翻面，目标没变就别重启动画。
+                position.isRunning && position.targetValue == target -> Unit
+                // 相邻一天：平滑过渡。
+                else -> position.animateTo(target, spec)
             }
         }
     }

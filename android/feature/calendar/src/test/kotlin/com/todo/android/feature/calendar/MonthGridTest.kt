@@ -104,4 +104,36 @@ class MonthGridTest {
         assertEquals(0, ninth.count)
         assertFalse(ninth.hasOverdue)
     }
+
+    @Test
+    fun `整数天序号映射为格坐标`() {
+        assertEquals(CellPosition(0f, 0f), MonthGrid.cellOfDay(0))
+        assertEquals(CellPosition(6f, 0f), MonthGrid.cellOfDay(6))
+        assertEquals(CellPosition(0f, 1f), MonthGrid.cellOfDay(7))
+        assertEquals(CellPosition(6f, 5f), MonthGrid.cellOfDay(41))
+    }
+
+    @Test
+    fun `同一行内相邻两天只横向平移`() {
+        val mid = MonthGrid.cellAt(3.5f)
+        assertEquals(3.5f, mid.column, 1e-4f)
+        assertEquals(0f, mid.row, 1e-4f)
+    }
+
+    @Test
+    fun `跨行时列不越界且走点到点的斜线`() {
+        // 旧实现是 `6.5.mod(7f)`，结果仍是 6.5 —— 列会越过网格右边界再跳回行首。
+        val crossing = MonthGrid.cellAt(6.9f)
+        assertEquals(0.6f, crossing.column, 1e-4f)
+        assertEquals(0.9f, crossing.row, 1e-4f)
+
+        // 起点在行尾、终点在下一行行首：整段路径都必须留在网格内。
+        var index = 0f
+        while (index <= 41f) {
+            val cell = MonthGrid.cellAt(index)
+            assertTrue("column 越界: $index -> ${cell.column}", cell.column >= 0f && cell.column <= 6f)
+            assertTrue("row 越界: $index -> ${cell.row}", cell.row >= 0f && cell.row <= 5f)
+            index += 0.05f
+        }
+    }
 }
