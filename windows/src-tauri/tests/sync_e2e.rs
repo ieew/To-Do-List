@@ -37,6 +37,7 @@ fn state_at(dir: &PathBuf) -> AppState {
         sync,
         reminder_wake: tokio::sync::Notify::new(),
         projection_cache: Mutex::new(HashMap::new()),
+        projection_dirty: std::sync::atomic::AtomicBool::new(false),
         quitting: std::sync::atomic::AtomicBool::new(false),
         dsh: todo_windows_lib::dsh::DshState::new(),
     }
@@ -44,7 +45,7 @@ fn state_at(dir: &PathBuf) -> AppState {
 
 fn prepare(db: &AppState, account: &AccountRecord, tokens: &Tokens, workspace: &str) {
     let conn = db.db.lock().expect("锁失败");
-    storage::reset_for_account(&conn, &db.data_dir.join("backups")).expect("重置失败");
+    storage::reset_for_account(&conn, &db.data_dir.join("backups"), None).expect("重置失败");
     storage::pref_set(&conn, "current_user_id", &account.user_id).expect("写用户失败");
     storage::pref_set(&conn, "active_workspace_id", workspace).expect("写工作区失败");
     session::save_account(&conn, account).expect("保存账户失败");
@@ -164,7 +165,10 @@ async fn client_server_round_trip() {
             email: None,
             display_name: Some("端到端测试".to_string()),
             device_id: Some(device.clone()),
+            device_name: None,
+            platform: None,
             workspace_name: Some("同步测试空间".to_string()),
+            invite_code: None,
         })
         .await
         .expect("注册失败");
@@ -309,7 +313,10 @@ async fn client_server_round_trip() {
             email: None,
             display_name: Some("外部用户".to_string()),
             device_id: Some(device.clone()),
+            device_name: None,
+            platform: None,
             workspace_name: None,
+            invite_code: None,
         })
         .await
         .expect("注册外部用户失败");

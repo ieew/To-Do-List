@@ -33,7 +33,10 @@ async fn register_push_pull_ack_and_clip() {
             email: None,
             display_name: Some("dsh e2e".into()),
             device_id: None,
+            device_name: None,
+            platform: None,
             workspace_name: None,
+            invite_code: None,
         })
         .await
         .expect("注册失败");
