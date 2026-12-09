@@ -1,6 +1,7 @@
 package com.todo.android.feature.calendar
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -149,7 +150,7 @@ fun CalendarScreen(
             // 每页都要现算列表，既卡顿又看不出中间那些天。跳转时高亮仍由 pagerSelection
             // 平滑插值，所以看起来是「高亮滑到新位置」，不是闪。
             if (abs(target - pagerState.settledPage) <= 1) {
-                pagerState.animateScrollToPage(target)
+                pagerState.animateScrollToPage(target, animationSpec = tween(Tokens.Motion.PAGER))
             } else {
                 pagerState.scrollToPage(target)
             }

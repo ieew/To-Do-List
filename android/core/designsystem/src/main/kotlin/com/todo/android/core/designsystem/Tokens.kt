@@ -33,6 +33,8 @@ object Tokens {
 
     object Motion {
         const val FAST = 150
+        // 翻页节奏：内容滑动与高亮插值共用同一时长，两者才不会一前一后。
+        const val PAGER = 180
         const val BASE = 250
         const val SLOW = 300
         const val PROGRESS = 400

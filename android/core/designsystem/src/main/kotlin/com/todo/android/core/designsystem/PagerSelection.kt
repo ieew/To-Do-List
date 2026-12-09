@@ -27,6 +27,9 @@ import kotlin.math.abs
  *    而滚动中我们又直接把原值展示出去 —— 松手切回插值结果时，滞后量会一次性暴露，又是一闪。
  *    改用 `Animatable`：滚动中每帧 `snapTo` 原值（零滞后，且内部状态与展示值始终一致），
  *    非滚动时才 `animateTo` 目标页（跨页瞬移因此平滑滑过去）。
+ *
+ * 时长用 [Tokens.Motion.PAGER]，与相邻页滑动的 `animateScrollToPage` 同一个值：
+ * 跨页时内容是瞬移的，高亮若比内容慢一截，用户就会觉得「点了之后高亮才追上来」。
  */
 @Composable
 fun pagerSelection(pagerState: PagerState): Float {
@@ -43,7 +46,7 @@ fun pagerSelection(pagerState: PagerState): Float {
                 // 非滚动：目标页。起点就是刚才 snapTo 的位置，所以不会回退。
                 // 程序化 scrollToPage 的 isScrollInProgress 在同一帧内 true→false，观察不到，
                 // 于是这里把位置从旧页插值到新页 —— 跨页跳转看起来是「滑过去」。
-                selection.animateTo(position, tween(Tokens.Motion.BASE))
+                selection.animateTo(position, tween(Tokens.Motion.PAGER))
             }
         }
     }

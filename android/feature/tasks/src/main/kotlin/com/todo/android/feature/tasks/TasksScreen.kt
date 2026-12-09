@@ -1,5 +1,6 @@
 package com.todo.android.feature.tasks
 
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -215,7 +216,7 @@ fun TasksScreen(
                     // 会一路掠过中间页，每页都在现算任务列表。跳转时高亮由 pagerSelection
                     // 插值，看到的是「高亮滑到新位置」而不是瞬切。
                     if (abs(target - scopePager.settledPage) <= 1) {
-                        scopePager.animateScrollToPage(target)
+                        scopePager.animateScrollToPage(target, animationSpec = tween(Tokens.Motion.PAGER))
                     } else {
                         scopePager.scrollToPage(target)
                     }
