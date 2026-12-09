@@ -285,6 +285,15 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 | --- | --- | --- | --- |
 | Windows exe | `.toolchain/win-build/out/todo-windows.exe` | 20,413,440 | `008d4bde…0796` |
 | Android APK | `.toolchain/dist/todo-android-0.1.68-release.apk` | 15,532,787 | `3203eaa3…66c4` |
+| 插件 dex | `.toolchain/dist/dsh-kit.dex` | 396,992 | `74df1d3b…06c1` |
+
+插件 dex 的构建要点：`build-linux.sh` 需要 `AJAR`（android.jar）和 `R8`，
+本机没有 `/tmp/r8.jar`，用 SDK 自带的 D8：
+`R8=.toolchain/android-sdk/build-tools/36.0.0/lib/d8.jar`（脚本用 `java -cp "$r8" com.android.tools.r8.D8`，
+所以给 jar 而不是可执行文件）。
+产物**必须叫 `dsh-kit.dex`**（部署路径 `/sdcard/Documents/rime/scripts/dsh-kit.dex` 是固定的，不能改名）。
+**升级 dex 后必须强停一次输入法**：工具页每次打开都新建 DexClassLoader，
+旧会话仍持有旧代码，不重启会看到「新 dex 旧行为」的假象。
 
 **交付通道**：本机装了 `fnos-cli` 技能（`~/.dsh/skills/fnos-cli`，profile `home`，
 目标 `localhost:5666`，HTTP——**不是 5667，那是 HTTPS 前端，配 http 会拿到 400 HTML**）。
