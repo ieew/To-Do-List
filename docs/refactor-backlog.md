@@ -3,13 +3,59 @@
 > 本文是 2026-12 全面诊断的沉淀，并持续更新至重构进行中。
 > 后续 AI 接手重构时**先读本文**，不要重新扫一遍代码——省下的 token 就是本文存在的意义。
 >
-> **当前状态速览**：P0 已全部修完；文档整理与死代码清理已完成；
-> 巨型文件拆分进行中（方法论见第十节，那里有一个必须知道的 Svelte 陷阱）。
+> **当前状态速览**：P0 已全部修完；文档整理、死代码清理、分层修复已完成；
+> 巨型文件拆分做了 4 个、5 个已给出「不拆」的量化理由。
+> **接手请直接跳到第零节「恢复点」**——那里有分支状态、四端验证基线与下一步方向。
 >
 > **重要提醒**：本文的诊断结论有多处在动手时被证伪或修正（已就地标注）。
 > 例如 `Levels` 的四个方法、`retryable()` 的统一重试建议、Room 迁移崩溃、
 > Rust 无法编译的真实原因。**不要把本文当作免检清单**，执行前仍需核实。
 
+## 零、恢复点（压缩 / 换会话后**先读这一节**）
+
+**分支** `refactor/stability`（`main` 未动）。压缩前的 HEAD 见 `git log -1`；本文写作时工作区干净。
+
+### 四端验证基线（改动后逐项跑，数字对得上才算没退）
+
+| 端 | 命令 | 基线 |
+| --- | --- | --- |
+| server | `cd server && .venv/bin/python -m pytest -q` | **186 passed** |
+| android | `cd android && ./gradlew test --offline` | **178 passed**（需 `TODO_TEST_HOME`） |
+| windows | `cd windows && npm test` | **33 项**（task-creation 12 + store 13 + selectors 8） |
+| windows | `cd windows && npm run check` | **0 errors / 0 warnings** |
+| ime-plugin | `bash tools/test.sh` | **95 passed**（需 `AJAR` + `JAVA_HOME`） |
+| ime-plugin | `bash tools/e2e.sh` | **全绿**（需 `PY` 指向 `server/.venv`，见第六节） |
+
+环境变量的完整跑法见**第六节**，别自己猜——`XDG_DATA_HOME`、`AJAR`、`PY` 三个坑每次重搭都要重踩。
+
+### 这一轮已交付（20 个提交，均在本分支）
+
+- **P0 全修**：服务端提醒索引脱钩、安卓备份失败仍清库、插件单实例泄漏 / 游标越过未落盘消息 /
+  Store 非原子写、Windows 投影缓存死锁 / `retry_rejected` 缓存不失效。
+- **文档与死代码**：安卓端设计文档 -98%、README 索引 14→31、四端死代码清理。
+- **分层**：安卓 8 模块补 `core:domain` 显式依赖 → `api()` 收敛为 `implementation()`（9 处只留 2 处真 API 面）；
+  设置页不再直连 `AuthApi` / `TodoDatabase.NAME`。
+- **插件**：修好自 2026-11-23 起失效的 E2E（Session 首次有行为网）；
+  按原始设计接通应用令牌，修复「测试通知」失效。
+- **巨型文件**：SettingsOverlay 2158→397、AiIntentModal 1207→1031、Session 1399→1377、
+  store.svelte.ts 2072→1952（计算层剥出到 `lib/selectors.ts`）。
+
+### 下一步的三个方向（按可执行性排序）
+
+1. **Windows 线（需你提供编译环境）**：A3 消除 `reminder/runner.rs`、`dsh/worker.rs` 对 `commands`
+   的反向依赖；`storage.rs` / `core_domain.rs` / `commands.rs` 三个巨型文件拆分；
+   `pref_get`/`meta_get` 改 `Result<Option<String>>` 签名。**本机 `cargo test` 跑不了**，
+   我只能改代码，验证必须由你在 Windows 上完成。
+2. **需先定设计意图**：`features/seed` 的 6 种职责怎么切；`button-secondary` / `field-input-sm`
+   的视觉意图（全仓无定义的既存问题）。
+3. **已由你决定推到重构之后**：「应用凭证」管理界面（服务端 `GET/DELETE /v1/dsh/apps` 齐全但无 UI）。
+
+### 不要重做的事（都试过并留下了理由）
+
+- 让 `/push` 接受设备票据 → 服务端有断言守着这条边界，属产品决策；
+- 合并服务端 6 份 `port.py` → 有意的依赖倒置；
+- 重排 12 个 SQL 迁移文件 → 已部署实例的 `schema_migrations` 会错位；
+- 按「搬方法」继续拆 `Session.java` / `TodoPanelView.java` / store 的状态动作层 → 判据见第十节。
 ## 一、当前进度（重构分支 `refactor/stability`）
 
 | 项 | 状态 | 说明 |
@@ -35,7 +81,9 @@
 | 安卓 `api()`→`implementation()` | ✅ 已修 | 18968a9，暴露 2 处隐式依赖；见七点三 |
 | 安卓 `SettingsViewModel` 直连网络/DB | ✅ 已修 | c6189d9；见七点三 |
 | windows 逆向分层依赖 | ⏳ 待做 | 本机无法编译 Rust；见七点三 A3 |
-| store 行为测试（拆分前置） | ✅ 已补 | 09cbaf2，13 项；`npm test` 现有 25 项 |
+| store 行为测试（拆分前置） | ✅ 已补 | 09cbaf2，13 项 |
+| store 拆分（计算层） | 🟡 第一刀完成 | 41ce01b，17 组派生 getter → `lib/selectors.ts`；store 2072→1952；测试 13→21 |
+| store 状态/动作层 | ⏸ 不再按同法搬 | 判据见第十节第三个案例 |
 
 ## 二、已处理的条目与结论修正
 
