@@ -8,6 +8,10 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.floor
+import kotlin.math.abs
+
+/** 月视图拖动的判定结果。 */
+enum class MonthGesture { None, PrevMonth, NextMonth, PrevDay, NextDay }
 
 /**
  * 月视图里的一个日格；`inMonth=false` 表示跨月补位。
@@ -116,4 +120,22 @@ object MonthGrid {
         column = day.mod(DAYS).toFloat(),
         row = floor(day.toFloat() / DAYS),
     )
+
+    /**
+     * 一次拖动在月视图里对应的操作。
+     *
+     * 判不出主轴、或者两个方向都没到阈值时是 [None] —— 这种情况必须什么都不做，
+     * 不能退化成「当作点击」，否则用户斜着蹭一下就会莫名其妙换日期。
+     */
+    fun resolveGesture(dx: Float, dy: Float, threshold: Float): MonthGesture {
+        val ax = abs(dx)
+        val ay = abs(dy)
+        return when {
+            // 竖直占主导：上滑看下个月，下滑看上个月。
+            ay >= threshold && ay >= ax -> if (dy < 0f) MonthGesture.NextMonth else MonthGesture.PrevMonth
+            // 否则水平占主导：左滑看后一天，右滑看前一天。
+            ax >= threshold -> if (dx < 0f) MonthGesture.NextDay else MonthGesture.PrevDay
+            else -> MonthGesture.None
+        }
+    }
 }

@@ -183,4 +183,27 @@ class MonthGridTest {
         assertEquals(1, cell.doneCount)
         assertEquals(3, cell.count)
     }
+
+    @Test
+    fun `拖动方向按主轴判定`() {
+        val t = 48f
+        // 竖直占主导：上滑下个月，下滑上个月。
+        assertEquals(MonthGesture.NextMonth, MonthGrid.resolveGesture(0f, -60f, t))
+        assertEquals(MonthGesture.PrevMonth, MonthGrid.resolveGesture(0f, 60f, t))
+        // 水平占主导：左滑后一天，右滑前一天。
+        assertEquals(MonthGesture.NextDay, MonthGrid.resolveGesture(-60f, 0f, t))
+        assertEquals(MonthGesture.PrevDay, MonthGrid.resolveGesture(60f, 0f, t))
+        // 斜着滑但竖直更大，仍算翻月。
+        assertEquals(MonthGesture.NextMonth, MonthGrid.resolveGesture(30f, -70f, t))
+        // 水平更大则算翻日。
+        assertEquals(MonthGesture.NextDay, MonthGrid.resolveGesture(-70f, 30f, t))
+    }
+
+    @Test
+    fun `没到阈值或原地不动都不触发任何操作`() {
+        val t = 48f
+        assertEquals(MonthGesture.None, MonthGrid.resolveGesture(0f, 0f, t))
+        assertEquals(MonthGesture.None, MonthGrid.resolveGesture(20f, -20f, t))
+        assertEquals(MonthGesture.None, MonthGrid.resolveGesture(47f, 47f, t))
+    }
 }

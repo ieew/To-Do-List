@@ -16,8 +16,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -119,24 +120,42 @@ private val MonthStatusBarHeight = 3.dp
 private val MonthSwipeThreshold = 48.dp
 
 /**
- * 在月视图面板上上/下滑动切换相邻月份。
+ * 月视图上的手势仲裁，优先级固定：上下滑翻月 → 左右滑翻日 → 点击选中那天。
+ * 三样都不够阈值时什么都不做。
  *
- * 只在面板完全展开时挂上：此时这块区域已经没有别的滚动职责，
- * 手势归属明确，不会和收起面板的手势互相抢。
+ * 必须由同一段指针逻辑裁决。之前只有竖直专用版本（detectVerticalDragGestures），
+ * 它要等「垂直方向的 touch slop」，斜着滑或先横后竖就一直等不到 —— 表现就是
+ * 「有时候滑不动」。这里换成任意方向的 detectDragGestures，松手再按主轴判方向。
  */
-private fun Modifier.monthSwipe(onShiftMonth: (Int) -> Unit): Modifier = pointerInput(Unit) {
-    val threshold = MonthSwipeThreshold.toPx()
-    var dragged = 0f
-    detectVerticalDragGestures(
-        onDragStart = { dragged = 0f },
-        onDragCancel = { dragged = 0f },
-        onDragEnd = {
-            // 往上滑看下个月，往下滑看上个月 —— 和日期表上下排布的直觉一致。
-            if (dragged <= -threshold) onShiftMonth(1) else if (dragged >= threshold) onShiftMonth(-1)
-            dragged = 0f
-        },
-    ) { _, delta ->
-        dragged += delta
+private fun Modifier.monthGestures(
+    enabled: Boolean,
+    onShiftMonth: (Int) -> Unit,
+    onShiftDay: (Int) -> Unit,
+): Modifier {
+    if (!enabled) return this
+    return pointerInput(Unit) {
+        val threshold = MonthSwipeThreshold.toPx()
+        var dx = 0f
+        var dy = 0f
+        detectDragGestures(
+            onDragStart = { dx = 0f; dy = 0f },
+            onDragCancel = { dx = 0f; dy = 0f },
+            onDragEnd = {
+                // 方向判定在 MonthGrid.resolveGesture 里，纯函数、有单测。
+                when (MonthGrid.resolveGesture(dx, dy, threshold)) {
+                    MonthGesture.NextMonth -> onShiftMonth(1)
+                    MonthGesture.PrevMonth -> onShiftMonth(-1)
+                    MonthGesture.NextDay -> onShiftDay(1)
+                    MonthGesture.PrevDay -> onShiftDay(-1)
+                    // 主轴不明确或没到阈值：什么都不做，不退化成点击。
+                    MonthGesture.None -> Unit
+                }
+                dx = 0f; dy = 0f
+            },
+        ) { _, drag ->
+            dx += drag.x
+            dy += drag.y
+        }
     }
 }
 @Composable
@@ -347,9 +366,19 @@ fun CalendarScreen(
                 // 跟着进度淡入，与周条的淡出交叉。缺了这一层时面板一露头就是全不透明，
                 // 和下面还没收完的周条硬叠在一起，中间态就会同时看到两份日期。
                 .graphicsLayer { alpha = panelProgress.floatValue }
-                // 完全展开后，这块区域的上/下拖动用来翻月。收起和展开中不挂这个手势，
-                // 免得和外层的「下拉展开 / 上推收起」抢同一片触摸区。
-                .then(if (state.expanded) Modifier.monthSwipe { viewModel.shiftMonth(it.toLong()) } else Modifier),
+                // 完全展开后这块区域归月视图自己的手势：上下滑翻月、左右滑翻日、点击选日。
+                // 收起和展开中不挂，免得和外层的「下拉展开 / 上推收起」抢同一片触摸区。
+                .then(
+                    if (state.expanded) {
+                        Modifier.monthGestures(
+                            enabled = true,
+                            onShiftMonth = { viewModel.shiftMonth(it.toLong()) },
+                            onShiftDay = { viewModel.shiftDay(it.toLong()) },
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             MonthSection(state = state, pagerState = pagerState, today = today, onSelect = viewModel::selectFromMonth)
         }
@@ -746,7 +775,13 @@ private fun MonthDayCell(
         modifier = modifier
             .height(MonthCellHeight)
             .clip(RoundedCornerShape(Tokens.Radius.sm))
-            .clickable(onClick = onClick),
+            // 不要按下态高亮：这一格本身会被高亮底板覆盖，再叠一层灰色 ripple
+            // 会在按下瞬间闪出一块脏色。点击语义交给上层的手势仲裁即可。
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
