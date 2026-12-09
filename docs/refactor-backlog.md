@@ -44,10 +44,10 @@
 
 ### 下一步的三个方向（按可执行性排序）
 
-1. **Windows 线（需你提供编译环境）**：A3 消除 `reminder/runner.rs`、`dsh/worker.rs` 对 `commands`
-   的反向依赖；`storage.rs` / `core_domain.rs` / `commands.rs` 三个巨型文件拆分；
-   `pref_get`/`meta_get` 改 `Result<Option<String>>` 签名。**本机 `cargo test` 跑不了**，
-   我只能改代码，验证必须由你在 Windows 上完成。
+1. **Windows 线（本机已能自验编译，不再需要你的环境）**：A3 消除 `reminder/runner.rs`、
+   `dsh/worker.rs` 对 `commands` 的反向依赖；`storage.rs` / `core_domain.rs` / `commands.rs`
+   三个巨型文件拆分；`pref_get`/`meta_get` 改 `Result<Option<String>>` 签名。
+   验证手段是 `cargo xwin check --all-targets` + 出 exe，**但不能跑 `cargo test`**（详见 §六）。
 2. **需先定设计意图**：`features/seed` 的 6 种职责怎么切；`button-secondary` / `field-input-sm`
    的视觉意图（全仓无定义的既存问题）。
 3. **已由你决定推到重构之后**：「应用凭证」管理界面（服务端 `GET/DELETE /v1/dsh/apps` 齐全但无 UI）。
@@ -224,11 +224,33 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 ## 六、环境约束（本机）
 
 - **无 PowerShell**：windows 的 `verify:*.ps1` 全部跑不了；`npm run check`、`npm run build`、`npm test` 可用
-- **Windows Rust 侧无法编译验证**：真正原因是**依赖源码缓存不存在**——`ai-core/target/debug/deps/*.d`
-  记录依赖原本位于 `/usr/local/cargo/registry`，该路径现已不存在，`~/.cargo` 也为空。
-  （此前记作「cargo 1.65 读不了 lock v4」并不准确：主 crate 的 `Cargo.lock` 是 v3，cargo 1.65 能读；
-  只有 `ai-core/Cargo.lock` 是 v4。且 `CARGO_HOME` 可指向可写目录绕开只读 HOME。）
-  结论不变：改动需在 Windows 机器上跑 `cargo test` 确认。
+- **Windows Rust 侧：已打通交叉编译（2026-12 更新，原「无法编译」结论作废）**
+
+  本机有现成镜像 `todo-windows-cross:rust1.95-xwin0.23.1`（rustc 1.95 + cargo-xwin 0.23.1 +
+  clang 14 + lld-link + llvm-rc + node 24，msvc target 标准库已预装）。**能编译，不能运行**：
+
+  | 能做 | 做法 |
+  | --- | --- |
+  | 全目标类型检查 | `cargo xwin check --all-targets --target x86_64-pc-windows-msvc` |
+  | 出 release exe | `bash windows/build-linux.sh --exe-only`（或 `build-docker.sh --exe-only`） |
+  | **不能**跑测试 | 产物是 Windows PE，本机无 wine —— `cargo test` 仍跑不了 |
+
+  **三个坑**（踩过，别再踩）：
+  1. 必须用 `cargo xwin check`，不能裸 `cargo check --target ...`——后者不注入 MSVC 环境，
+     cc crate 会去找 `lib.exe` 并失败（`failed to find tool "lib.exe"`）。
+  2. 容器内 `HOME` 必须写成**容器内路径**（`/work/home`），不能写成挂载源在宿主上的绝对路径，
+     否则以 uid 1000 运行时会 `mkdir /home/qianxue: Permission denied`。
+  3. `tar` 同步源码排除要写 `--exclude=target`（不带 `./` 前缀）。写成 `--exclude=./target` 只排顶层，
+     `src-tauri/target` 会漏网，然后是满屏 `Cannot open: Permission denied`。
+
+  **缓存挂载**（否则每次重下 1.2G MSVC CRT，约 6 分钟）：
+  ```
+  -v $REPO/.toolchain/win-build/cargo:/work/cargo   # CARGO_HOME
+  -v $REPO/.toolchain/win-build/cache:/work/cache   # XDG_CACHE_HOME，cargo-xwin 缓存在这
+  -v $REPO/.toolchain/win-build/build:/work/build   # 源码副本 + target（增量编译）
+  ```
+  脚本已固化在 `.toolchain/win-build/{run.sh,check.sh}`。首次 release 全量约 4 分钟，
+  增量 1 分钟内。走代理（`--network host` + `127.0.0.1:7890`）比直连快一个量级。
 - **android 构建**：需 `DSH_KEYSTORE` 指向 `.toolchain/keystore/qianxue.jks`（`local.properties` 只配了密码）
 - **Robolectric 测试**：需 `TODO_TEST_HOME` 指向可写目录，否则只读 HOME 建锁文件失败
 - **插件 e2e**：`PY=<repo>/server/.venv/bin/python AJAR=<android.jar> PATH=<jdk>/bin:$PATH`
@@ -248,7 +270,9 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 | android | `./gradlew test` | 通过 |
 | android | `./gradlew :app:assembleRelease` | 通过（需 DSH_KEYSTORE） |
 | windows | `npm run check` | 0 errors / 0 warnings |
-| windows | `cargo test` | **本机跑不了**（cargo 太旧） |
+| windows | `cargo xwin check --all-targets` | **通过**（msvc target，含两个集成测试） |
+| windows | `bash windows/build-linux.sh --exe-only` | **出 exe 成功**（见 §六） |
+| windows | `cargo test` | **本机仍跑不了**：产物是 Windows PE，无 wine |
 | ime-plugin | `bash tools/test.sh` | 95 passed（需 AJAR 指向 android-37） |
 | ime-plugin | `bash tools/e2e.sh` | **E2E 全绿**（含应用令牌推送、剪贴板双向；见第六节跑法） |
 
