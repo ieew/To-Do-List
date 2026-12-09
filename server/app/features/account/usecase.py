@@ -141,13 +141,22 @@ async def _inspect(conn: aiosqlite.Connection, user_id: str) -> dict[str, Any]:
         "lists": await _count_entities(conn, owned, "list"),
         "tags": await _count_entities(conn, owned, "tag"),
     }
-    return {"owned": owned, "shared": shared, "blocked": blocked, "counts": counts}
+    return {
+        "owned": owned,
+        "shared": shared,
+        "blocked": blocked,
+        "counts": counts,
+        "last_admin": await _is_last_admin(conn, user_id),
+    }
 
 
 def _public(info: dict[str, Any]) -> dict[str, Any]:
     return {
-        "can_delete": not info["blocked"],
+        # 唯一管理员也删不掉自己，所以要一并算进 can_delete：
+        # 预检阶段就告诉用户，别让他等完 8 秒、输完密码才被拒。
+        "can_delete": not info["blocked"] and not info["last_admin"],
         "blocked": info["blocked"],
+        "last_admin": info["last_admin"],
         "counts": info["counts"],
         "owned_workspaces": len(info["owned"]),
         "shared_workspaces": len(info["shared"]),
@@ -166,22 +175,30 @@ def _reject_if_blocked(info: dict[str, Any]) -> None:
     )
 
 
-async def _guard_last_admin(conn: aiosqlite.Connection, user_id: str) -> None:
-    """删掉最后一个管理员会让面板再也无人可管，提前拦住。"""
+async def _is_last_admin(conn: aiosqlite.Connection, user_id: str) -> bool:
+    """该账号是不是唯一还能用的管理员。
+
+    删掉它会让管理面板再也无人可进。预检与执行都看这一个判断：
+    预检用来提前告知，执行用来兜底（预检到执行之间可能刚册封了别人）。
+    """
     cursor = await conn.execute(
         "SELECT is_admin, disabled FROM users WHERE user_id = ?", (user_id,)
     )
     row = await cursor.fetchone()
     await cursor.close()
     if row is None or int(row["is_admin"]) == 0:
-        return
+        return False
     cursor = await conn.execute(
         "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled = 0 AND user_id <> ?",
         (user_id,),
     )
     others = await cursor.fetchone()
     await cursor.close()
-    if others is not None and int(others[0]) == 0:
+    return others is not None and int(others[0]) == 0
+
+
+async def _guard_last_admin(conn: aiosqlite.Connection, user_id: str) -> None:
+    if await _is_last_admin(conn, user_id):
         raise AppError("last_admin")
 
 

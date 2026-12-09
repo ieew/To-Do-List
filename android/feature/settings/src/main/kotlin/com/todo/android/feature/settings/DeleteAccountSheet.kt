@@ -171,6 +171,18 @@ private fun WarningStage(
             )
         }
     }
+    if (preflight?.lastAdmin == true) {
+        Text(
+            "你是唯一的管理员：删掉这个账号之后，管理面板就再没有人能进去。",
+            style = Tokens.Type.meta,
+            color = colors.danger,
+        )
+        Text(
+            "请先在管理面板里把另一个账号设为管理员，再回来删除。",
+            style = Tokens.Type.meta,
+            color = colors.danger,
+        )
+    }
     if (preflight?.blocked?.isNotEmpty() == true) {
         Text("现在还不能删除，请先处理：", style = Tokens.Type.meta, color = colors.danger)
         preflight.blocked.forEach { item ->

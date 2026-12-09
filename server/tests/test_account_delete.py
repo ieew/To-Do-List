@@ -49,12 +49,23 @@ async def _invite(client: AsyncClient, token: str, workspace_id: str, account: s
 
 async def test_preflight_reports_what_would_be_deleted(client: AsyncClient) -> None:
     alice = await register_user(client, username="alice")
+    # alice 是首个用户（唯一管理员），先册封一个管理员给她让位，
+    # 否则 preflight 会因为 last_admin 直接报不可删——那不是本条要验的事。
+    bob = await register_user(client, username="bob", email="bob@example.com")
+    promoted = await client.patch(
+        f"/v1/admin/users/{bob['user']['user_id']}",
+        json={"is_admin": True},
+        headers=auth(alice["tokens"]["access_token"]),
+    )
+    assert promoted.status_code == 200, promoted.text
+
     response = await client.get(
         "/v1/account/delete/preflight", headers=auth(alice["tokens"]["access_token"])
     )
     assert response.status_code == 200
     body = response.json()
     assert body["can_delete"] is True
+    assert body["last_admin"] is False
     assert body["blocked"] == []
     assert body["owned_workspaces"] == 1
     # 注册时写入 4 个预设清单，此时一条任务都没有。
@@ -106,10 +117,18 @@ async def test_last_admin_cannot_delete_account(client: AsyncClient) -> None:
     这不是 bug，是有意的保护：要删号得先册封另一个管理员。
     """
     alice = await register_user(client, username="alice")
+    token = alice["tokens"]["access_token"]
+
+    # 预检就要说清楚，别让人等完 8 秒、输完密码才被拒。
+    preflight = await client.get("/v1/account/delete/preflight", headers=auth(token))
+    body = preflight.json()
+    assert body["can_delete"] is False
+    assert body["last_admin"] is True
+
     response = await client.post(
         "/v1/account/delete/prepare",
         json={"password": PASSWORD},
-        headers=auth(alice["tokens"]["access_token"]),
+        headers=auth(token),
     )
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "last_admin"

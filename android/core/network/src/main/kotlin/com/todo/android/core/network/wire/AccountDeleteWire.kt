@@ -27,6 +27,8 @@ data class DeleteCounts(
 data class DeletePreflightResponse(
     @SerialName("can_delete") val canDelete: Boolean,
     val blocked: List<DeleteBlockedWorkspace> = emptyList(),
+    /** 自己是唯一管理员：删了面板就没人能进，服务端会拒绝。 */
+    @SerialName("last_admin") val lastAdmin: Boolean = false,
     val counts: DeleteCounts = DeleteCounts(),
     @SerialName("owned_workspaces") val ownedWorkspaces: Int = 0,
     @SerialName("shared_workspaces") val sharedWorkspaces: Int = 0,

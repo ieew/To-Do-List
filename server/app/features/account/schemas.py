@@ -22,6 +22,9 @@ class DeletePreflightResponse(BaseModel):
 
     can_delete: bool
     blocked: list[BlockedWorkspace] = Field(default_factory=list)
+    # 唯一管理员删不掉自己（删了面板就没人能进）。单独给一个字段，
+    # 让界面能说清「为什么不能删」而不是只说「不能删」。
+    last_admin: bool = False
     counts: DeleteCounts = Field(default_factory=DeleteCounts)
     owned_workspaces: int = 0
     shared_workspaces: int = 0
