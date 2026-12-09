@@ -490,6 +490,27 @@ svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行�
 **顺带发现的重复**：preview 与 confirm 两块的 `op-item` 渲染（12 行）完全相同。但合并它需要
 为 `viewOf` 结果建子组件并把 `.op-list` 系列样式迁走，行数不减反增，故本轮未做，留作已知项。
 
+### 第三个案例：store.svelte.ts（2072 → 1952，计算层已剥出）
+
+158 个成员、2072 行，一个类同时装着**状态、动作、派生计算**三种东西。
+先剥最容易也最有价值的一层——派生计算（17 组 getter/method）。
+
+做法：抽出 `SelectorContext`（tasks/lists/tags + activeListId/activeTagId/search/
+doneLimit/statsRange/view + `now`），17 个纯函数都接收它；`TodoStore` 保留同名 getter
+做一行转发，**组件调用方式完全不变**。见 `lib/selectors.ts`（239 行）。
+
+**`now` 由调用方传入是关键收益**：以前「今天/本周/本月」这类窗口只能连真实时钟一起验，
+现在可注入固定时间，边界测试确定化——不会出现「月末跑挂、月初跑过」的偶发失败。
+
+顺带消掉两处重复：`todayListId`、`listName` 的逻辑 selectors 里已有同名实现，store 改为转发。
+
+**剩下的为什么不再按同样方式搬**：余下的是状态（38 个 `$state`）与动作（85 个方法）。
+动作天然要读写状态并回调 `pushOp`/`refresh`，搬走只能靠传 deps 或回调——那与
+「能搬到 lib 的搬，只能靠 props/回调才能搬走的留在原地」这条判据冲突。
+
+**已搬与未搬的成本差**：改视图/过滤/统计规则现在只需读 239 行的 selectors.ts；
+只有改状态与写操作才需要面对 store。这就是这一刀的实际收益，不在行数上。
+
 ### 三个「评估后不拆」的文件与理由
 
 按上面那条判据逐个过了一遍，这三个都不该拆——记下来是为了避免下一个人重复调研。
@@ -575,7 +596,7 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 | ~~`SettingsOverlay.svelte`~~ | 2158 → **397** | ✅ 拆成 9 个面板 + 共享样式层 |
 | ~~`AiIntentModal.svelte`~~ | 1207 → 1031 | ✅ script 搬出 221 行到 lib；markup/style 不拆（第十节第二个案例） |
 | ~~`Session.java`~~ | 1399 → 1377 | ✅ 只提取 SessionPreferences（七点三 A4） |
-| `store.svelte.ts` | 2072 | ⬜ 该拆（115 个成员的上帝对象）；**行为测试已补（09cbaf2），可以开工** |
+| `store.svelte.ts` | 2072 → **1952** | 🟡 计算层已剥出（41ce01b，`lib/selectors.ts` 239 行）；状态与动作层不再按同法搬 |
 | `TodoPanelView.java` | 1107 | ❌ 已评估不拆：方法多而短，拆开需回调链且 UI 无法验证 |
 | `storage.rs` | 1594 | ⏸ 本机无法编译 Rust，留到 Windows 环境 |
 | `core_domain.rs` | 1542 | ⏸ 同上；改动前先读七点五的时钟结论 |
