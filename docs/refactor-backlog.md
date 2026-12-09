@@ -196,7 +196,7 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 | windows | `npm run check` | 0 errors / 0 warnings |
 | windows | `cargo test` | **本机跑不了**（cargo 太旧） |
 | ime-plugin | `bash tools/test.sh` | 95 passed（需 AJAR 指向 android-37） |
-| ime-plugin | `bash tools/e2e.sh` | **E2E 全绿**（2026-12 修复；见第六节的跑法） |
+| ime-plugin | `bash tools/e2e.sh` | **E2E 全绿**（含应用令牌推送、剪贴板双向；见第六节跑法） |
 
 
 ## 七点三、分层修复（进行中，压缩后从这里继续）
@@ -571,12 +571,26 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 - **ruff 70 个错误**：63 个是 E501 行宽（`reauth.py` 29 处、`test_reauth.py` 21 处），纯格式，未动。改的话一次性 `--fix` 即可，但要单独提交以免污染逻辑 diff。
 - **windows `pref_get`/`meta_get` 仍吞错**（3.5 🟡）：已改为记 ERROR 日志，未改成 `Result<Option<String>>` 签名。改签名需编译环境。
 - **`features/seed` 承担 6 种职责**（§四）：事实上的横向层，拆分需要先定用例边界。
-- **`Session.selfTestPush` 在「只用设备凭证」的部署下必然失败**（2026-12 发现，既存缺陷）。
-  服务端明确不允许设备票据调 `/push`（`tests/test_dsh_push.py:265` 有断言守这条边界），
-  而插件常态只有设备凭证、没有账号 token，`selfTestPush` 又要先过 `ensureToken()`。
-  曾尝试让 `/push` 接受设备票据，服务端测试立刻失败——**那是产品决策不是疏漏，已回滚**。
-  要真正修好只有两条路：给插件发应用令牌，或把自检改成不经过服务端的本地触发。
-  在此之前，面板上的「测试通知」对纯凭证用户是坏的，且会误报「没有可用凭据」。
+- ~~**`Session.selfTestPush` 在「只用设备凭证」的部署下必然失败**~~ **✅ 已修（bb8f001）**
+
+  缺陷：服务端明确不允许设备票据调 `/push`（`tests/test_dsh_push.py:265` 有断言守这条
+  边界），而插件常态只有设备凭证、没有账号 token，`selfTestPush` 又要先过 `ensureToken()`。
+  面板上的「测试通知」对纯凭证用户是坏的，还误报「没有可用凭据」。
+
+  **修复走的是原始设计**（三层约束，改动前务必理解，别再试图让 `/push` 接受设备票据）：
+  1. **申请**：插件的应用令牌由**安卓 App 代它向服务器申请**，再经 provider 转发给插件。
+     客户端（Windows）的令牌则是客户端登录时自己取的——两条路不要混。
+  2. **续期**：由**插件自己**续，不经 App。`dsh_apps` 表本就没有 `expires_at`（只有
+     `revoked_at`），所以应用令牌实际不过期，插件只需在收到 401/403 时清本地重取。
+  3. **吊销**：App 保留**随时从服务器吊销**的能力（`DELETE /dsh/apps/{id}`）。
+
+  实现要点：`IME_APP_ID` 与 `IME_APP_TOKEN` 一起存（只存 token 就再也无法吊销）；
+  只在缺失时创建（创建接口一次性返回明文、服务端只存 hash）；scope 只给 `notify`；
+  `stopImeLocally` **不**删令牌（靠 `imeChannelClosed()` 拦截下发），吊销放在「通道已关闭」
+  入口，幂等且能覆盖离线撤销后补调。
+
+  验证：E2E 新增「应用令牌可调 /push（自检推送到达）」断言，走通 App 申请 → 转发 →
+  插件推送 → nudge → pull → 应用全链路。
 
 ### D. 受本机环境限制、无法在此验证的改动
 
