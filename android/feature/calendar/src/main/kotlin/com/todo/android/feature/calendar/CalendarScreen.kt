@@ -2,6 +2,7 @@ package com.todo.android.feature.calendar
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -275,7 +276,7 @@ fun CalendarScreen(
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            MonthSection(state = state, onSelect = viewModel::selectFromMonth)
+            MonthSection(state = state, pagerState = pagerState, today = today, onSelect = viewModel::selectFromMonth)
         }
 
         AnimatedVisibility(visible = !state.expanded, enter = fadeIn(), exit = fadeOut()) {
@@ -509,7 +510,12 @@ private fun ScopePill(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MonthSection(state: CalendarUiState, onSelect: (LocalDate) -> Unit) {
+private fun MonthSection(
+    state: CalendarUiState,
+    pagerState: PagerState,
+    today: LocalDate,
+    onSelect: (LocalDate) -> Unit,
+) {
     // 跨月时整块网格上下滑动切换：下个月从下方推入、旧月向上退出（往前翻相反）。
     // 月内换日时高亮在格与格之间滑过去 —— 跨行也是这样，不会瞬间跳。
     AnimatedContent(
@@ -521,31 +527,38 @@ private fun MonthSection(state: CalendarUiState, onSelect: (LocalDate) -> Unit) 
             } else {
                 targetState.first().first().date >= initialState.first().first().date
             }
-            (slideInVertically(PagerSlideMotion) { height -> if (forward) height else -height } + fadeIn(PagerMotion))
+            // 整块月份替换是大幅位移：用 SLOW 而不是翻页的 PAGER。180ms 滑一整屏太快，
+            // 看不清内容从哪来、往哪去，就显得突兀。
+            val slide = tween<IntOffset>(Tokens.Motion.SLOW, easing = FastOutSlowInEasing)
+            val fade = tween<Float>(Tokens.Motion.SLOW, easing = FastOutSlowInEasing)
+            (slideInVertically(slide) { height -> if (forward) height else -height } + fadeIn(fade))
                 .togetherWith(
-                    slideOutVertically(PagerSlideMotion) { height -> if (forward) -height else height } + fadeOut(PagerMotion),
+                    // 旧月份只滑出三分之一再淡出：看得出「被推走」的方向，新月份才是整块压上来。
+                    slideOutVertically(slide) { height -> if (forward) -height / 3 else height / 3 } + fadeOut(fade),
                 )
         },
         label = "monthGrid",
     ) { weeks ->
-        MonthGridBlock(weeks = weeks, selectedDate = state.selectedDate, onSelect = onSelect)
+        MonthGridBlock(weeks = weeks, pagerState = pagerState, today = today, onSelect = onSelect)
     }
 }
 
 @Composable
 private fun MonthGridBlock(
     weeks: List<List<MonthCell>>,
-    selectedDate: LocalDate,
+    pagerState: PagerState,
+    today: LocalDate,
     onSelect: (LocalDate) -> Unit,
 ) {
     val colors = TodoTheme.colors
     val gridStart = weeks.firstOrNull()?.firstOrNull()?.date
-    val target = if (gridStart == null) 0f else ChronoUnit.DAYS.between(gridStart, selectedDate).toFloat()
-    // 一维线性序号：第 r 行第 c 列是 r*7+c。跨行（6 → 7）、跨月（新月第一格）都只是序号变化，
-    // 强调度按序号距离插值，于是高亮在两格之间滑过去：跨行是斜着走，跨月由外层滑动接住。
-    val position = remember { Animatable(target) }
-    LaunchedEffect(target) {
-        position.animateTo(target, PagerMotion)
+    // 与周条同一套：读 pager 的连续页号，月内高亮跟着手指走，而不是等落定才跳一下。
+    // 一维线性序号：第 r 行第 c 列是 r*7+c，跨行（6 → 7）也只是序号变化，强调度按距离插值。
+    val selection = pagerSelection(pagerState)
+    val position = if (gridStart == null) {
+        0f
+    } else {
+        ChronoUnit.DAYS.between(gridStart, today).toFloat() + (selection - SWIPE_RANGE_DAYS)
     }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
@@ -569,7 +582,7 @@ private fun MonthGridBlock(
                     week.forEachIndexed { colIndex, cell ->
                         MonthDayCell(
                             cell = cell,
-                            emphasis = selectionEmphasis(rowIndex * MonthGrid.DAYS + colIndex, position.value),
+                            emphasis = selectionEmphasis(rowIndex * MonthGrid.DAYS + colIndex, position),
                             modifier = Modifier.weight(1f),
                         ) { onSelect(cell.date) }
                     }
