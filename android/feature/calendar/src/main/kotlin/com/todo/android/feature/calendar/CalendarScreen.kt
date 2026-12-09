@@ -1,7 +1,6 @@
 package com.todo.android.feature.calendar
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
@@ -217,7 +216,6 @@ fun CalendarScreen(
                                         if (forward) -width / 3 else width / 3
                                     } + fadeOut(PagerMotion),
                                 )
-                                .using(SizeTransform(clip = false))
                         },
                         label = "monthTitle",
                     ) { month ->
@@ -527,7 +525,6 @@ private fun MonthSection(state: CalendarUiState, onSelect: (LocalDate) -> Unit) 
                 .togetherWith(
                     slideOutVertically(PagerSlideMotion) { height -> if (forward) -height else height } + fadeOut(PagerMotion),
                 )
-                .using(SizeTransform(clip = false))
         },
         label = "monthGrid",
     ) { weeks ->
