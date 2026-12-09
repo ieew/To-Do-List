@@ -16,9 +16,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,8 +74,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -775,13 +779,10 @@ private fun MonthDayCell(
         modifier = modifier
             .height(MonthCellHeight)
             .clip(RoundedCornerShape(Tokens.Radius.sm))
-            // 不要按下态高亮：这一格本身会被高亮底板覆盖，再叠一层灰色 ripple
-            // 会在按下瞬间闪出一块脏色。点击语义交给上层的手势仲裁即可。
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
+            // 点击必须「只观察、不消费」：clickable / detectTapGestures 会在手指移动时
+            // 把事件标记为已消费，父级负责翻月翻日的手势就再也收不到未消费的位移，
+            // 表现就是「几乎滑不动」。这里只读事件，不动 consumed 标记。
+            .observeTap(onTap = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -836,6 +837,40 @@ private fun MonthStatusBar(cell: MonthCell, lit: Boolean) {
                         .fillMaxHeight()
                         .background(color),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 只观察、不消费触摸的点击检测。
+ *
+ * 不能用 clickable 或 detectTapGestures：它们在手指移动时会把事件标记为已消费，
+ * 父级的手势检测器（`awaitTouchSlopOrCancellation` 会检查 isConsumed）因此永远等不到
+ * 一次干净的拖动 —— 这就是「月历里 95% 的滑动触发不了」的直接原因。
+ *
+ * 代价是这里拿不到任何默认的按下反馈，正好符合「点击月格不要灰底」的要求。
+ */
+@Composable
+private fun Modifier.observeTap(onTap: () -> Unit): Modifier {
+    val touchSlop = LocalViewConfiguration.current.touchSlop
+    val currentOnTap = rememberUpdatedState(onTap)
+    return pointerInput(touchSlop) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var moved = false
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!moved) {
+                    val delta = change.positionChange()
+                    // 超过 touch slop 就认定这是拖动，交给父级，这里不再算点击。
+                    if (abs(delta.x) > touchSlop || abs(delta.y) > touchSlop) moved = true
+                }
+                if (change.changedToUpIgnoreConsumed()) {
+                    if (!moved) currentOnTap.value()
+                    break
+                }
             }
         }
     }
