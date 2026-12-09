@@ -144,6 +144,7 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 | [`docs/reminder-and-tag-model.md`](docs/reminder-and-tag-model.md) | 提醒调度、标签关联 |
 | [`docs/task-time-and-scope-model.md`](docs/task-time-and-scope-model.md) | 开始时间 / 今天 / 全部 / 视图范围联动 |
 | [`docs/server-protocol.md`](docs/server-protocol.md) | HTTP / MQTT 协议与 op envelope |
+| [`docs/account-deletion.md`](docs/account-deletion.md) | 账号永久删除：删什么留什么、三步确认、last_admin 取舍 |
 
 ### 服务端（改 `server/` 时）
 
