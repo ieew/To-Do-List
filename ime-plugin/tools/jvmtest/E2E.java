@@ -135,6 +135,12 @@ public final class E2E {
             check("L6 归入震动档（不响铃）",
                     com.dshkit.core.Levels.bucket(6) == com.dshkit.core.Levels.Bucket.VIBRATE);
 
+            // ---- 自检推送：走「App 代申请、provider 转发」的应用令牌。
+            // 这条路径在此之前从未被验证过——设备票据被服务端明确拒绝，而插件没有账号 token。
+            a.session.selfTestPush(7);
+            waitCount(a.applier.notifyIds, 4, 15_000, "自检推送");
+            check("应用令牌可调 /push（自检推送到达）", a.applier.notifyIds.size() == 4);
+
             // ---- 剪贴板：第二台设备
             Config cfgB = writeConfig(dir, base, user, pass, "e2e-B");
             Session.Authorizer authB = provisionDevice(base, user, pass, "e2e-B", log);
@@ -209,8 +215,11 @@ public final class E2E {
         Map<String, Object> issued = issueCredential(base, tokens.access, dev.deviceId, log);
         String credential = Json.str(issued, "credential", "");
         if (credential.isEmpty()) throw new IllegalStateException("签发凭证返回里没有 credential");
+        // §5.5 原始设计：应用令牌由 App 代插件申请，再经 provider 转发给插件。
+        // 插件侧没有任何账号 token，/push 只能靠它（设备票据被服务端明确拒绝）。
+        String appToken = createAppToken(base, tokens.access, log);
         return new FakeAuthorizer(base, dev.deviceId, credential,
-                Json.lng(issued, "credential_expires_at", 0));
+                Json.lng(issued, "credential_expires_at", 0), appToken);
     }
 
     /** 账号侧签发设备凭证：POST /v1/dsh/devices/{id}/credential，需要 Bearer access。 */
@@ -235,6 +244,28 @@ public final class E2E {
         return Json.asObject(Json.parse(text));
     }
 
+    /** 账号侧为应用创建长期推送令牌：POST /v1/dsh/apps（返回一次明文，之后只存 hash）。 */
+    private static String createAppToken(String base, String access, Log log) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(base + "/v1/dsh/apps").openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(5000);
+        conn.setReadTimeout(10000);
+        conn.setRequestProperty("Authorization", "Bearer " + access);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setDoOutput(true);
+        java.io.OutputStream os = conn.getOutputStream();
+        os.write(Json.write(Json.obj("name", "e2e-ime", "scope", "notify")).getBytes("UTF-8"));
+        os.close();
+        int status = conn.getResponseCode();
+        String text = readAll(status >= 400 ? conn.getErrorStream() : conn.getInputStream());
+        conn.disconnect();
+        if (status != 201) throw new IllegalStateException("创建应用令牌失败 HTTP " + status + " " + text);
+        String token = Json.str(Json.asObject(Json.parse(text)), "token", "");
+        if (token.isEmpty()) throw new IllegalStateException("创建应用令牌返回里没有 token");
+        log.i("e2e", "已创建应用令牌 " + token.substring(0, Math.min(12, token.length())) + "…");
+        return token;
+    }
+
     private static String readAll(java.io.InputStream in) throws Exception {
         if (in == null) return "";
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
@@ -251,12 +282,20 @@ public final class E2E {
         private final String deviceId;
         private volatile String credential;
         private volatile long expiresAt;
+        /** App 代插件申请的应用令牌；空串表示没有（等价于 App 侧已吊销）。 */
+        private volatile String appToken;
 
         FakeAuthorizer(String server, String deviceId, String credential, long expiresAt) {
+            this(server, deviceId, credential, expiresAt, "");
+        }
+
+        FakeAuthorizer(String server, String deviceId, String credential, long expiresAt,
+                       String appToken) {
             this.server = server;
             this.deviceId = deviceId;
             this.credential = credential;
             this.expiresAt = expiresAt;
+            this.appToken = appToken;
         }
 
         @Override
@@ -265,7 +304,8 @@ public final class E2E {
                     "server", server,
                     "device_id", deviceId,
                     "credential", credential,
-                    "credential_expires_at", Long.valueOf(expiresAt));
+                    "credential_expires_at", Long.valueOf(expiresAt),
+                    "app_token", appToken);
         }
 
         @Override

@@ -12,6 +12,7 @@ import com.todo.android.core.network.api.DshApi
 import com.todo.android.core.network.apiCall
 import com.todo.android.core.network.session.SessionManager
 import com.todo.android.core.network.wire.DshAckRequest
+import com.todo.android.core.network.wire.DshAppCreateRequest
 import com.todo.android.core.network.wire.DshMessage
 import com.todo.android.core.network.wire.DshRegisterRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -124,6 +125,7 @@ class DshManager @Inject constructor(
                 IME_DEVICE_ID,
                 IME_CREDENTIAL,
                 IME_CREDENTIAL_EXP,
+                IME_APP_TOKEN,
                 CURSOR,
                 LAST_PULL_AT,
                 IME_STATUS,
@@ -284,6 +286,7 @@ class DshManager @Inject constructor(
         metaDao.delete(IME_REVOKED_AT)
         metaDao.delete(IME_CREDENTIAL)
         metaDao.delete(IME_CREDENTIAL_EXP)
+        metaDao.delete(IME_APP_TOKEN)
         metaDao.delete(IME_STATUS)
         refreshRevokeState()
         ensureImeDevice()
@@ -294,8 +297,32 @@ class DshManager @Inject constructor(
     private suspend fun stopImeLocally() {
         metaDao.delete(IME_CREDENTIAL)
         metaDao.delete(IME_CREDENTIAL_EXP)
+        // 应用令牌不在这里删：authorizePayload 用 imeChannelClosed() 统一拦，
+        // closed 期间下发的就是空串。令牌要留到服务端吊销成功后再清，否则 app_id 一丢
+        // 就永远无法回收那条服务端记录。
         metaDao.delete(IME_STATUS)
         _status.value = _status.value.copy(connected = false)
+    }
+
+    /**
+     * 吊销插件用的应用令牌：App 保留随时回收推送权限的能力。
+     *
+     * 失败时本地仍然清掉——设备本身已撤销，插件拿不到新凭证，留着旧令牌也无用；
+     * 服务端残留那条记录用户可以自行在「应用凭证」里删，因此不做无限重试。
+     */
+    private suspend fun revokeAppToken() {
+        val appId = metaDao.get(IME_APP_ID).orEmpty()
+        if (appId.isNotBlank()) {
+            when (val result = apiCall(json) { api.deleteApp(appId) }) {
+                is ApiResult.Success -> Unit
+                is ApiResult.Failure -> if (result.failure.httpStatus != 404) {
+                    // 404 表示服务端已经没有这条，与成功等价。
+                    _status.value = _status.value.copy(lastError = result.failure.message)
+                }
+            }
+        }
+        metaDao.delete(IME_APP_ID)
+        metaDao.delete(IME_APP_TOKEN)
     }
 
     private suspend fun refreshRevokeState() {
@@ -342,6 +369,7 @@ class DshManager @Inject constructor(
             } else {
                 metaDao.get(IME_CREDENTIAL_EXP)?.toLongOrNull() ?: 0L
             },
+            DshContract.EXTRA_APP_TOKEN to if (closed) "" else (metaDao.get(IME_APP_TOKEN) ?: ""),
             DshContract.EXTRA_DND_ENABLED to settings.dndEnabled,
             DshContract.EXTRA_DND_START to settings.dndStart,
             DshContract.EXTRA_DND_END to settings.dndEnd,
@@ -598,6 +626,9 @@ class DshManager @Inject constructor(
     private suspend fun ensureImeDevice() = deviceLock.withLock {
         // 已撤销（或撤销待同步）的设备不能再签发：服务端会 409，本地也不该留凭证。
         if (imeChannelClosed()) {
+            // 通道已关闭：顺手把应用令牌也从服务端吊销。幂等——appId 已清就直接返回，
+            // 因此放在这里而不是 revoke() 的每个成功分支里，天然覆盖「离线撤销、事后补调」。
+            revokeAppToken()
             _status.value = _status.value.copy(imeDeviceId = metaDao.get(IME_DEVICE_ID).orEmpty())
             return@withLock
         }
@@ -632,6 +663,21 @@ class DshManager @Inject constructor(
                 is ApiResult.Failure -> {
                     _status.value = _status.value.copy(lastError = issued.failure.message)
                 }
+            }
+        }
+        // 应用令牌：由 App 代插件申请（§5.5 原始设计——插件不持有账号密码，需要推送
+        // 能力时由 App 申请 dshapp_ 令牌再经 provider 转发）。只在缺失时创建：创建接口
+        // 一次性返回明文、服务端只存 hash，重复申请既回收不了旧令牌，也会堆满凭证列表。
+        if (metaDao.get(IME_APP_TOKEN).isNullOrBlank() && session.userId.isNotBlank()) {
+            when (val created = apiCall(json) {
+                api.createApp(DshAppCreateRequest(name = "输入法插件", scope = "notify"))
+            }) {
+                is ApiResult.Success -> {
+                    metaDao.put(MetaEntity(IME_APP_ID, created.value.appId))
+                    metaDao.put(MetaEntity(IME_APP_TOKEN, created.value.token))
+                }
+                is ApiResult.Failure -> _status.value =
+                    _status.value.copy(lastError = created.failure.message)
             }
         }
         val finalId = metaDao.get(IME_DEVICE_ID).orEmpty()
@@ -830,6 +876,15 @@ class DshManager @Inject constructor(
         const val IME_DEVICE_ID = "dsh_ime_device_id"
         const val IME_CREDENTIAL = "dsh_ime_credential"
         const val IME_CREDENTIAL_EXP = "dsh_ime_credential_exp"
+        /**
+         * 插件用的应用令牌（`dshapp_`），由 App 代为申请后经 provider 转发（§5.5 原始设计）。
+         *
+         * 创建接口只返回一次明文、服务端只存 hash，所以必须持久化复用：每次授权都新建会让
+         * 用户的「应用凭证」列表不断堆积，也会让旧令牌永远无法回收。
+         */
+        const val IME_APP_TOKEN = "dsh_ime_app_token"
+        /** 与应用令牌配套的 app_id：撤销时靠它去服务端吊销，避免令牌留在服务端无法回收。 */
+        const val IME_APP_ID = "dsh_ime_app_id"
         const val CURSOR = "dsh_cursor"
         const val LAST_PULL_AT = "dsh_last_pull_at"
         const val IME_STATUS = "dsh_ime_status"

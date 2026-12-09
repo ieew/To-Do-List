@@ -87,6 +87,14 @@ public final class Session {
     private static final String K_REFRESH = "refresh";
     private static final String K_REFRESH_EXP = "refresh_exp";
     private static final String K_CREDENTIAL = "credential";
+    /**
+     * 应用令牌（`dshapp_`）：由待办 App 代插件申请后经 provider 转发。
+     *
+     * 插件的常态是「只有设备凭证、没有账号 token」，而服务端明确不允许设备票据调 /push，
+     * 所以「测试通知」这类需要主动推送的动作只能用它。服务端该表不过期、只可吊销，
+     * 因此插件这边不需要续期，被吊销后 App 会下发空串，届时清掉本地即可。
+     */
+    private static final String K_APP_TOKEN = "app_token";
     private static final String K_CREDENTIAL_EXP = "credential_exp";
     private static final String K_SERVER = "server";
 
@@ -116,6 +124,7 @@ public final class Session {
     private volatile long accessExp;
     private volatile String refreshToken;
     private volatile String credential;
+    private volatile String appToken;
     private volatile long credentialExp;
     private volatile HttpApi.Device device;
     private volatile Authorizer authorizer;
@@ -164,6 +173,7 @@ public final class Session {
         this.refreshToken = null;
         this.credential = Secret.open(store.getString(K_CREDENTIAL, null));
         this.credentialExp = store.getLong(K_CREDENTIAL_EXP, 0);
+        this.appToken = store.getString(K_APP_TOKEN, null);
         api.setServer(store.getString(K_SERVER, cfg.server));
         transport.addListener(new Transport.Listener() {
             @Override
@@ -486,13 +496,10 @@ public final class Session {
             @Override
             public void run() {
                 try {
-                    // 已知限制（2026-12 核查）：服务端明确不允许设备票据调 /push
-                    // （tests/test_dsh_push.py 有断言守这条安全边界），而插件常态又只有设备
-                    // 凭证、没有账号 token，所以自检推送在「只用凭证」的部署下必然失败。
-                    // 这里保持 ensureToken 的原判断，不要擅自改成 ensureAuth 去绕过服务端：
-                    // 那只会把「没有可用凭据」换成一次 401，并破坏既定的安全边界。
-                    // 要真正修好，需要产品层面决定给插件发应用令牌，或让自检改为本地触发。
-                    if (!ensureToken() || !ensureDevice()) {
+                    // 服务端不允许设备票据调 /push（tests/test_dsh_push.py 有断言守住这条
+                    // 边界），而插件常态只有设备凭证。所以优先用 App 代为申请并转发的应用
+                    // 令牌（Bearer）；没有再退回账号 token（老部署/CLI 调试才有）。
+                    if (!ensureDevice()) {
                         fireStatus();
                         return;
                     }
@@ -500,9 +507,24 @@ public final class Session {
                             "title", "dsh-kit 自检 L" + Levels.clamp(level),
                             "body", "收到这条说明 nudge → pull → 通知 都通了",
                             "level", Integer.valueOf(Levels.clamp(level)));
-                    api.push(access, deviceId(), "notify", payload, null);
+                    String token = appToken;
+                    if (token != null && !token.isEmpty()) {
+                        api.push(token, deviceId(), "notify", payload, null);
+                    } else if (ensureToken()) {
+                        api.push(access, deviceId(), "notify", payload, null);
+                    } else {
+                        fireStatus();
+                        return;
+                    }
                     log.i("session", "自检推送已发出");
                 } catch (HttpApi.ApiException e) {
+                    if (e.status == 401 || e.status == 403) {
+                        // 令牌被吊销或无效：清本地，下次 dsh_authorize 会重新取。
+                        // 若 App 那边也还留着，下次仍会下发同一条 —— 那时由 App 负责同步清理。
+                        appToken = null;
+                        store.put(K_APP_TOKEN, null);
+                        store.saveIfDirty();
+                    }
                     lastError = "自检推送失败：" + e.getMessage();
                     fireStatus();
                 }
@@ -707,6 +729,22 @@ public final class Session {
         String cred = Json.str(info, "credential", "");
         if (!cred.isEmpty()) {
             saveCredential(cred, Json.lng(info, "credential_expires_at", 0));
+        }
+        // 应用令牌走同一趟授权：走到这里说明 fetch 成功（失败已提前 return），
+        // 因此「拿到空串」就是 App 明确表示没有/已吊销 —— 必须清本地，
+        // 否则插件会继续拿着一条服务端已作废的令牌去推送。
+        String appTok = Json.str(info, K_APP_TOKEN, "");
+        if (!appTok.isEmpty()) {
+            if (!appTok.equals(appToken)) {
+                appToken = appTok;
+                store.put(K_APP_TOKEN, appTok);
+                store.saveIfDirty();
+            }
+        } else if (appToken != null) {
+            appToken = null;
+            store.put(K_APP_TOKEN, null);
+            store.saveIfDirty();
+            log.i("session", "应用令牌已失效（App 侧未下发），不再用于推送");
         }
         prefs = SessionPreferences.of(
                 Json.bool(info, "notifications", true),
