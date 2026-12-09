@@ -1,10 +1,12 @@
 package com.todo.android.core.designsystem
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import kotlin.math.abs
 
 /**
@@ -12,33 +14,42 @@ import kotlin.math.abs
  *
  * 为什么需要它：分页的选中态有两个来源，混用就只能在「跟手」和「不闪」之间二选一。
  * - 手指拖动 / 吸附动画进行中：高亮必须跟着 pager 的连续偏移走，否则松手前高亮不动，手感发死；
- * - 松手之后：高亮落在稳定页上，否则吸附途经的每一页都会回写一次状态，来回覆盖就是闪动。
+ * - 松手之后：高亮要平滑落到目标页，否则跨页跳转会整块瞬切。
  *
- * 用法约定：**业务状态只认稳定页**（用 `settledPage` 回写 ViewModel），视觉一律读这个连续值。
- * 两者最终必然相等，所以不会互相覆盖 —— 这是修好闪动之后还能跟手的关键。
+ * 用法约定：**业务状态只认稳定页**（用 `settledPage` 回写 ViewModel），视觉一律读这里的连续值。
  *
- * 两种取值的切换点：
- * - 滚动中直接返回 pager 的原始连续值。不走动画通道，才真的贴着手指走；
- * - 非滚动时返回 `animateFloatAsState` 的插值结果，于是跨页跳转（`scrollToPage` 瞬移）
- *   会从旧位置平滑滑到新位置，看起来是「滑过去」而不是闪过去。
- * 松手的一瞬间原值已经到位，插值结果紧贴着它收尾，不会回弹。
+ * 实现上有两个坑，都是「切一下又跳回去」这种一闪：
+ *
+ * 1. **不要用 `settledPage` 当锚**。它在吸附结束的那一帧可能还是旧页，而 `currentPage` 那一刻
+ *    已经是目标页。松手瞬间换成 settledPage 会先跳回旧页、下一帧再跳回新页 —— 看起来就是「闪一下」。
+ *    这里全程用 `currentPage + currentPageOffsetFraction`，它在整段手势里都是连续的。
+ * 2. **不要用 `animateFloatAsState` 做跟随**。它每次 target 变化都重启一段动画，拖动时值一路滞后，
+ *    而滚动中我们又直接把原值展示出去 —— 松手切回插值结果时，滞后量会一次性暴露，又是一闪。
+ *    改用 `Animatable`：滚动中每帧 `snapTo` 原值（零滞后，且内部状态与展示值始终一致），
+ *    非滚动时才 `animateTo` 目标页（跨页瞬移因此平滑滑过去）。
  */
 @Composable
 fun pagerSelection(pagerState: PagerState): Float {
-    val raw = if (pagerState.isScrollInProgress) {
-        pagerState.currentPage + pagerState.currentPageOffsetFraction
-    } else {
-        pagerState.settledPage.toFloat()
+    val selection = remember(pagerState) { Animatable(pagerState.currentPage.toFloat()) }
+    LaunchedEffect(pagerState) {
+        snapshotFlow {
+            pagerState.isScrollInProgress to
+                (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+        }.collect { (scrolling, position) ->
+            if (scrolling) {
+                // 拖动与吸附：贴着 pager 走，不加任何动画延迟。
+                selection.snapTo(position)
+            } else {
+                // 非滚动：目标页。起点就是刚才 snapTo 的位置，所以不会回退。
+                // 程序化 scrollToPage 的 isScrollInProgress 在同一帧内 true→false，观察不到，
+                // 于是这里把位置从旧页插值到新页 —— 跨页跳转看起来是「滑过去」。
+                selection.animateTo(position, tween(Tokens.Motion.BASE))
+            }
+        }
     }
-    // 始终把原值喂给插值器：滚动中它一路跟着走，落定后两者只差最后几个百分点，
-    // 所以非滚动时改用插值结果只是补上收尾，不会把位置拉回旧的一页。
-    val animated by animateFloatAsState(
-        targetValue = raw,
-        animationSpec = tween(Tokens.Motion.BASE),
-        label = "pagerSelection",
-    )
-    return if (pagerState.isScrollInProgress) raw else animated
+    return selection.value
 }
+
 /**
  * 连续页码 → 组内格位：减去组首页号，再夹在 `0..count-1`。
  *
