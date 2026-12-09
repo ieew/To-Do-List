@@ -78,6 +78,7 @@ import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
 
 /** 左右滑的范围：今天前后各 180 天，共 361 页。 */
 private const val SWIPE_RANGE_DAYS = 180
@@ -104,28 +105,37 @@ fun CalendarScreen(
     // 页数是有限滑窗：只渲染今天前后各 180 天，避免无限页面。
     val today = remember { viewModel.todayDate() }
     val pageCount = SWIPE_RANGE_DAYS * 2 + 1
-    val pagerState = rememberPagerState(
-        initialPage = SWIPE_RANGE_DAYS,
-        pageCount = { pageCount },
-    )
     // 页码 → 日期。用 today 做锚点，避免每次重组都重新取时钟。
     fun dateOfPage(page: Int): LocalDate = today.plusDays((page - SWIPE_RANGE_DAYS).toLong())
+    fun pageOf(date: LocalDate): Int =
+        SWIPE_RANGE_DAYS + ChronoUnit.DAYS.between(today, date).toInt()
 
-    // 页码 ↔ 日期是两个方向的同步：手指滑页改选中日，外部改选中日挪 pager。
-    // 两边各自只在「对端真的不一致」时才动作，天然不会回环：
-    // 滑页后 target 已等于 currentPage，第二个 effect 什么都不做，反之亦然。
+    // 初始页必须来自当前选中日，不能用固定中点。
+    //
+    // 原来写的是 initialPage = SWIPE_RANGE_DAYS（等于「今天」）。切到别的 tab 再回来时
+    // Composable 重建、pager 回到「今天」，而 ViewModel 里还记着用户上次选的日期，
+    // 下面两个 effect 于是分别把对方改回自己那一侧、来回覆盖 —— 这就是日期高亮反复闪动。
+    val initialPage = remember { pageOf(state.selectedDate).coerceIn(0, pageCount - 1) }
+    val pagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { pageCount },
+    )
 
-    // 手指滑到新页 → 把选中日同步过去（周条高亮、标题、列表都跟着变）。
-    LaunchedEffect(pagerState.currentPage) {
-        val pageDate = dateOfPage(pagerState.currentPage)
-        viewModel.selectPageDate(pageDate)
+    // 手指滑页 → 把选中日同步过去。
+    //
+    // 只认 settledPage（手指松开、吸附完成后的稳定页），并跳过首次发射：首帧的 settle 值
+    // 是 rememberPagerState 的初始页、不是用户滑动，回写它就会在重建时用「今天」覆盖
+    // 用户的选中日。原先用 currentPage，动画途中每经过一页都回写一次，是闪动的直接来源。
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .drop(1)
+            .collect { page -> viewModel.selectPageDate(dateOfPage(page)) }
     }
 
     // 其它入口改了选中日（点周条、点月格、顶部箭头）→ 把 pager 挪到对应页。
     LaunchedEffect(state.selectedDate) {
-        val target = SWIPE_RANGE_DAYS +
-            ChronoUnit.DAYS.between(today, state.selectedDate).toInt()
-        if (target in 0 until pageCount && target != pagerState.currentPage) {
+        val target = pageOf(state.selectedDate)
+        if (target in 0 until pageCount && target != pagerState.settledPage) {
             // 用 scrollToPage 而不是 animate：跨多天时 animate 会一路掠过中间页。
             pagerState.scrollToPage(target)
         }

@@ -14,6 +14,8 @@ import com.todo.android.core.data.db.PreferenceEntity
 import com.todo.android.core.data.db.LocalPrefDao
 import com.todo.android.core.data.db.LocalHlcDao
 import com.todo.android.core.data.db.TodoDatabase
+import com.todo.android.core.domain.EntityType
+import com.todo.android.core.domain.Fields
 import com.todo.android.core.domain.Hlc
 import com.todo.android.core.domain.HlcClock
 import com.todo.android.core.domain.Op
@@ -325,7 +327,9 @@ class OpRepositoryImpl @Inject constructor(
     }
 
     override suspend fun importOps(ops: List<Op>): ImportResult {
+        if (ops.isEmpty()) return ImportResult(0, 0)
         val now = wallClock.nowMs()
+        val device = deviceId()
         val result = db.withTransaction {
             var inserted = 0
             var skipped = 0
@@ -333,12 +337,63 @@ class OpRepositoryImpl @Inject constructor(
                 val rowId = opLogDao.insertIgnore(OpMapper.toEntity(op, createdAt = now))
                 if (rowId >= 0) inserted++ else skipped++
             }
+            restorePointersAfterImport(ops, device)
             ImportResult(inserted, skipped)
         }
         syncTrigger.requestSync()
         dataChangeListener.onChanged()
         _dataChanges.tryEmit(lastRevision)
         return result
+    }
+
+    /**
+     * 导入备份后重建「当前工作区 / 当前用户」指针，并让本地 HLC 追上这段历史。
+     *
+     * 清空 App 数据后这两项是空的，而投影是按它们**严格过滤**的
+     * （`Projection.build` 里 lists / tags / tasks 都要求 `workspace_id == activeWorkspaceId`，
+     * memberships 还要求 `"$workspaceId:$currentUserId"`）。
+     * 所以只把 op 写进库、不恢复指针，就会出现「提示导入成功、条数也对，界面却一片空白」——
+     * 数据其实一条没丢，只是投影找不到它们。
+     *
+     * 指针存在但指向导入数据之外的工作区（例如清库后重新登录、服务器分配了新 id）时同样纠正。
+     * 指针与导入数据一致时不做任何改动，避免影响正在使用的账号。
+     */
+    private suspend fun restorePointersAfterImport(ops: List<Op>, device: String) {
+        val knownWorkspaces = ops.mapTo(mutableSetOf()) { it.workspaceId }
+        val pointer = preferenceDao.get(KEY_ACTIVE_WORKSPACE)
+        if (pointer == null || pointer !in knownWorkspaces) {
+            val workspaceId = ops
+                .firstOrNull { it.entityType == EntityType.WORKSPACE && it.field == Fields.CREATED }
+                ?.workspaceId
+                ?: ops.groupingBy { it.workspaceId }.eachCount().maxByOrNull { it.value }?.key
+            if (!workspaceId.isNullOrEmpty()) {
+                preferenceDao.put(PreferenceEntity(KEY_ACTIVE_WORKSPACE, workspaceId))
+            }
+        }
+        val knownActors = ops.mapTo(mutableSetOf()) { it.actorId }
+        val currentUser = localPrefDao.get(KEY_CURRENT_USER)
+        if (currentUser.isNullOrEmpty() || currentUser !in knownActors) {
+            val userId = ops.groupingBy { it.actorId }.eachCount().maxByOrNull { it.value }?.key
+            if (!userId.isNullOrEmpty()) {
+                localPrefDao.put(LocalPrefEntity(KEY_CURRENT_USER, userId))
+            }
+        }
+        // 本地 HLC 必须推进到导入历史的末尾，否则导入后新写的 op 会排在旧数据之前，
+        // 在 (physical_ms, counter, node_id, op_id) 的全序里被旧值压住、看起来像「改了没生效」。
+        val maxHlc = ops.maxOfOrNull { it.hlc }
+        if (maxHlc != null) {
+            val current = localHlcDao.get()
+            val currentHlc = current?.let { Hlc(it.physicalMs, it.counter, it.nodeId) }
+            if (currentHlc == null || currentHlc < maxHlc) {
+                localHlcDao.put(
+                    LocalHlcEntity(
+                        physicalMs = maxHlc.physicalMs,
+                        counter = maxHlc.counter,
+                        nodeId = device,
+                    ),
+                )
+            }
+        }
     }
 
     override suspend fun currentHlc(): Hlc {

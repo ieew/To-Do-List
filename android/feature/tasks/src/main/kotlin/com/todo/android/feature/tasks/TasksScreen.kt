@@ -46,7 +46,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +81,7 @@ import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.WorkspaceItem
 import com.todo.android.core.sync.SyncStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,35 +169,46 @@ fun TasksScreen(
             val searchMode = state.search.isNotEmpty()
             // 搜索结果不属于任何分类页，搜索时退化成单页。
             val pageCount = if (searchMode) 1 else options.size.coerceAtLeast(1)
-            val scopePager = rememberPagerState(pageCount = { pageCount })
-            var syncingPage by remember { mutableStateOf(false) }
+            // scope 落在第几页（-1 表示当前 scope 不在选项里）。
+            fun pageOf(items: List<ScopeOption>, scope: TaskScope): Int = items.indexOfFirst { option ->
+                when (option.scopeType) {
+                    TaskScopeType.TODAY -> scope.type == TaskScopeType.TODAY
+                    TaskScopeType.ALL -> scope.type == TaskScopeType.ALL
+                    TaskScopeType.LIST -> scope.type == TaskScopeType.LIST &&
+                        option.listId == scope.listId
+                    else -> false
+                }
+            }
+            // 初始页必须落在当前 scope 那一页。
+            //
+            // 原来 rememberPagerState 没给 initialPage，默认第 0 页（「今天」）。切到别的
+            // tab 再回来时 Composable 重建、pager 回到第 0 页，回写逻辑立刻把用户的分类
+            // 选择改成「今天」；而另一侧又把 pager 拉回分类页 —— 两边来回覆盖，
+            // 就是分类高亮反复闪动。
+            val initialPage = remember { pageOf(options, state.scope).coerceIn(0, pageCount - 1) }
+            val scopePager = rememberPagerState(initialPage = initialPage, pageCount = { pageCount })
+            val optionsState = rememberUpdatedState(options)
 
             // 手指滑动 → 切换筛选范围（与设置页的页签手势同一套机制）。
-            LaunchedEffect(scopePager.currentPage, searchMode, options) {
-                if (syncingPage || searchMode) return@LaunchedEffect
-                options.getOrNull(scopePager.currentPage)?.let(viewModel::selectScopeOption)
+            // 只认 settledPage 并跳过首次发射：首帧的稳定值来自 initialPage，不是用户滑动，
+            // 回写它就会在重建时覆盖用户的分类选择。原先用 currentPage，吸附途中每经过
+            // 一页都回写一次，是闪动的直接来源。
+            LaunchedEffect(scopePager, searchMode) {
+                if (searchMode) return@LaunchedEffect
+                snapshotFlow { scopePager.settledPage }
+                    .drop(1)
+                    .collect { page ->
+                        optionsState.value.getOrNull(page)?.let(viewModel::selectScopeOption)
+                    }
             }
 
             // 点 chip / 选标签 / 其它入口改了 scope → 把 pager 挪到对应页。
             // 跨页直接跳转而不是 animate：否则 currentPage 会依次经过中间页，高亮来回闪。
             LaunchedEffect(state.scope.type, state.scope.listId, options.size, searchMode) {
                 if (searchMode) return@LaunchedEffect
-                val target = options.indexOfFirst { option ->
-                    when (option.scopeType) {
-                        TaskScopeType.TODAY -> state.scope.type == TaskScopeType.TODAY
-                        TaskScopeType.ALL -> state.scope.type == TaskScopeType.ALL
-                        TaskScopeType.LIST -> state.scope.type == TaskScopeType.LIST &&
-                            option.listId == state.scope.listId
-                        else -> false
-                    }
-                }
-                if (target >= 0 && target != scopePager.currentPage) {
-                    syncingPage = true
-                    try {
-                        scopePager.scrollToPage(target)
-                    } finally {
-                        syncingPage = false
-                    }
+                val target = pageOf(options, state.scope)
+                if (target >= 0 && target != scopePager.settledPage) {
+                    scopePager.scrollToPage(target)
                 }
             }
 

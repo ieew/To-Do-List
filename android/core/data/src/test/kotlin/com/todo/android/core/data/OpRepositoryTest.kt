@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -187,6 +188,53 @@ class OpRepositoryTest {
     }
 
     @Test
+    fun `导入备份后恢复工作区与用户指针，投影重新可见`() = runBlocking {
+        // 备份里是另一套 id，模拟「清空 App 数据后再导入」。
+        // 指针为空时投影按空 workspace/user 过滤，数据全在库里却一条也显示不出来。
+        val backup = listOf(
+            op(
+                "b-ws-created", Hlc(10, 0, "old"), Fields.CREATED, "2026-11-01T09:00:00+08:00",
+                EntityType.WORKSPACE, "ws-old", workspaceId = "ws-old", actorId = "u-old",
+            ),
+            op(
+                "b-ws-name", Hlc(10, 1, "old"), Fields.NAME, "旧空间",
+                EntityType.WORKSPACE, "ws-old", workspaceId = "ws-old", actorId = "u-old",
+            ),
+            op(
+                "b-member", Hlc(10, 2, "old"), Fields.ROLE, "owner",
+                EntityType.MEMBERSHIP, "ws-old:u-old", workspaceId = "ws-old", actorId = "u-old",
+            ),
+            op(
+                "b-list-ws", Hlc(10, 3, "old"), Fields.WORKSPACE_ID, "ws-old",
+                EntityType.LIST, "list-old", workspaceId = "ws-old", actorId = "u-old",
+            ),
+            op(
+                "b-task-created", Hlc(10, 4, "old"), Fields.CREATED, "2026-11-01T10:00:00+08:00",
+                EntityType.TASK, "task-old", workspaceId = "ws-old", actorId = "u-old",
+            ),
+            op(
+                "b-task-list", Hlc(10, 5, "old"), Fields.LIST_ID, "list-old",
+                EntityType.TASK, "task-old", workspaceId = "ws-old", actorId = "u-old",
+            ),
+        )
+        assertNull("清库后工作区指针应为空", repository.activeWorkspaceId())
+        assertEquals("", repository.currentUserId())
+
+        repository.importOps(backup)
+
+        assertEquals("ws-old", repository.activeWorkspaceId())
+        assertEquals("u-old", repository.currentUserId())
+        val projection = repository.observeProjection().first()
+        assertEquals("ws-old", projection.activeWorkspaceId)
+        assertEquals(1, projection.tasks.count { it.id == "task-old" })
+        // 本地 HLC 必须追上导入历史的时钟，否则之后新写的 op 会排在旧数据之前、看起来像没生效。
+        // 只比物理时间与计数器：node_id 用本机自己的设备 id，不继承备份里的旧节点。
+        val hlc = repository.currentHlc()
+        assertTrue("HLC 物理时间应追上导入历史，实际 ${hlc.physicalMs}", hlc.physicalMs >= 10)
+        assertTrue("HLC 计数器应追上导入历史，实际 ${hlc.counter}", hlc.counter >= 5)
+    }
+
+    @Test
     fun `投影跟随 op_log 变化`() = runBlocking {
         repository.setCurrentUserId("u-1")
         repository.setActiveWorkspaceId("ws-1")
@@ -307,12 +355,14 @@ class OpRepositoryTest {
         value: String,
         entityType: EntityType = EntityType.TASK,
         entityId: String = "task-1",
+        workspaceId: String = "ws-1",
+        actorId: String = "u-1",
     ): Op = Op(
         opId = opId,
-        workspaceId = "ws-1",
+        workspaceId = workspaceId,
         entityType = entityType,
         entityId = entityId,
-        actorId = "u-1",
+        actorId = actorId,
         deviceId = "dev-1",
         operation = OpOperation.SET,
         field = field,
