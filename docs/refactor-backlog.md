@@ -29,7 +29,7 @@
 | 安卓架构门禁 C2 黑名单 | ✅ 已改白名单 | 见第四节，改完即抓出隐式时区依赖 |
 | 文档整理 | ✅ 已完成 | 见第八节，安卓端设计文档 -98%，README 索引 14→31 份 |
 | 死代码清理（四端） | ✅ 已完成 | 见第九节。多处在清理时修正了原诊断 |
-| 巨型文件拆分 | 🔄 进行中（1/8） | SettingsOverlay 2158→**397**（-81.6%），方法论见第十节 |
+| 巨型文件拆分 | 🟡 3 完成 / 5 已评估 | SettingsOverlay 2158→397、AiIntentModal 1207→1031、Session 1399→1377；其余 5 个各有明确结论，见第十节末 |
 | 安卓 `api()`→`implementation()` | ⏳ 待做 | 8 模块已补显式依赖，下一步才能改；见七点三 |
 | 安卓 `SettingsViewModel` 直连网络/DB | ⏳ 待做 | 见七点三 |
 | windows 逆向分层依赖 | ⏳ 待做 | 本机无法编译 Rust；见七点三 |
@@ -487,6 +487,34 @@ svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行�
 **顺带发现的重复**：preview 与 confirm 两块的 `op-item` 渲染（12 行）完全相同。但合并它需要
 为 `viewOf` 结果建子组件并把 `.op-list` 系列样式迁走，行数不减反增，故本轮未做，留作已知项。
 
+### 三个「评估后不拆」的文件与理由
+
+按上面那条判据逐个过了一遍，这三个都不该拆——记下来是为了避免下一个人重复调研。
+
+**`ime-plugin/.../TodoPanelView.java`（1107 行）——不是「职责混杂」，是「方法多」**
+
+量化：85 个方法（含大量匿名 Runnable/ClickListener），最长 70 行，只有 1 个 ≥60 行，
+≥40 行的 10 个方法合计占方法体 38%。没有超级方法，也没有跨域职责。
+4 个区块（标题栏 / 输入行 / 任务行与菜单 / 动作）之间要互相调用并回调 `refresh`，
+拆成 builder 类必须引入回调链；而且**插件 UI 在本机无法验证**（无设备、无模拟器，
+`tools/test.sh` 只编译 `com/dshkit/core`，不含 `com/dshkit/mod`）。
+拆它等于拿不可验证的布局改动换一点行数。
+
+**`windows/src/lib/store.svelte.ts`（2072 行）——该拆，但要先有行为测试**
+
+一个 `TodoStore` 类装 **115 个成员**，从初始化/投影、DSH、主题设置、成员工作区，
+到各类查找器、计数器、视图过滤全在里面。这是真正的上帝对象，拆分方向是按域拆子 store、
+`TodoStore` 退化成门面（对外 API 不变，组件零改动）。
+
+但前端目前只有 `npm run test:task-creation`（node --test 测 task-options / task-creation），
+**store 本身没有任何行为测试**，`npm run check` 只能查类型。先拆再补测试次序反了。
+前置任务：给 store 的核心选择器与投影应用补 node --test（需 mock `ipc.ts` 的 Tauri 调用）。
+
+**三个 Rust 文件（storage.rs 1594 / core_domain.rs 1542 / commands.rs 1411）**
+
+本机无 crate 依赖缓存，`cargo test` 跑不了。改动只能靠阅读保证正确性，
+而这三个文件恰恰是持久化、领域投影、71 个 IPC 命令注册的汇聚点。留到有 Windows 环境时做。
+
 ### 拆分中发现的三类自身引入问题（务必警惕）
 
 1. **共享类在拆分中静默丢失**——父组件那份 scoped 样式随某个面板迁走或被删后，
@@ -524,17 +552,18 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 | A3 | windows `reminder/runner.rs`、`dsh/worker.rs` 反向依赖 `commands`（API 层） | ⏳ | **本机无法编译 Rust**，需 Windows `cargo test` |
 | A4 | Session.java 拆分评估 | ✅ 只做值对象提取（见七点三） | E2E 全绿 |
 
-### B. 巨型文件拆分（剩 7 个，方法论见第十节）
+### B. 巨型文件拆分（方法论与逐项结论见第十节）
 
-| 文件 | 行数 | 备注 |
+| 文件 | 行数变化 | 结论 |
 | --- | --- | --- |
-| `windows/src-tauri/src/storage.rs` | 1594 | Rust，本机无法验证 |
-| `windows/src-tauri/src/core_domain.rs` | 1542 | Rust，同上；改动前读七点五的时钟结论 |
-| `windows/src-tauri/src/commands.rs` | 1411 | Rust，同上；71 个 IPC 命令注册处 |
-| `windows/src/lib/store.svelte.ts` | 2071 | 最大单文件；拆分前先补行为测试 |
-| ~~`ime-plugin/.../Session.java`~~ | ~~1399~~ → 1377 | ✅ 已评估：只提取了 SessionPreferences，其余不宜拆（七点三 A4） |
-| ~~`windows/src/components/AiIntentModal.svelte`~~ | ~~1207~~ → 1031 | ✅ 已到合理终点：script 搬出 221 行到 lib，markup/style 不再拆（见第十节第二个案例） |
-| `ime-plugin/.../TodoPanelView.java` | 1107 | Java，测试可本地跑 |
+| ~~`SettingsOverlay.svelte`~~ | 2158 → **397** | ✅ 拆成 9 个面板 + 共享样式层 |
+| ~~`AiIntentModal.svelte`~~ | 1207 → 1031 | ✅ script 搬出 221 行到 lib；markup/style 不拆（第十节第二个案例） |
+| ~~`Session.java`~~ | 1399 → 1377 | ✅ 只提取 SessionPreferences（七点三 A4） |
+| `store.svelte.ts` | 2072 | ⏸ 该拆（115 个成员的上帝对象），**前置是补 store 行为测试** |
+| `TodoPanelView.java` | 1107 | ❌ 已评估不拆：方法多而短，拆开需回调链且 UI 无法验证 |
+| `storage.rs` | 1594 | ⏸ 本机无法编译 Rust，留到 Windows 环境 |
+| `core_domain.rs` | 1542 | ⏸ 同上；改动前先读七点五的时钟结论 |
+| `commands.rs` | 1411 | ⏸ 同上；71 个 IPC 命令注册处 |
 
 ### C. 零散遗留（需先确认设计意图，不能直接改）
 
