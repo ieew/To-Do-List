@@ -23,7 +23,7 @@
 | 端 | 命令 | 基线 |
 | --- | --- | --- |
 | server | `cd server && .venv/bin/python -m pytest -q` | **186 passed** |
-| android | `cd android && ./gradlew test --offline` | **178 passed**（需 `TODO_TEST_HOME`） |
+| android | `cd android && ./gradlew test --offline` | **184 passed**（需 `TODO_TEST_HOME`） |
 | windows | `cd windows && npm test` | **33 项**（task-creation 12 + store 13 + selectors 8） |
 | windows | `cd windows && npm run check` | **0 errors / 0 warnings** |
 | ime-plugin | `bash tools/test.sh` | **95 passed**（需 `AJAR` + `JAVA_HOME`） |
