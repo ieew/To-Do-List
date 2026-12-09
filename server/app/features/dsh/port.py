@@ -177,10 +177,14 @@ async def insert_message(
     cursor = await conn.execute(
         """
         INSERT INTO dsh_messages
-          (msg_id, user_id, device_id, kind, payload, created_at, expires_at, source_kind, source_ref)
+          (msg_id, user_id, device_id, kind, payload, created_at,
+           expires_at, source_kind, source_ref)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (msg_id, user_id, device_id, kind, payload, created_at, expires_at, source_kind, source_ref),
+        (
+            msg_id, user_id, device_id, kind, payload, created_at,
+            expires_at, source_kind, source_ref,
+        ),
     )
     seq = int(cursor.lastrowid or 0)
     await cursor.close()

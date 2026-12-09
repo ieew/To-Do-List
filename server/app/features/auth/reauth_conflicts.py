@@ -97,13 +97,20 @@ def compare(workspace_id, ops, history, base_seq, role, user_id, *, bootstrap=Fa
                     if not is_subtask or delta_cells[deleted_key]:
                         if is_subtask and value(local, deleted_key) is True:
                             continue
-                        reason = 'delete_edit' if deleted_key in {tomb, workspace_tomb} else 'delete_reference'
+                        reason = (
+                            'delete_edit'
+                            if deleted_key in {tomb, workspace_tomb}
+                            else 'delete_reference'
+                        )
                         relevant.extend(delta_cells[deleted_key])
                         revive.append(deleted_key)
             if local_delete:
                 deletion = items[-1]
                 peers = delta_entities[(kind, ident)]
-                changes = [o for o in peers if cell(o) != key and (field != '__subtask' or ref(o) == key)]
+                changes = [
+                    o for o in peers
+                    if cell(o) != key and (field != '__subtask' or ref(o) == key)
+                ]
                 refs = [o for o in delta if cell(o) != key and refers_to(o, deletion, cloud)]
                 if changes or refs:
                     reason = 'delete_reference' if refs else 'delete_edit'

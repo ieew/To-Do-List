@@ -47,7 +47,9 @@ async def _page(conn, services, attempt, state, after_seq, limit):
                        (encode(state), attempt['attempt_id']))
     return {'snapshot_token': _restricted(services, attempt), 'workspaces': snapshot['workspaces'],
             'server_seq': snapshot['server_seq'], 'server_hlc': snapshot['server_hlc'],
-            'ops': [repo.row_to_op(r).to_wire() for r in page], 'next_after_seq': next_seq, 'has_more': more}
+            'ops': [repo.row_to_op(r).to_wire() for r in page],
+            'next_after_seq': next_seq, 'has_more': more,
+        }
 
 
 async def start(services, payload):

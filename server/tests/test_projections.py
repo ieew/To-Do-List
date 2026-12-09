@@ -18,7 +18,9 @@ def _workspace_of(data: dict) -> str:
     return data["default_workspace_id"]
 
 
-async def _seed_task(client: AsyncClient, token: str, data: dict, task_id: str, *, done: bool = False) -> None:
+async def _seed_task(
+    client: AsyncClient, token: str, data: dict, task_id: str, *, done: bool = False
+) -> None:
     workspace_id = _workspace_of(data)
     list_id = f"{workspace_id}-today"
     ops = task_create_ops(
