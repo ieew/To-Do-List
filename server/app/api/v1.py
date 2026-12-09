@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from app.api.deps import get_services
 from app.core_domain.errors import error_payload
 from app.db import ops as ops_repo
+from app.features.account.handler import router as account_router
 from app.features.admin.handler import router as admin_router
 from app.features.auth.handler import router as auth_router
 from app.features.auth.handler import workspaces_router
@@ -60,5 +61,6 @@ router.include_router(projections_router)
 router.include_router(backup_router)
 router.include_router(dsh_router)
 router.include_router(admin_router)
+router.include_router(account_router)
 
 __all__ = ["router", "error_payload"]

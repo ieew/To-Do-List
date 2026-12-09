@@ -27,20 +27,7 @@ async def list_members(services: Services, user_id: str, workspace_id: str) -> d
         members = projection["members"]
         usernames = await _usernames(conn, [member["user_id"] for member in members])
 
-    enriched = [
-        {
-            "user_id": member["user_id"],
-            "username": usernames.get(member["user_id"], ""),
-            "display_name": member["name"],
-            "name": member["name"],
-            "initial": member["initial"],
-            "color": member["color"],
-            "email": member["email"],
-            "role": member["role"],
-            "joined_at": member["joined_at"],
-        }
-        for member in members
-    ]
+    enriched = [_member_out(member, usernames) for member in members]
     enriched.sort(
         key=lambda item: (
             _ROLE_RANK.get(item["role"], 2),
@@ -49,6 +36,28 @@ async def list_members(services: Services, user_id: str, workspace_id: str) -> d
         )
     )
     return {"workspace_id": workspace_id, "members": enriched}
+
+
+# 账号被永久删除后，op_log 里他写的 op 与 membership 仍在（删除会破坏别人的投影），
+# 于是此处按 user_id 查不回 users 行。这种情况降级显示为「匿名」：不回溯改写历史，
+# 只在读取时把身份信息抹掉。
+ANONYMOUS_NAME = "匿名"
+
+
+def _member_out(member: dict[str, Any], usernames: dict[str, str]) -> dict[str, Any]:
+    known = member["user_id"] in usernames
+    name = member["name"] if known else ANONYMOUS_NAME
+    return {
+        "user_id": member["user_id"],
+        "username": usernames.get(member["user_id"], "") if known else ANONYMOUS_NAME,
+        "display_name": name,
+        "name": name,
+        "initial": member["initial"] if known else initial_of(ANONYMOUS_NAME),
+        "color": member["color"] if known else color_for(ANONYMOUS_NAME),
+        "email": member["email"] if known else None,
+        "role": member["role"],
+        "joined_at": member["joined_at"],
+    }
 
 
 def _project(rows: list[Any], workspace_id: str, user_id: str) -> dict[str, Any]:
