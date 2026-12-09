@@ -146,7 +146,6 @@ async def list_users(
 async def patch_user(
     services: Services, actor_id: str, target_id: str, payload: PatchUserRequest
 ) -> dict[str, Any]:
-    at = now_ms()
     if payload.is_admin is None and payload.disabled is None:
         raise AppError("invalid_request", message="没有需要修改的字段")
 

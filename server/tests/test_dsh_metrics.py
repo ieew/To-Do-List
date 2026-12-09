@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+import asyncio
 
 from httpx import AsyncClient
 
@@ -24,7 +24,10 @@ async def register_device(client: AsyncClient, token: str) -> dict:
 async def push(client: AsyncClient, token: str, device_id: str, msg_id: str) -> dict:
     response = await client.post(
         "/v1/dsh/push",
-        json={"device_id": device_id, "kind": "notify", "msg_id": msg_id, "payload": {"title": "x"}},
+        json={
+            "device_id": device_id, "kind": "notify", "msg_id": msg_id,
+            "payload": {"title": "x"},
+        },
         headers=auth(token),
     )
     assert response.status_code == 200, response.text
@@ -59,7 +62,7 @@ async def test_metrics_counts_push_pull_and_ack_latency(client: AsyncClient) -> 
         headers=auth(token),
     )
     seqs = [m["seq"] for m in pulled.json()["messages"]]
-    time.sleep(0.05)
+    await asyncio.sleep(0.05)
     acked = await client.post(
         "/v1/dsh/ack",
         json={"device_id": device_id, "seqs": seqs},

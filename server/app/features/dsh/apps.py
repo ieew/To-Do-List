@@ -14,12 +14,15 @@ scope 限制 token 能做什么：`notify`（只能发通知）、`clipboard`（
 
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 from typing import Any, Literal
 
 from app.core_domain.errors import AppError
 from app.infra.security import new_id, sha256_hex
+
+logger = logging.getLogger("todo.dsh")
 
 APP_PREFIX = "dshapp_"
 SCOPES = frozenset({"notify", "clipboard", "both"})
@@ -56,7 +59,8 @@ async def create(
     async def txn(conn) -> int:
         await conn.execute(
             """
-            INSERT INTO dsh_apps (app_id, user_id, name, token_hash, scope, token_prefix, created_at)
+            INSERT INTO dsh_apps
+              (app_id, user_id, name, token_hash, scope, token_prefix, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (app_id, user_id, name, hash_token(token), scope, token[:12], at),
@@ -107,7 +111,7 @@ async def touch(services: Any, token: str) -> None:
 
         await services.writer.submit(txn)
     except Exception:  # noqa: BLE001 - 统计信息写失败不该让推送失败
-        pass
+        logger.debug("写入 dsh_apps.last_used_at 失败，忽略", exc_info=True)
 
 async def list_for_user(services: Any, user_id: str) -> list[dict[str, Any]]:
     async with services.read.acquire() as conn:
@@ -166,5 +170,7 @@ async def revoke(services: Any, *, user_id: str, app_id: str) -> bool:
 
     return bool(await services.writer.submit(txn))
 
-async def create_app(services: Any, *, user_id: str, name: str, scope: str = "both") -> dict[str, Any]:
+async def create_app(
+    services: Any, *, user_id: str, name: str, scope: str = "both"
+) -> dict[str, Any]:
     return await create(services, user_id=user_id, name=name, scope=scope)

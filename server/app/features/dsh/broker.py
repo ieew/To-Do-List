@@ -579,7 +579,7 @@ class DshRuntime:
                 await asyncio.wait_for(
                     context.broadcast_message(topic, payload, qos=1), timeout=0.02
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 self._nudges_dropped += 1
                 self._warn_drop("dsh 推送超时（>20ms），已丢弃：topic=%s", topic)
             except Exception:  # noqa: BLE001 - 单条推送失败不能带崩发布循环

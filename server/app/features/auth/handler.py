@@ -10,7 +10,11 @@ from fastapi.responses import JSONResponse
 from app.api.deps import get_current_user, get_services
 from app.features.auth import reauth, reauth_cloud, usecase
 from app.features.auth.reauth_schemas import (
-    CloudActivate, CloudPage, CloudStart, MergeRequest, ResolveRequest,
+    CloudActivate,
+    CloudPage,
+    CloudStart,
+    MergeRequest,
+    ResolveRequest,
 )
 from app.features.auth.schemas import (
     CapabilitiesResponse,
