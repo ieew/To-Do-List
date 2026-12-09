@@ -3,8 +3,9 @@
 > 本文是 2026-12 全面诊断的沉淀，并持续更新至重构进行中。
 > 后续 AI 接手重构时**先读本文**，不要重新扫一遍代码——省下的 token 就是本文存在的意义。
 >
-> **当前状态速览**：P0 已全部修完；文档整理、死代码清理、分层修复已完成；
+> **当前状态速览**：P0 已全部修完；文档整理、死代码清理、分层修复、ruff 清零已完成；
 > 巨型文件拆分做了 4 个、5 个已给出「不拆」的量化理由。
+> **四端全绿，Android APK 与 Windows exe 均已构建并校验（见 §7.1）——可以合并了。**
 > **接手请直接跳到第零节「恢复点」**——那里有分支状态、四端验证基线与下一步方向。
 >
 > **重要提醒**：本文的诊断结论有多处在动手时被证伪或修正（已就地标注）。
@@ -267,14 +268,31 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
 | --- | --- | --- |
 | server | `.venv/bin/python -m pytest -q` | 186 passed |
 | server | `.venv/bin/ruff check app tests scripts` | **0 errors** |
-| android | `./gradlew test` | 通过 |
-| android | `./gradlew :app:assembleRelease` | 通过（需 DSH_KEYSTORE） |
+| android | `./gradlew test` | **178 tests, 0 failures** |
+| android | `./gradlew :app:assembleRelease` | 通过（需 `DSH_KEYSTORE`；APK 15.5MB，v0.1.68） |
 | windows | `npm run check` | 0 errors / 0 warnings |
 | windows | `cargo xwin check --all-targets` | **通过**（msvc target，含两个集成测试） |
 | windows | `bash windows/build-linux.sh --exe-only` | **出 exe 成功**（见 §六） |
 | windows | `cargo test` | **本机仍跑不了**：产物是 Windows PE，无 wine |
 | ime-plugin | `bash tools/test.sh` | 95 passed（需 AJAR 指向 android-37） |
 | ime-plugin | `bash tools/e2e.sh` | **E2E 全绿**（含应用令牌推送、剪贴板双向；见第六节跑法） |
+
+### 7.1 当前产物与交付方式（2026-12-09 全绿一次）
+
+四端同时跑过，全部与基线一致，无退化：
+
+| 产物 | 路径 | 大小 | 校验 |
+| --- | --- | --- | --- |
+| Windows exe | `.toolchain/win-build/out/todo-windows.exe` | 20,413,440 | `008d4bde…0796` |
+| Android APK | `.toolchain/dist/todo-android-0.1.68-release.apk` | 15,532,787 | `3203eaa3…66c4` |
+
+**交付通道**：本机装了 `fnos-cli` 技能（`~/.dsh/skills/fnos-cli`，profile `home`，
+目标 `localhost:5666`，HTTP——**不是 5667，那是 HTTPS 前端，配 http 会拿到 400 HTML**）。
+产物上传到 `/vol3/1000/同步文件`，因为宿主就是飞牛本体，上传后可**直接 `sha256sum` 落盘文件**
+比对，不必走下载链接（CLI 的 download-uri 已脱敏为 `[REDACTED]`）。
+
+卷结构备忘：`/vol2`（重要数据、docker）、`/vol3`（Photos、同步文件、文档、百度网盘）、
+`/vol4`（下载、Music、Movie）。**`/vol1` 不存在**，`file ls /vol1` 报 errno 65280。
 
 
 ## 七点三、分层修复（进行中，压缩后从这里继续）
