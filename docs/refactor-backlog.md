@@ -39,6 +39,8 @@
   按原始设计接通应用令牌，修复「测试通知」失效。
 - **巨型文件**：SettingsOverlay 2158→397、AiIntentModal 1207→1031、Session 1399→1377、
   store.svelte.ts 2072→1952（计算层剥出到 `lib/selectors.ts`）。
+- **ruff 归零**：70 → 0。其中 7 个不是格式问题（未用变量、裸 `except: pass`、
+  测试里阻塞事件循环的 `time.sleep`），见第十一节 C。
 
 ### 下一步的三个方向（按可执行性排序）
 
@@ -84,6 +86,7 @@
 | store 行为测试（拆分前置） | ✅ 已补 | 09cbaf2，13 项 |
 | store 拆分（计算层） | 🟡 第一刀完成 | 41ce01b，17 组派生 getter → `lib/selectors.ts`；store 2072→1952；测试 13→21 |
 | store 状态/动作层 | ⏸ 不再按同法搬 | 判据见第十节第三个案例 |
+| ruff 70 个错误 | ✅ 已清零 | 63 处断行（84aa02d）+ 7 个实质问题（4dbc1b5）；见十一节 C |
 
 ## 二、已处理的条目与结论修正
 
@@ -234,14 +237,14 @@ server：broker.py 714、dsh/usecase.py 589、auth/usecase.py 567
   `TMPDIR` 也要指到可写目录。
 - **android 编译**：`XDG_DATA_HOME` 需指到可写目录，否则 Kotlin daemon 写
   `~/.local/share/kotlin/daemon/*.tmp` 会报 Read-only file system（不影响结果，但刷屏）。
-- **server 门禁**：`pytest` 186 项全过；`ruff check` 目前 **70 个错误**（63 个 E501 行宽，集中在 `reauth.py` 29 处与 `test_reauth.py` 21 处）
+- **server 门禁**：`pytest` 186 项全过；`ruff check` **0 错误**（2026-12 已清零）
 
 ## 七、验证基线
 
 | 端 | 命令 | 当前状态 |
 | --- | --- | --- |
 | server | `.venv/bin/python -m pytest -q` | 186 passed |
-| server | `.venv/bin/ruff check app tests scripts` | **70 errors（未修）** |
+| server | `.venv/bin/ruff check app tests scripts` | **0 errors** |
 | android | `./gradlew test` | 通过 |
 | android | `./gradlew :app:assembleRelease` | 通过（需 DSH_KEYSTORE） |
 | windows | `npm run check` | 0 errors / 0 warnings |
@@ -653,7 +656,18 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 ### C. 零散遗留（需先确认设计意图，不能直接改）
 
 - **`button-secondary` / `field-input-sm` 全仓无定义**：`TasksPanel` 在用；追溯 `3a21930` 确认重构前也只有使用点、无定义。属既存问题，非本轮引入。要补需先定视觉意图。
-- **ruff 70 个错误**：63 个是 E501 行宽（`reauth.py` 29 处、`test_reauth.py` 21 处），纯格式，未动。改的话一次性 `--fix` 即可，但要单独提交以免污染逻辑 diff。
+- ~~**ruff 70 个错误**~~ **✅ 已清零（`4dbc1b5` + `84aa02d`）**，但过程推翻了两条先入判断：
+
+  1. **「70 个都是格式问题」是错的**。分类统计后只有 63 个 E501，另外 7 个是真问题：
+     `admin/usecase.patch_user` 里赋值后从未使用的 `at`（users 表无 `updated_at` 列，纯残留）、
+     `dsh/apps.touch` 的裸 `except: pass`（该吞但完全不可见，改为 debug 日志）、
+     指标测试里阻塞事件循环的 `time.sleep`（改 `await asyncio.sleep`），
+     以及 2 个未用导入、1 个导入排序、1 个 `asyncio.TimeoutError` 别名。
+     **教训：lint 总数不能代替分类统计。**
+  2. **「一次性 `--fix` 即可」也是错的**。`--fix` 只能修 4 个（F401/I001/UP041）；
+     E501 需要人工断行，63 处逐条设计断点，用脚本做精确字符串替换并断言每处命中恰好一次。
+     其中 3 处在 SQL 三引号内，靠括号内换行保持等价 SQL，不能顺手改成字符串拼接。
+     另修掉三处可读性极差的三层嵌套三元（`baseline` / `newest` / `rebase`）。
 - **windows `pref_get`/`meta_get` 仍吞错**（3.5 🟡）：已改为记 ERROR 日志，未改成 `Result<Option<String>>` 签名。改签名需编译环境。
 - **`features/seed` 承担 6 种职责**（§四）：事实上的横向层，拆分需要先定用例边界。
 - ~~**`Session.selfTestPush` 在「只用设备凭证」的部署下必然失败**~~ **✅ 已修（bb8f001）**
