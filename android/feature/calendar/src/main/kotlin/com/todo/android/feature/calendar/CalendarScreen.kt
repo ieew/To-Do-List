@@ -3,6 +3,7 @@ package com.todo.android.feature.calendar
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -563,23 +564,26 @@ private fun MonthGridBlock(
     val density = LocalDensity.current
     val gridStart = weeks.firstOrNull()?.firstOrNull()?.date
     val baseOffset = gridStart?.let { ChronoUnit.DAYS.between(it, today).toFloat() } ?: 0f
-    // 月内序号（0..41）：该月网格首日到今天的天数 + pager 相对今天的偏移，所以它跟着手指连续变化。
+    // 高亮坐标用 (列, 行) 二维表示，不用「月内第几天」这种一维序号。
+    // 一维序号换算列必须取模，取模会在行末回卷：跨行时底板先滑出右边界、再跳回行首。
+    // 拆成两个分量后各自线性插值，跨行就是点到点的斜线平移。
+    fun cellOf(dayIndex: Float) = Offset(dayIndex.mod(7f), floor(dayIndex / 7f))
     val initial = baseOffset + (pagerState.currentPage.toFloat() - SWIPE_RANGE_DAYS)
-    val position = remember { Animatable(initial) }
+    val position = remember { Animatable(cellOf(initial), Offset.VectorConverter) }
     LaunchedEffect(pagerState, gridStart) {
         var last = pagerState.currentPage + pagerState.currentPageOffsetFraction
-        position.snapTo(baseOffset + (last - SWIPE_RANGE_DAYS))
+        position.snapTo(cellOf(baseOffset + (last - SWIPE_RANGE_DAYS)))
         snapshotFlow {
             (pagerState.currentPage + pagerState.currentPageOffsetFraction) to pagerState.isScrollInProgress
         }.collect { (selection, scrolling) ->
-            val target = baseOffset + (selection - SWIPE_RANGE_DAYS)
             val jump = abs(selection - last)
             last = selection
+            val target = cellOf(baseOffset + (selection - SWIPE_RANGE_DAYS))
             // 拖动跟手；相邻一天平滑；跨多天或换月一次到位（整块面板本来就在滑）。
             if (scrolling || jump > 1.05f) {
                 position.snapTo(target)
             } else {
-                position.animateTo(target, PagerMotion)
+                position.animateTo(target, tween(Tokens.Motion.PAGER, easing = FastOutSlowInEasing))
             }
         }
     }
@@ -603,23 +607,24 @@ private fun MonthGridBlock(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                // 高亮是一块实体底板，按序号换算出行列后直接画。跨行时列会从行尾回到行首，
-                // 也就是「滑到行末、落到下一行行首」，而不是斜着横穿整行。
+                // 高亮是一块实体底板，位置由 (列, 行) 连续坐标直接给出。
+                // 跨行时列与行同时过渡，底板走点到点的斜线，不会滑出行末再跳回行首。
                 .drawBehind {
                     val cellWidth = (size.width - gapPx * 6) / 7
-                    val column = position.value.mod(7f)
-                    val row = floor(position.value / 7f)
                     drawRoundRect(
                         color = colors.primary,
-                        topLeft = Offset(column * (cellWidth + gapPx), row * rowStepPx),
+                        topLeft = Offset(
+                            x = position.value.x * (cellWidth + gapPx),
+                            y = position.value.y * rowStepPx,
+                        ),
                         size = Size(cellWidth, cellHeightPx),
                         cornerRadius = CornerRadius(radiusPx),
                     )
                 },
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            val litRow = floor(position.value / 7f).toInt()
-            val litColumn = position.value.mod(7f).roundToInt().coerceIn(0, 6)
+            val litRow = position.value.y.roundToInt()
+            val litColumn = position.value.x.roundToInt()
             weeks.forEachIndexed { rowIndex, week ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
