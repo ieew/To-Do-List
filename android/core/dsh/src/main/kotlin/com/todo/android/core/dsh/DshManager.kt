@@ -307,8 +307,11 @@ class DshManager @Inject constructor(
     /**
      * 吊销插件用的应用令牌：App 保留随时回收推送权限的能力。
      *
-     * 失败时本地仍然清掉——设备本身已撤销，插件拿不到新凭证，留着旧令牌也无用；
-     * 服务端残留那条记录用户可以自行在「应用凭证」里删，因此不做无限重试。
+     * 失败时本地仍然清掉——设备本身已撤销，插件拿不到新凭证，留着旧令牌也无用。
+     * 服务端可能残留一条已失效的 app 记录，但**当前没有任何「应用凭证」界面**可以清理它
+     * （`GET /v1/dsh/apps` 在安卓与 Windows 都还没有消费方），所以这里不做无限重试，
+     * 只把失败原因留给设置页的 lastError。将来若补该界面，删除动作必须同步清掉
+     * IME_APP_ID / IME_APP_TOKEN，否则插件会拿着已吊销的令牌反复 401。
      */
     private suspend fun revokeAppToken() {
         val appId = metaDao.get(IME_APP_ID).orEmpty()
