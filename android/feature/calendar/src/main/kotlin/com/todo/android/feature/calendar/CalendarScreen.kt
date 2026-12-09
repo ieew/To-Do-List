@@ -47,10 +47,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -579,14 +581,15 @@ private fun MonthGridBlock(
             val jump = abs(selection - last)
             last = selection
             val target = cellAt(baseOffset + (selection - SWIPE_RANGE_DAYS))
-            val spec = tween<Offset>(Tokens.Motion.PAGER, easing = FastOutSlowInEasing)
+            val spec = tween<Offset>(Tokens.Motion.FAST, easing = FastOutSlowInEasing)
             when {
                 // 跨多天（点月格里隔几天、换周）：不让底板瞬移，一次斜线滑到位。
                 jump > 1.05f -> position.animateTo(target, spec)
+                // 同一次跳转里 isScrollInProgress 会翻面。目标没变就不要打断正在跑的动画，
+                // 否则动画跑到一半被 snapTo 拽到终点 —— 那一下就是「停止时的顿挫」。
+                position.isRunning && position.targetValue == target -> Unit
                 // 拖动或翻页动画进行中：逐帧贴合，保持跟手。
                 scrolling -> position.snapTo(target)
-                // 同一次跳转里 isScrollInProgress 会翻面，目标没变就别重启动画。
-                position.isRunning && position.targetValue == target -> Unit
                 // 相邻一天：平滑过渡。
                 else -> position.animateTo(target, spec)
             }
@@ -628,8 +631,6 @@ private fun MonthGridBlock(
                 },
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            val litRow = position.value.y.roundToInt()
-            val litColumn = position.value.x.roundToInt()
             weeks.forEachIndexed { rowIndex, week ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -638,7 +639,12 @@ private fun MonthGridBlock(
                     week.forEachIndexed { colIndex, cell ->
                         MonthDayCell(
                             cell = cell,
-                            lit = rowIndex == litRow && colIndex == litColumn,
+                            // 读取下放到格子内部：底板每帧都在移动，若在外层读成 Boolean 传进来，
+                            // 42 个日期格会每帧全部重组，落点就是那一下细微顿挫。
+                            isLit = {
+                                position.value.y.roundToInt() == rowIndex &&
+                                    position.value.x.roundToInt() == colIndex
+                            },
                             modifier = Modifier.weight(1f),
                         ) { onSelect(cell.date) }
                     }
@@ -651,11 +657,14 @@ private fun MonthGridBlock(
 @Composable
 private fun MonthDayCell(
     cell: MonthCell,
-    lit: Boolean,
+    isLit: () -> Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = TodoTheme.colors
+    // 只有「亮/不亮」真的翻面时才重组这一格，动画期间不会把整片网格拖进每帧重组。
+    val currentIsLit = rememberUpdatedState(isLit)
+    val lit by remember { derivedStateOf { currentIsLit.value() } }
     Column(
         modifier = modifier
             .height(MonthCellHeight)
