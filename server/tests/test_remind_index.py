@@ -16,7 +16,6 @@ from httpx import AsyncClient
 from app.features.dsh import reminder
 
 from .conftest import (
-    auth,
     make_op,
     push_ops,
     register_user,

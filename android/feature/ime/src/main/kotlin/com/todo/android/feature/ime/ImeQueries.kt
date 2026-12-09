@@ -70,6 +70,7 @@ object ImeQueries {
                 task.completedAtMs,
                 nowMs,
                 ImeContract.COMPLETED_WINDOW_DAYS,
+                TaskScoping.localOffsetMs(nowMs),
             )
 
     fun clampLimit(limit: Int): Int = when {

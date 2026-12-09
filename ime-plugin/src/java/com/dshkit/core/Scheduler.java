@@ -125,15 +125,6 @@ public final class Scheduler {
         }
     }
 
-    /** 给 EventBus 用的执行器：确保所有回调都在同一条后台线程上串行。 */
-    public java.util.concurrent.Executor executor() {
-        return new java.util.concurrent.Executor() {
-            @Override
-            public void execute(Runnable command) {
-                run(command);
-            }
-        };
-    }
 
     public void shutdown() {
         if (pool == null) return;

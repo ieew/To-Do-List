@@ -56,7 +56,7 @@ class TaskScopingTest {
             task("open-today", done = false, startAtMs = at(2026, 11, 29, 8)),
         )
 
-        val groups = TaskScoping.group(tasks, now, TaskScopeType.TODAY)
+        val groups = TaskScoping.group(tasks, now, TaskScopeType.TODAY, offsetMs)
 
         // 倒序：最新完成的排最前。
         assertEquals(
@@ -74,8 +74,8 @@ class TaskScopingTest {
             task("seven-days-ago", done = true, completedAtMs = at(2026, 11, 22, 10)),
         )
 
-        val byList = TaskScoping.group(tasks, now, TaskScopeType.LIST)
-        val byTag = TaskScoping.group(tasks, now, TaskScopeType.TAG)
+        val byList = TaskScoping.group(tasks, now, TaskScopeType.LIST, offsetMs)
+        val byTag = TaskScoping.group(tasks, now, TaskScopeType.TAG, offsetMs)
 
         assertEquals(listOf("six-days-ago"), byList.completed.map { it.id })
         assertEquals(listOf("six-days-ago"), byTag.completed.map { it.id })
@@ -91,8 +91,8 @@ class TaskScopingTest {
 
         val scoped = TaskScoping.viewTasks(listOf(future, categoryOnly, untagged), scope, now)
 
-        assertEquals(listOf(future), TaskScoping.group(scoped, now, scope.type).upcoming)
-        assertTrue(TaskScoping.group(scoped, now, scope.type).today.isEmpty())
+        assertEquals(listOf(future), TaskScoping.group(scoped, now, scope.type, offsetMs).upcoming)
+        assertTrue(TaskScoping.group(scoped, now, scope.type, offsetMs).today.isEmpty())
     }
 
     @Test
@@ -106,7 +106,7 @@ class TaskScopingTest {
             task("no-completed-at", done = true),
         )
 
-        val groups = TaskScoping.group(tasks, now, TaskScopeType.ALL)
+        val groups = TaskScoping.group(tasks, now, TaskScopeType.ALL, offsetMs)
 
         assertEquals(listOf("new", "mid", "old", "no-completed-at"), groups.completed.map { it.id })
     }
@@ -116,7 +116,7 @@ class TaskScopingTest {
         val now = at(2026, 11, 29, 12)
         val tasks = listOf(task("old", done = true, completedAtMs = at(2026, 11, 1, 10)))
 
-        val groups = TaskScoping.group(tasks, now, TaskScopeType.SEARCH)
+        val groups = TaskScoping.group(tasks, now, TaskScopeType.SEARCH, offsetMs)
 
         assertEquals(listOf("old"), groups.completed.map { it.id })
     }
@@ -130,7 +130,7 @@ class TaskScopingTest {
             task("open-today", done = false, startAtMs = at(2026, 11, 29, 8)),
         )
 
-        val (done, total) = TaskScoping.todayProgress(tasks, now)
+        val (done, total) = TaskScoping.todayProgress(tasks, now, offsetMs)
 
         assertEquals(1, done)
         assertEquals(2, total)

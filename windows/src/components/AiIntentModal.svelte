@@ -16,8 +16,9 @@
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { store } from '../lib/store.svelte';
   import { errorMessage, ipc, isTauri } from '../lib/ipc';
-  import type { AiIntentResponse, AiOperation, Priority } from '../lib/types';
-  import { formatDueShort, formatStartShort } from '../lib/utils';
+  import type { AiIntentResponse, AiOperation } from '../lib/types';
+  import { viewOf } from '../lib/ai-intent-view';
+  import { AiImagePicker } from '../lib/ai-image-picker.svelte';
 
   type AiMode = 'api' | 'web';
   type Step = 'input' | 'preview' | 'confirm';
@@ -48,9 +49,8 @@
       /* 写失败只影响下次默认通道，不打断当前操作 */
     });
   }
-  const MAX_IMAGES = 5;
-  const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-  const MAX_EDGE = 1568;
+  /** 图片输入的状态与压缩逻辑都在 lib/ai-image-picker.svelte.ts。 */
+  const picker = new AiImagePicker();
 
   let prompt = $state('');
   let mode = $state<AiMode>('api');
@@ -64,8 +64,7 @@
   let parsing = $state(false);
   let copying = $state(false);
   let copyState = $state<'idle' | 'copied'>('idle');
-  let images = $state<{ id: number; name: string; dataUrl: string }[]>([]);
-  let fileInput = $state<HTMLInputElement | null>(null);
+
   let lastOpen = false;
 
   /**
@@ -109,7 +108,7 @@
       generating = false;
       parsing = false;
       copying = false;
-      images = [];
+      picker.clear();
       void (async () => {
         const restored = (await loadSavedMode()) ?? fallback;
         // 用户可能在取偏好期间已经手动切了通道，此时不要覆盖。
@@ -182,107 +181,6 @@
     }
   }
 
-  function priorityText(priority: Priority): string {
-    return priority === 'high' ? '高' : priority === 'mid' ? '中' : '低';
-  }
-
-  function fieldLabel(field: string): string {
-    const map: Record<string, string> = {
-      title: '标题',
-      notes: '备注',
-      start_at: '开始时间',
-      startAt: '开始时间',
-      due_at: '截止时间',
-      dueAt: '截止时间',
-      remind_at: '提醒时间',
-      remindAt: '提醒时间',
-      priority: '优先级',
-      list_id: '清单',
-      listId: '清单',
-      status: '状态'
-    };
-    return map[field] ?? field;
-  }
-
-  function displayPatch(field: string, value: unknown): string {
-    if (value === null || value === undefined) return '清空';
-    if (field === 'priority') return priorityText(value as Priority);
-    if (/^(start_at|startAt)$/.test(field)) {
-      // 开始时间不能用截止文案渲染，否则「今天 09:00 截止」会把用户看到的字段也带偏。
-      return typeof value === 'string' ? formatStartShort(value) : String(value);
-    }
-    if (/^(due_at|remind_at|dueAt|remindAt)$/.test(field)) {
-      return typeof value === 'string' ? formatDueShort(value) : String(value);
-    }
-    if (field === 'status') return value === 'done' ? '已完成' : '未完成';
-    if (field === 'list_id' || field === 'listId') return store.listName(String(value));
-    return String(value);
-  }
-
-  function viewOf(op: AiOperation): { kind: string; title: string; detail: string; danger?: boolean } {
-    switch (op.op) {
-      case 'create_task': {
-        const parts = [
-          store.listName(op.listId),
-          priorityText(op.priority),
-          op.dueAt ? formatDueShort(op.dueAt) : '',
-          op.tagIds.map((id) => `#${store.tagName(id)}`).join(' '),
-          op.subtasks.length ? `${op.subtasks.length} 个子任务` : ''
-        ].filter(Boolean);
-        return { kind: '新建任务', title: op.title, detail: parts.join(' · ') };
-      }
-      case 'update_fields': {
-        const changes = Object.entries(op.patch)
-          .map(([key, value]) => `${fieldLabel(key)} → ${displayPatch(key, value)}`)
-          .join('；');
-        const cleared = op.clearFields.length
-          ? `；清空 ${op.clearFields.map(fieldLabel).join('、')}`
-          : '';
-        return {
-          kind: '修改任务',
-          title: store.taskById(op.taskId)?.title ?? op.taskId,
-          detail: changes + cleared,
-          danger: 'status' in op.patch
-        };
-      }
-      case 'add_subtasks':
-        return {
-          kind: '添加子任务',
-          title: store.taskById(op.taskId)?.title ?? op.taskId,
-          detail: op.subtasks.join('、')
-        };
-      case 'set_subtask_done':
-        return {
-          kind: op.done ? '完成子任务' : '恢复子任务',
-          title: store.taskById(op.taskId)?.title ?? op.taskId,
-          detail: op.subtaskId
-        };
-      case 'add_tags':
-      case 'remove_tags':
-        return {
-          kind: op.op === 'add_tags' ? '添加标签' : '移除标签',
-          title: store.taskById(op.taskId)?.title ?? op.taskId,
-          detail: op.tagIds.map((id) => `#${store.tagName(id)}`).join(' ')
-        };
-      case 'set_status':
-        return {
-          kind: '改完成状态',
-          title: store.taskById(op.taskId)?.title ?? op.taskId,
-          detail: op.status === 'done' ? '标记为已完成' : '恢复为待办',
-          danger: true
-        };
-      case 'delete_task':
-        return {
-          kind: '删除任务',
-          title: store.taskById(op.taskId)?.title ?? op.taskId,
-          detail: '删除后可通过历史撤销',
-          danger: true
-        };
-      default:
-        return { kind: '未知操作', title: '', detail: '' };
-    }
-  }
-
   function applyResponse(response: AiIntentResponse): void {
     if (!response.operations.length) {
       parseError = '没有解析到可执行的操作';
@@ -316,7 +214,7 @@
         ? await ipc.aiPlan(
             prompt,
             store.activeWorkspaceId,
-            images.map((item) => item.dataUrl)
+            picker.images.map((item) => item.dataUrl)
           )
         : previewIntent(prompt);
       applyResponse(response);
@@ -458,80 +356,6 @@
     store.settingsOpen = true;
   }
 
-  /* ---------------------------- 图片输入 ---------------------------- */
-
-  function pickImages(): void {
-    if (!store.settings.aiImageInput) {
-      store.showToast('图片输入已在设置中关闭', 'info');
-      return;
-    }
-    fileInput?.click();
-  }
-
-  async function onFiles(event: Event): Promise<void> {
-    const input = event.currentTarget as HTMLInputElement;
-    if (input.files) await addFiles(Array.from(input.files));
-    input.value = '';
-  }
-
-  async function addFiles(files: File[]): Promise<void> {
-    for (const file of files) {
-      if (images.length >= MAX_IMAGES) {
-        store.showToast(`最多添加 ${MAX_IMAGES} 张图片`, 'error');
-        break;
-      }
-      if (!file.type.startsWith('image/')) continue;
-      const dataUrl = await compress(file);
-      if (!dataUrl) {
-        store.showToast('图片过大或无法读取，请换一张', 'error');
-        continue;
-      }
-      images = [
-        ...images,
-        { id: Date.now() + Math.random(), name: file.name || '粘贴的图片', dataUrl }
-      ];
-    }
-  }
-
-  async function compress(file: File): Promise<string | null> {
-    try {
-      const bitmap = await createImageBitmap(file);
-      const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      const context = canvas.getContext('2d');
-      if (!context) return null;
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close?.();
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, 'image/jpeg', 0.85)
-      );
-      if (!blob || blob.size > MAX_IMAGE_BYTES) return null;
-      return await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
-    } catch {
-      return null;
-    }
-  }
-
-  function removeImage(id: number): void {
-    images = images.filter((item) => item.id !== id);
-  }
-
-  function handlePaste(event: ClipboardEvent): void {
-    if (!store.aiOpen) return;
-    const files = Array.from(event.clipboardData?.files ?? []);
-    if (files.length) {
-      event.preventDefault();
-      void addFiles(files);
-    }
-  }
-
   /* -------------------------- 浏览器预览 -------------------------- */
 
   function previewIntent(text: string): AiIntentResponse {
@@ -564,7 +388,7 @@
     class="modal-backdrop"
     role="presentation"
     onclick={(event) => event.target === event.currentTarget && close()}
-    onpaste={handlePaste}
+    onpaste={(event) => picker.handlePaste(event)}
   >
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ai-title">
       <div class="modal-head">
@@ -621,13 +445,13 @@
 
           {#if mode === 'api'}
             <div class="image-row">
-              <button class="btn" onclick={pickImages}>
+              <button class="btn" onclick={() => picker.pick()}>
                 <Image size="13" />
                 添加图片
               </button>
               <span class="image-hint">
                 {store.settings.aiImageInput
-                  ? `最多 ${MAX_IMAGES} 张，单张不超过 5MB；只发送给你配置的模型端点。`
+                  ? `最多 ${picker.maxImages} 张，单张不超过 5MB；只发送给你配置的模型端点。`
                   : '图片输入已在设置中关闭。'}
               </span>
               <input
@@ -635,17 +459,17 @@
                 type="file"
                 accept="image/*"
                 multiple
-                bind:this={fileInput}
-                onchange={onFiles}
+                bind:this={picker.input}
+                onchange={(event) => picker.onFiles(event)}
               />
             </div>
 
-            {#if images.length > 0}
+            {#if picker.images.length > 0}
               <div class="thumbs">
-                {#each images as image (image.id)}
+                {#each picker.images as image (image.id)}
                   <div class="thumb">
                     <img src={image.dataUrl} alt={image.name} />
-                    <button class="thumb-remove" aria-label="移除图片" onclick={() => removeImage(image.id)}>
+                    <button class="thumb-remove" aria-label="移除图片" onclick={() => picker.remove(image.id)}>
                       <X size="10" />
                     </button>
                   </div>

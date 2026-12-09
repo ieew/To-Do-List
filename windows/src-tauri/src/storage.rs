@@ -451,15 +451,26 @@ pub fn mark_op_rejected(conn: &Connection, op_id: &str, error: &str) -> Result<(
     Ok(())
 }
 
+/// 读取 meta 值。**只有 `KeyNotFound` 才返回 None**。
+///
+/// 签名保留 `Option` 是为了不牵动数十处调用点，但读取失败不再静默：
+/// 早先 `.optional().ok().flatten()` 把任何错误（库损坏、IO 失败、schema 不符）
+/// 都压成 None，于是「读失败」被当成「没登录」「游标为 0」，前者表现为静默登出、
+/// 后者表现为全量重拉。现在至少会在日志里留下痕迹，便于定位。
+/// TODO(windows): 待有可编译环境时改为 `Result<Option<String>>` 彻底区分两者。
 pub fn meta_get(conn: &Connection, key: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT value FROM meta WHERE key = ?1",
-        params![key],
-        |row| row.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
+    match conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |row| {
+            row.get(0)
+        })
+        .optional()
+    {
+        Ok(value) => value,
+        Err(error) => {
+            crate::logging::error("storage", format!("读取 meta[{key}] 失败: {error}"));
+            None
+        }
+    }
 }
 
 pub fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
@@ -594,15 +605,25 @@ pub fn next_hlc(conn: &Connection) -> Result<Hlc> {
     })
 }
 
+/// 读取偏好值。语义同 [`meta_get`]：只有 `KeyNotFound` 才算 None，其余错误必留日志。
+/// 这里的静默后果比 meta 更重 —— `is_expired` 与 `load_session` 都建立在它之上，
+/// 一次读失败会被解读成「登录已过期」，把用户悄悄登出。
+/// TODO(windows): 待有可编译环境时改为 `Result<Option<String>>`。
 pub fn pref_get(conn: &Connection, key: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT value_json FROM preferences WHERE key = ?1",
-        params![key],
-        |row| row.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
+    match conn
+        .query_row(
+            "SELECT value_json FROM preferences WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+    {
+        Ok(value) => value,
+        Err(error) => {
+            crate::logging::error("storage", format!("读取 pref[{key}] 失败: {error}"));
+            None
+        }
+    }
 }
 
 pub fn pref_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
@@ -1449,6 +1470,32 @@ mod tests {
                 .map(|item| item.name.clone())
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// 被拒 op 改回 pending 后，增量查询取不回它们 —— 这正是 `retry_rejected`
+    /// 必须整体失效投影缓存的原因：水位统计的是全表，不会因行状态变化而回退。
+    #[test]
+    fn retry_rejected_is_invisible_to_incremental_load() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        seed_test_workspace(&conn);
+
+        let ops = load_all_ops(&conn).expect("读取 op 失败");
+        let target = ops.first().expect("种子 op 为空").op_id.clone();
+        mark_op_rejected(&conn, &target, "forbidden: 测试").expect("标记失败");
+
+        // 模拟「已同步到当前水位」后重试被拒 op。
+        let watermark = max_op_rowid(&conn).expect("水位失败");
+        assert_eq!(retry_rejected(&conn).expect("重试失败"), 1);
+
+        // 行状态已改回 pending，但增量查询仍取不到：水位没有也不会回退。
+        assert_eq!(max_op_rowid(&conn).expect("水位失败"), watermark);
+        let incremental = load_ops_after(&conn, watermark).expect("增量读取失败");
+        assert!(incremental.is_empty(), "增量查询取回了被重试的 op，缓存失效逻辑可以省掉");
+
+        // 全量读取能看到它，说明数据没丢，只是必须靠缓存失效重新投影。
+        let all = load_ops(&conn).expect("读取 op 失败");
+        assert_eq!(all.len(), ops.len());
     }
 
     #[test]

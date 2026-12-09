@@ -2,8 +2,6 @@ package com.todo.android.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.data.repository.OpRepository
 import com.todo.android.core.ai.AiKeyStore
@@ -20,8 +18,6 @@ import com.todo.android.core.dsh.DshStatus
 import com.todo.android.core.network.ApiResult
 import com.todo.android.core.network.BaseUrl
 import com.todo.android.core.network.ServerConfig
-import com.todo.android.core.network.api.AuthApi
-import com.todo.android.core.network.apiCall
 import com.todo.android.core.network.session.SessionManager
 import com.todo.android.core.reminder.KeepAliveManager
 import com.todo.android.core.reminder.KeepAliveStats
@@ -44,7 +40,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
@@ -81,11 +76,10 @@ class SettingsViewModel @Inject constructor(
     private val backupService: BackupService,
     private val repository: OpRepository,
     private val serverConfig: ServerConfig,
-    private val authApi: AuthApi,
+
     private val sessionManager: SessionManager,
     private val dshManager: DshManager,
-    private val json: Json,
-    @ApplicationContext private val context: Context,
+
 ) : ViewModel() {
     private val local = MutableStateFlow(LocalState())
     private val aiKeyConfigured = MutableStateFlow(false)
@@ -194,8 +188,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun databaseSizeText(): String {
-        val name = com.todo.android.core.data.db.TodoDatabase.NAME
-        val bytes = context.getDatabasePath(name).length() + context.getDatabasePath("$name-wal").length()
+        val bytes = repository.databaseSizeBytes()
         return when {
             bytes >= 1024 * 1024 -> String.format("%.1f MB", bytes / 1024.0 / 1024.0)
             else -> String.format("%.0f KB", bytes / 1024.0)
@@ -253,7 +246,7 @@ class SettingsViewModel @Inject constructor(
     fun testConnection() {
         viewModelScope.launch {
             local.value = local.value.copy(busy = true)
-            val result = apiCall(json) { authApi.health() }
+            val result = accountManager.checkHealth()
             local.value = local.value.copy(
                 busy = false,
                 toast = when (result) {
@@ -368,12 +361,22 @@ class SettingsViewModel @Inject constructor(
         local.value = local.value.copy(switchPreview = null, toast = "已取消切换，本地数据未改动")
     }
 
-    /** 确认框里的「先导出备份」：不切换账号，只落盘一份当前库。 */
+    /**
+     * 确认框里的「先导出备份」：不切换账号，只落盘一份当前库。
+     *
+     * 失败必须明确说失败。这里曾经把条件写反：`path == null`（备份失败）时提示
+     * 「已导出备份」，成功时才显示路径——用户会以为已经备份好，接着确认切换账号，
+     * 而清库并不依赖这次导出，数据就这么没了。
+     */
     fun exportBackupBeforeSwitch() {
         viewModelScope.launch {
             val path = accountManager.exportBackup()
             local.value = local.value.copy(
-                toast = if (path == null) "已导出备份" else "已导出备份：$path",
+                toast = if (path == null) {
+                    "备份失败，请清理存储空间后重试（切换账号前必须先备份成功）"
+                } else {
+                    "已导出备份：$path"
+                },
             )
         }
     }

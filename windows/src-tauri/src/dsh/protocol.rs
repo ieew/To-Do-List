@@ -102,14 +102,6 @@ pub fn clip_text(payload: &Value) -> Option<String> {
     }
 }
 
-pub fn clip_fp(payload: &Value) -> String {
-    payload
-        .as_object()
-        .and_then(|map| map.get("fp"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
 
 /// 客户端指纹：只用于抑制「远端写入 → 又被本机当成新复制上传」的回流。
 /// 不要求跨进程稳定，服务端也只透传。

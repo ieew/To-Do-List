@@ -5,7 +5,9 @@ import json
 
 
 def encode(value) -> str:
-    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return json.dumps(
+        value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
 
 
 def digest(value) -> str:
@@ -22,7 +24,8 @@ async def permission_epoch(conn, user_id):
     async with conn.execute(
         """SELECT m.workspace_id, m.role,
           COALESCE((SELECT MAX(o.seq) FROM op_log o
-            WHERE o.entity_type = 'membership' AND o.entity_id = m.workspace_id || ':' || m.user_id), 0),
+            WHERE o.entity_type = 'membership'
+              AND o.entity_id = m.workspace_id || ':' || m.user_id), 0),
           COALESCE((SELECT MAX(o.seq) FROM op_log o WHERE o.workspace_id = m.workspace_id
             AND o.entity_type = 'workspace' AND o.field = '__deleted'), 0)
           FROM memberships m JOIN workspaces w ON w.workspace_id = m.workspace_id

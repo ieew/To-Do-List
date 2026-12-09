@@ -233,12 +233,3 @@ fun CardContainer(
     }
 }
 
-@Composable
-fun VerticalDivider(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .width(1.dp)
-            .height(16.dp)
-            .background(TodoTheme.colors.border),
-    )
-}

@@ -21,6 +21,19 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric 会在 user.home 下建下载锁文件；沙箱环境里默认 HOME 只读，
+            // 指到可写目录避免 "Couldn't create lock file" 直接把测试判失败。
+            it.systemProperty("user.home", System.getenv("TODO_TEST_HOME") ?: System.getProperty("user.home"))
+        }
+    }
+
+    // 把导出的 schema 当成测试 assets，供 MigrationTestHelper 逐版本校验。
+    // 不加这段它只会在 androidTest 里找 assets，Robolectric 单测读不到历史 schema。
+    sourceSets {
+        getByName("test") {
+            assets.srcDir("$projectDir/schemas")
+        }
     }
 }
 
@@ -44,6 +57,8 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
+    // 迁移测试：Room 的 MigrationTestHelper 需要历史 schema（core/data/schemas）做逐版本校验
+    testImplementation(libs.androidx.room.testing)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
 }

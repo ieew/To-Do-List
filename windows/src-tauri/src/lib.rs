@@ -45,6 +45,11 @@ pub struct AppState {
     pub reminder_wake: tokio::sync::Notify,
     /// 按 workspace 缓存的增量投影状态；被拒 op 或清库时整体失效。
     pub projection_cache: Mutex<HashMap<String, core_domain::ProjectionCache>>,
+    /// 缓存失效标记。**必须无锁置位**：`clear_projection_cache` 的调用点大多已持有
+    /// `db` 锁（同步结果落库、换账号清库），若在这里抢 `projection_cache` 锁就会与
+    /// `build_projection_cached`（缓存 → 数据库）构成反序死锁。清空动作改由下次
+    /// 构建时在持缓存锁的前提下完成。
+    pub projection_dirty: AtomicBool,
     /// 托盘「退出」置位后，关闭窗口不再拦成隐藏。
     pub quitting: AtomicBool,
     /// dsh 推送/剪贴板通道的运行时状态与唤醒信号。
@@ -53,10 +58,19 @@ pub struct AppState {
 
 impl AppState {
     /// 被拒 op 或清库后整体失效缓存：这两类变化无法用「追加 op」表达。
+    ///
+    /// 只置标记、不碰锁 —— 调用点普遍已持有 `db` 锁，这里一旦阻塞式抢缓存锁就会
+    /// 与 `build_projection_cached` 的「缓存 → 数据库」顺序构成反序死锁。
+    /// 实际清空推迟到下次构建，由 `take_projection_dirty` 在持锁状态下消费。
     pub fn clear_projection_cache(&self) {
-        if let Ok(mut cache) = self.projection_cache.lock() {
-            cache.clear();
-        }
+        self.projection_dirty
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 消费失效标记；返回 true 表示调用方需要先清空缓存。
+    pub fn take_projection_dirty(&self) -> bool {
+        self.projection_dirty
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -357,6 +371,7 @@ pub fn run() {
                 sync: sync_state,
                 reminder_wake: tokio::sync::Notify::new(),
                 projection_cache: Mutex::new(HashMap::new()),
+                projection_dirty: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
             });
 

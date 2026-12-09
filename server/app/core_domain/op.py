@@ -5,16 +5,12 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from app.core_domain.errors import OpRejected
 from app.core_domain.hlc import Hlc, OpKey, op_key
-
-ENTITY_TYPES = frozenset({"workspace", "list", "tag", "task", "membership", "user"})
-OPERATIONS = frozenset({"set", "add", "remove"})
-SOURCES = frozenset({"human", "ai", "import", "system"})
 
 SUBTASK_KINDS = frozenset({"text", "done", "order"})
 
@@ -76,7 +72,6 @@ _EDITOR_MUTABLE_LIST_FIELDS = frozenset({"name", "color", "order"})
 _EDITOR_MUTABLE_TAG_FIELDS = frozenset({"name", "bg", "fg", "show_in_sidebar"})
 
 _SUBTASK_RULES = {"text": "subtask_text", "done": "bool", "order": "number"}
-
 
 @dataclass(slots=True)
 class Op:
@@ -150,22 +145,11 @@ class Op:
             received_at=data.get("received_at"),
         )
 
-
-@dataclass(slots=True)
-class RejectedOp:
-    op_id: str
-    code: str
-    message: str
-    server_hlc: dict[str, Any] | None = field(default=None)
-
-
 def is_collection_field(entity_type: str, field_name: str) -> bool:
     return field_name in _COLLECTIONS.get(entity_type, frozenset())
 
-
 def is_subtask_field(field_name: str) -> bool:
     return field_name.startswith("__subtask:")
-
 
 def parse_subtask_field(field_name: str) -> tuple[str, str] | None:
     """解析 `__subtask:<subtask_id>:<kind>`；非法格式返回 None。"""
@@ -177,7 +161,6 @@ def parse_subtask_field(field_name: str) -> tuple[str, str] | None:
         return None
     return subtask_id, kind
 
-
 def editor_can_write(entity_type: str, field_name: str) -> bool:
     if entity_type == "task":
         return True
@@ -186,7 +169,6 @@ def editor_can_write(entity_type: str, field_name: str) -> bool:
     if entity_type == "tag":
         return field_name in _EDITOR_MUTABLE_TAG_FIELDS
     return False
-
 
 def validate_semantics(
     op: Op,
@@ -229,7 +211,6 @@ def validate_semantics(
 
     if field_name == "list_id" and list_exists is not None and not list_exists(str(op.value)):
         raise OpRejected("unknown_list")
-
 
 def _check_value(kind: str, value: Any, op: Op) -> None:
     if kind == "rfc3339":
@@ -292,10 +273,8 @@ def _check_value(kind: str, value: Any, op: Op) -> None:
     else:  # pragma: no cover - 规则表与实现保持同步
         raise OpRejected("invalid_value", message=f"未支持的值域类型: {kind}")
 
-
 def _is_id(value: Any, max_len: int) -> bool:
     return isinstance(value, str) and 1 <= len(value) <= max_len
-
 
 def _is_bounded_str(value: Any, min_len: int, max_len: int, *, strip: bool = False) -> bool:
     if not isinstance(value, str):
@@ -303,12 +282,10 @@ def _is_bounded_str(value: Any, min_len: int, max_len: int, *, strip: bool = Fal
     text = value.strip() if strip else value
     return min_len <= len(text) <= max_len
 
-
 def _is_number(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     return math.isfinite(value) and abs(value) <= 1_000_000_000
-
 
 def _is_rfc3339(value: Any) -> bool:
     if not isinstance(value, str) or not 1 <= len(value) <= 64:
@@ -318,7 +295,6 @@ def _is_rfc3339(value: Any) -> bool:
     except ValueError:
         return False
     return parsed.tzinfo is not None
-
 
 def canonical_json(value: Any) -> str:
     """用于集合元素与审计字段的稳定序列化，与 serde_json 紧凑输出对齐。"""

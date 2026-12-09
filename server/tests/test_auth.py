@@ -147,13 +147,17 @@ async def test_windows_refresh_retry_survives_restart(settings, monkeypatch) -> 
         assert recovered["refresh_expires_at"] == rotated["refresh_expires_at"]
         assert recovered["access_expires_at"] > clock
 
-        next_request = {**request, "refresh_token": recovered["refresh_token"], "retry_id": "b" * 32}
+        next_request = {
+            **request, "refresh_token": recovered["refresh_token"], "retry_id": "b" * 32,
+        }
         assert (await client.post("/v1/auth/refresh", json=next_request)).status_code == 200
         # 旧的同一请求不能再取回已轮换的令牌，也不会吊销当前会话。
         assert (await client.post("/v1/auth/refresh", json=request)).status_code == 401
         assert (await client.post("/v1/auth/refresh", json=next_request)).status_code == 200
         # 客户端只持有旧凭据时，主动登出也必须使续期结果失效。
-        logout = await client.post("/v1/auth/logout", json={"refresh_token": request["refresh_token"]})
+        logout = await client.post(
+            "/v1/auth/logout", json={"refresh_token": request["refresh_token"]}
+        )
         assert logout.status_code == 204
         assert (await client.post("/v1/auth/refresh", json=next_request)).status_code == 401
 

@@ -15,8 +15,10 @@ android {
 }
 
 dependencies {
-    api(project(":core:data"))
+    implementation(project(":core:data"))
+    implementation(project(":core:domain"))
     implementation(project(":core:dsh"))
+    implementation(project(":core:network"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

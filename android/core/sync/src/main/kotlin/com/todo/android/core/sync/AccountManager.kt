@@ -1,5 +1,6 @@
 package com.todo.android.core.sync
 
+import com.todo.android.core.data.repository.BackupRequiredException
 import com.todo.android.core.data.repository.ResetResult
 import com.todo.android.core.data.repository.OpRepository
 import com.todo.android.core.data.settings.SettingsStore
@@ -124,9 +125,21 @@ class AccountManager @Inject constructor(
                     retryable = false,
                 ),
             )
+        // 备份失败会抛 BackupRequiredException：此时绝不能往下走——服务器地址、会话、
+        // 本地库任何一项都不该变。所以先清库（内部先备份），成功了再切地址。
+        val reset = try {
+            repository.resetForAccount(pending.accountKey)
+        } catch (e: BackupRequiredException) {
+            return LoginOutcome.Failure(
+                ApiFailure(
+                    code = "backup_failed",
+                    message = e.message ?: "无法备份本地数据库，已取消切换账号",
+                    retryable = false,
+                ),
+            )
+        }
         pendingSwitch = null
         serverConfig.update(pending.serverUrl)
-        val reset = repository.resetForAccount(pending.accountKey)
         bindSession(pending.user, pending.tokens, pending.deviceId, pending.activeWorkspaceId, pending.accountKey)
         return LoginOutcome.Success(reset)
     }
@@ -153,6 +166,15 @@ class AccountManager @Inject constructor(
 
     /** 启动时恢复登录态：有可用令牌才算已登录（被判定失效的会话只是「登录过期」）。 */
     suspend fun restore(): Boolean = sessionManager.load()?.hasCredentials == true
+
+    /** 健康检查快照：收成同步层自己的小类型，免得 UI 为了打一次 /health 就认识 AuthApi。 */
+    data class HealthSnapshot(val status: String, val dbSeq: Long)
+
+    /** 打 `/v1/health`：设置页「测试连接」用它区分「连不上」与「配置不对」。 */
+    suspend fun checkHealth(): ApiResult<HealthSnapshot> = apiCall(json) {
+        val response = authApi.health()
+        HealthSnapshot(response.status, response.dbSeq)
+    }
 
     /**
      * 凭证已校验：判断是否需要换账号。
@@ -191,7 +213,19 @@ class AccountManager @Inject constructor(
                 ),
             )
         }
-        val reset = repository.resetForAccount(accountKey)
+        // 走到这里说明本地没有待推送的修改（pending == 0），但 op_log 仍可能有已同步数据，
+        // resetForAccount 内部照旧先备份；备份失败同样要中止，不能把本地库清成空的。
+        val reset = try {
+            repository.resetForAccount(accountKey)
+        } catch (e: BackupRequiredException) {
+            return LoginOutcome.Failure(
+                ApiFailure(
+                    code = "backup_failed",
+                    message = e.message ?: "无法备份本地数据库，已取消切换账号",
+                    retryable = false,
+                ),
+            )
+        }
         bindSession(user, tokens, deviceId, activeWorkspaceId, accountKey)
         return LoginOutcome.Success(reset)
     }

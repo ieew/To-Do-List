@@ -123,7 +123,15 @@ data class DshInboxEntity(
     @ColumnInfo(name = "displayed_at") val displayedAt: Long? = null,
     /** shown / skipped / failed；null 表示还没尝试过。 */
     @ColumnInfo(name = "display_result") val displayResult: String? = null,
-    @ColumnInfo(name = "attempts") val attempts: Int = 0,
+    /**
+     * 展示尝试次数。
+     *
+     * [defaultValue] 不是冗余：v2→v3 迁移里这条列写的是 `INTEGER NOT NULL DEFAULT 0`，
+     * 而 Room 迁移后会比对 TableInfo 的默认值。实体这里不声明的话导出 schema 就没有
+     * defaultValue，老用户升级时校验失败直接崩溃——全新安装却复现不出来。
+     * 三处（实体 / 迁移 SQL / 导出的 schema JSON）必须一致，改一处就要重新导出 schema。
+     */
+    @ColumnInfo(name = "attempts", defaultValue = "0") val attempts: Int = 0,
     /** 超过这个时刻还没展示就只记账不弹（避免开机补显一堆旧通知）。 */
     @ColumnInfo(name = "expires_at") val expiresAt: Long,
 )

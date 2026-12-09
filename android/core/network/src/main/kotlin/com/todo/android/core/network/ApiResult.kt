@@ -1,6 +1,5 @@
 package com.todo.android.core.network
 
-import com.todo.android.core.domain.DomainError
 import com.todo.android.core.network.wire.ApiErrorEnvelope
 import com.todo.android.core.network.wire.WireHlc
 import java.io.IOException
@@ -16,9 +15,7 @@ data class ApiFailure(
     val httpStatus: Int = 0,
     val details: kotlinx.serialization.json.JsonElement? = null,
     val recoveryConflicts: com.todo.android.core.network.wire.RecoveryConflicts? = null,
-) {
-    fun toDomainError(): DomainError = DomainError.fromCode(code, message)
-}
+)
 
 sealed interface ApiResult<out T> {
     data class Success<T>(val value: T) : ApiResult<T>

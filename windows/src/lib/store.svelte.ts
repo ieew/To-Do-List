@@ -12,6 +12,30 @@ import {
 } from './demo-data';
 import { errorMessage, ipc, isTauri } from './ipc';
 import { taskCategoryOptions, taskCategorySelection, taskTagOptions } from './task-options';
+import {
+  ALL_LIST_ID,
+  categoryTags,
+  countForList,
+  countForTag,
+  doneWindowDays,
+  groups,
+  hasScopedTasks,
+  listNameOf,
+  progress,
+  rangeTasks,
+  scopedTasks,
+  searchResults,
+  sidebarTags,
+  stickyTasks,
+  todayListIdOf,
+  todayRemaining,
+  todayTasks,
+  userTags,
+  viewTasks,
+  type SelectorContext
+} from './selectors';
+
+export { ALL_LIST_ID };
 import type {
   AiOperation,
   AiPlanItem,
@@ -58,8 +82,6 @@ import {
 } from './utils';
 
 /** 虚拟清单「全部」的 id：仅存在于前端，不写入 Rust 投影与 op_log。 */
-export const ALL_LIST_ID = 'all';
-
 function emptySyncState(): SyncStateDto {
   return {
     status: 'signed_out',
@@ -456,7 +478,7 @@ class TodoStore {
   }
 
   get todayListId(): string {
-    return this.lists.find((list) => list.smart)?.id ?? this.lists[0]?.id ?? 'today';
+    return todayListIdOf(this.lists);
   }
 
   taskById(id: string | null): Task | undefined {
@@ -473,7 +495,7 @@ class TodoStore {
   }
 
   listName(id: string): string {
-    return this.listById(id)?.name ?? '未分类';
+    return listNameOf(this.lists, id);
   }
 
   tagById(id: string): Tag | undefined {
@@ -488,228 +510,87 @@ class TodoStore {
     return `#${this.tagName(id)}`;
   }
 
-  /**
-   * 已完成分组的可见时间窗口（本地自然日）：
-   * 今天清单=3 天、全部清单=不限（null）、普通清单与标签=7 天。
-   */
+  /** 派生视图计算都在 lib/selectors.ts；这里只做转发，组件调用方式不变。 */
+  private get selectorContext(): SelectorContext {
+    return {
+      tasks: this.tasks,
+      lists: this.lists,
+      tags: this.tags,
+      activeListId: this.activeListId,
+      activeTagId: this.activeTagId,
+      search: this.search,
+      doneLimit: this.doneLimit,
+      statsRange: this.statsRange,
+      view: this.view,
+      now: this.currentTime
+    };
+  }
+
   get doneWindowDays(): number | null {
-    if (this.activeTagId) return 7;
-    if (this.activeListId === this.allListId) return null;
-    if (this.activeListId === this.todayListId) return 3;
-    return 7;
+    return doneWindowDays(this.selectorContext);
   }
 
   countForList(id: string): number {
-    if (id === this.todayListId) {
-      return this.todayTasks.filter((task) => task.status === 'todo').length;
-    }
-    if (id === this.allListId) {
-      return this.tasks.filter((task) => task.status === 'todo').length;
-    }
-    return this.tasks.filter(
-      (task) =>
-        task.status === 'todo' &&
-        (task.listId === id || task.categoryIds.includes(id))
-    ).length;
+    return countForList(this.selectorContext, id);
   }
 
   countForTag(id: string): number {
-    return this.tasks.filter(
-      (task) =>
-        task.status === 'todo' &&
-        (task.tagIds.includes(id) || task.categoryIds.includes(id))
-    ).length;
+    return countForTag(this.selectorContext, id);
   }
 
-  /** 系统级分类（由清单派生），用于任务详情与快速新建的分类多选。 */
+  /** 系统级分类（由清单派生）。 */
   get categoryTags(): Tag[] {
-    return taskCategoryOptions(this.lists, this.tags);
+    return categoryTags(this.selectorContext);
   }
 
-  /** 用户附加标签，标签管理界面只允许操作这一组。 */
+  /** 用户附加标签（标签管理界面只操作这一组）。 */
   get userTags(): Tag[] {
-    return taskTagOptions(this.tags);
+    return userTags(this.selectorContext);
   }
 
   get sidebarTags(): Tag[] {
-    return this.userTags.filter((tag) => tag.showInSidebar);
+    return sidebarTags(this.selectorContext);
   }
 
   get scopedTasks(): Task[] {
-    let base = this.tasks;
-    if (this.activeListId !== this.todayListId && this.activeListId !== this.allListId) {
-      base = base.filter(
-        (task) => task.listId === this.activeListId || task.categoryIds.includes(this.activeListId)
-      );
-    }
-    if (this.activeTagId) {
-      base = base.filter(
-        (task) =>
-          task.tagIds.includes(this.activeTagId as string) ||
-          task.categoryIds.includes(this.activeTagId as string)
-      );
-    }
-    return [...base].sort((a, b) => a.order - b.order);
+    return scopedTasks(this.selectorContext);
   }
 
-  /**
-   * 当前选择范围下的可见任务：日历、统计与进度共用。
-   * 选中「今天」时只保留已到开始时间的任务；普通清单、标签与「全部」不做开始时间过滤。
-   */
   get viewTasks(): Task[] {
-    const base = this.scopedTasks;
-    if (this.activeListId === this.todayListId && !this.activeTagId) {
-      const baseTime = this.currentTime;
-      return base.filter((task) => hasStarted(task, baseTime));
-    }
-    return base;
+    return viewTasks(this.selectorContext);
   }
 
-  /**
-   * 统计视图的时间范围过滤：按截止时间落在窗口内。
-   * 没有截止时间的任务只在「全部」范围出现；过期任务看 dueAt 是否在窗口内。
-   */
   get rangeTasks(): Task[] {
-    const scope = this.viewTasks;
-    if (this.statsRange === 'all') return scope;
-
-    const base = this.currentTime;
-    const start = new Date(base);
-    let end: Date;
-
-    if (this.statsRange === 'week') {
-      const offset = (start.getDay() + 6) % 7;
-      start.setDate(start.getDate() - offset);
-      start.setHours(0, 0, 0, 0);
-      end = new Date(start);
-      end.setDate(end.getDate() + 7);
-    } else if (this.statsRange === 'month') {
-      start.setDate(1);
-      start.setHours(0, 0, 0, 0);
-      end = new Date(start.getFullYear(), start.getMonth() + 1, 1);
-    } else {
-      start.setHours(0, 0, 0, 0);
-      start.setDate(start.getDate() - 29);
-      end = new Date(start);
-      end.setDate(end.getDate() + 30);
-    }
-
-    const from = start.getTime();
-    const to = end.getTime();
-    return scope.filter((task) => {
-      if (!task.dueAt) return false;
-      const due = new Date(task.dueAt).getTime();
-      return !Number.isNaN(due) && due >= from && due < to;
-    });
+    return rangeTasks(this.selectorContext);
   }
 
   get searchResults(): Task[] | null {
-    const query = this.search.trim().toLowerCase();
-    if (!query) return null;
-    return this.tasks
-      .filter((task) => {
-        const tagHit = task.tagIds.some((id) => this.tagName(id).toLowerCase().includes(query));
-        return (
-          task.title.toLowerCase().includes(query) ||
-          task.notes.toLowerCase().includes(query) ||
-          tagHit
-        );
-      })
-      .sort((a, b) => a.order - b.order);
+    return searchResults(this.selectorContext);
   }
 
   get groups(): TaskGroup[] {
-    const searchResults = this.searchResults;
-    if (searchResults) {
-      return [{ key: 'search', title: '搜索结果', tasks: searchResults }];
-    }
-
-    const base = this.viewTasks;
-    const baseTime = this.currentTime;
-    // 分组只看开始时间：已开始 →「今天」，未开始 →「即将到来」。
-    // 截止时间只用于行内文案与逾期高亮，不参与分组。
-    const today = base.filter((task) => task.status === 'todo' && hasStarted(task, baseTime));
-    const upcoming = base.filter(
-      (task) => task.status === 'todo' && !hasStarted(task, baseTime)
-    );
-    // 已完成按窗口收敛：今天=最近 3 天、普通清单/标签=最近 7 天、全部=全部历史；
-    // 组内按完成时间倒序，最新完成的排最前。
-    const windowDays = this.doneWindowDays;
-    const completedMs = (task: Task): number => {
-      if (!task.completedAt) return 0;
-      const ms = new Date(task.completedAt).getTime();
-      return Number.isNaN(ms) ? 0 : ms;
-    };
-    const done = base
-      .filter(
-        (task) =>
-          task.status === 'done' &&
-          (windowDays === null || isWithinLocalDays(task.completedAt, windowDays, baseTime))
-      )
-      .sort((a, b) => completedMs(b) - completedMs(a));
-
-    const groups: TaskGroup[] = [];
-    if (today.length) groups.push({ key: 'today', title: '今天', tasks: today });
-    if (upcoming.length) groups.push({ key: 'upcoming', title: '即将到来', tasks: upcoming });
-    if (done.length) groups.push({ key: 'done', title: '已完成', tasks: done });
-    return groups;
+    return groups(this.selectorContext);
   }
 
   get hasScopedTasks(): boolean {
-    return this.viewTasks.length > 0;
+    return hasScopedTasks(this.selectorContext);
   }
 
   get progress(): { done: number; total: number; pct: number } {
-    const baseTime = this.currentTime;
-    const scope = this.viewTasks;
-    // 「今日进度」只统计今天：今天未完成 + 今天完成。
-    const open = scope.filter((task) => task.status === 'todo' && hasStarted(task, baseTime));
-    const done = scope.filter(
-      (task) => task.status === 'done' && isTodayIso(task.completedAt, baseTime)
-    );
-    const total = open.length + done.length;
-    const pct = total === 0 ? 0 : Math.round((done.length / total) * 100);
-    return { done: done.length, total, pct };
+    return progress(this.selectorContext);
   }
 
-  /** 智能清单「今天」的任务：已到开始时间的未完成任务 + 今天完成的任务（便利贴使用）。 */
   get todayTasks(): Task[] {
-    const baseTime = this.currentTime;
-    return [
-      ...this.tasks.filter(
-        (task) =>
-          (task.status === 'todo' && hasStarted(task, baseTime)) ||
-          (task.status === 'done' && isTodayIso(task.completedAt, baseTime))
-      )
-    ].sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'done' ? 1 : -1;
-      return a.order - b.order;
-    });
+    return todayTasks(this.selectorContext);
   }
 
-  /**
-   * 便利贴显示的任务范围：
-   * 「今天」→ 已开始任务；「全部」→ 全部任务；普通清单按 listId 过滤。
-   */
   get stickyTasks(): Task[] {
-    if (this.activeListId === this.todayListId) return this.todayTasks;
-    if (this.activeListId === this.allListId) return this.sortedByStatus(this.tasks);
-    return this.sortedByStatus(
-      this.tasks.filter((task) => task.listId === this.activeListId)
-    );
-  }
-
-  private sortedByStatus(tasks: Task[]): Task[] {
-    return [...tasks].sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'done' ? 1 : -1;
-      return a.order - b.order;
-    });
+    return stickyTasks(this.selectorContext);
   }
 
   get todayRemaining(): Task[] {
-    return this.todayTasks.filter((task) => task.status === 'todo');
+    return todayRemaining(this.selectorContext);
   }
-
   get allListId(): string {
     return ALL_LIST_ID;
   }
@@ -2066,9 +1947,6 @@ class TodoStore {
     this.contextMenu = null;
   }
 
-  copyDraft(task: Task): Task {
-    return cloneTask(task);
-  }
 }
 
 export const store = new TodoStore();

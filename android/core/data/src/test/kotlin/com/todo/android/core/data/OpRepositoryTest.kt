@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.todo.android.core.data.db.OpSyncState
 import com.todo.android.core.data.db.TodoDatabase
+import com.todo.android.core.data.repository.BackupRequiredException
 import com.todo.android.core.data.repository.OpRepositoryImpl
 import com.todo.android.core.data.repository.PulledOp
 import com.todo.android.core.data.repository.ReauthCloudLocalChangedException
@@ -124,6 +125,23 @@ class OpRepositoryTest {
         assertEquals("https://new.example|u-2", repository.syncAccount())
         assertEquals("deviceId 跨账号稳定，否则服务端会把同一台机当成新设备", deviceBefore, repository.deviceId())
         assertEquals(0, repository.counts().pending)
+    }
+
+    /**
+     * 内存库没有落盘文件，备份走 NoDatabaseFile 分支——它**不是**失败，不许拦清库。
+     *
+     * 这条守的是三态语义的边界：曾经 `null` 同时表示「没库文件」和「备份失败」，
+     * 修成「失败就抛异常」时如果把 NoDatabaseFile 也算失败，所有首次换账号都会被误拦。
+     */
+    @Test
+    fun `没有库文件时清库照常进行`() = runBlocking {
+        repository.appendOps("ws-1") { clock ->
+            listOf(op("op-1", clock.next(), Fields.TITLE, "A"))
+        }
+        val result = repository.resetForAccount("https://new.example|u-2")
+        assertEquals("清库应当发生", 1, result.removedOps)
+        assertEquals("新账号必须记住", "https://new.example|u-2", repository.syncAccount())
+        assertEquals("op 应已清空", 0, repository.counts().pending)
     }
 
     @Test

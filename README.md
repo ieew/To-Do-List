@@ -125,18 +125,86 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 ## 文档索引
 
+> 32 份文档按「什么时候该读」分组。**只读你需要的那一组**，不要一次全读——
+> 全部读一遍约 20 万字符，是改一行代码所需上下文的几十倍。
+
+### 必读（任何改动前）
+
 | 文档 | 内容 |
 | --- | --- |
-| [`docs/server-design.md`](docs/server-design.md) / [`docs/server-protocol.md`](docs/server-protocol.md) | 服务端设计与 HTTP/MQTT 协议 |
-| [`docs/collaboration-model.md`](docs/collaboration-model.md) | 成员、角色与授权裁决 |
-| [`docs/subtask-model.md`](docs/subtask-model.md) / [`docs/reminder-and-tag-model.md`](docs/reminder-and-tag-model.md) | 子任务、提醒与标签语义 |
-| [`docs/task-time-and-scope-model.md`](docs/task-time-and-scope-model.md) | 开始时间、今天/全部、分组与联动 |
-| [`docs/ime-push-client.md`](docs/ime-push-client.md) | 输入法插件设计、provider 契约、排障 |
+| [`docs/conventions.md`](docs/conventions.md) | 四端通用约定：分层、错误、测试、CI、命名。**与其他文档冲突时以它为准** |
+| [`docs/design-tokens.md`](docs/design-tokens.md) | 颜色 / 间距 / 字号 / 圆角 / 动效，跨端一致 |
+
+### 数据模型与合并语义（改 reducer、加字段、动 op 时）
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/collaboration-model.md`](docs/collaboration-model.md) | workspace / membership / 角色与授权裁决 |
+| [`docs/subtask-model.md`](docs/subtask-model.md) | 子任务字段与合并规则 |
+| [`docs/reminder-and-tag-model.md`](docs/reminder-and-tag-model.md) | 提醒调度、标签关联 |
+| [`docs/task-time-and-scope-model.md`](docs/task-time-and-scope-model.md) | 开始时间 / 今天 / 全部 / 视图范围联动 |
+| [`docs/server-protocol.md`](docs/server-protocol.md) | HTTP / MQTT 协议与 op envelope |
+
+### 服务端（改 `server/` 时）
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/server-design.md`](docs/server-design.md) | 切片结构、单写连接模型、鉴权 |
+| [`docs/reauth-recovery-protocol.md`](docs/reauth-recovery-protocol.md) | 重新登录与云端恢复协议 |
+| [`docs/reauth-recovery-acceptance.md`](docs/reauth-recovery-acceptance.md) | 上述恢复流程的验收用例 |
+
+### Android（改 `android/` 时）
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/安卓端设计文档.md`](docs/安卓端设计文档.md) | **索引页**，按任务分发到下面 4 份 |
+| [`docs/android-core-domain-spec.md`](docs/android-core-domain-spec.md) | `core/domain` + `core/data`：硬约束、领域类型、Room Schema、事务语义 |
+| [`docs/android-sync-integration.md`](docs/android-sync-integration.md) | 同步接入：wire 映射、网络层、令牌、`runOnce`、错误映射 |
+| [`docs/android-frontend-spec.md`](docs/android-frontend-spec.md) | 模块依赖方向、状态分层、启动、Hilt、`SyncNotifier` 契约 |
+| [`docs/android-ui-spec.md`](docs/android-ui-spec.md) | 屏幕清单、各页布局、状态文案、系统行为 |
+| [`docs/android-ui-demo.html`](docs/android-ui-demo.html) | 可交互原型，视觉参考。双击打开 |
 | [`docs/android-ime-dsh-channel.md`](docs/android-ime-dsh-channel.md) | App × 输入法通道委托与提醒去重 |
-| [`docs/windows-frontend-spec.md`](docs/windows-frontend-spec.md) / [`docs/design-tokens.md`](docs/design-tokens.md) | Windows 前端规格与设计令牌 |
-| [`docs/ui-implementation-spec.md`](docs/ui-implementation-spec.md) / [`docs/ui-delivery-checklist.md`](docs/ui-delivery-checklist.md) | UI 实现规格与交付清单 |
+| [`docs/android-implementation-notes.md`](docs/android-implementation-notes.md) | 已完成 / 与规格的偏差 / 未完成。**动手前先看，避免重复讨论** |
+| [`docs/android-ui-consistency-plan.md`](docs/android-ui-consistency-plan.md) | 界面一致性整改计划 |
+
+### Windows（改 `windows/` 时）
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/windows-frontend-spec.md`](docs/windows-frontend-spec.md) | Tauri / Svelte / IPC 技术栈与状态分层 |
+| [`docs/sticky-note-spec.md`](docs/sticky-note-spec.md) | 便利贴窗口生命周期与交互 |
+| [`docs/client-sync-integration.md`](docs/client-sync-integration.md) | 客户端同步接入通用说明 |
+
+### 输入法插件（改 `ime-plugin/` 时）
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/ime-push-client.md`](docs/ime-push-client.md) | 插件设计、L0–L4 分层、消息可靠性、排障顺序 |
+| [`docs/dsh-push-reliability-design.md`](docs/dsh-push-reliability-design.md) | dsh 推送可靠性：判活、互斥、降级投递、自适应轮询 |
+| [`docs/dsh-migration-progress.md`](docs/dsh-migration-progress.md) | dsh 迁移进度记录 |
+| [`docs/dsh-handoff-prompt.md`](docs/dsh-handoff-prompt.md) | 交接提示词 |
+
+### AI 功能（改 `core/ai` 或 AI 界面时）
+
+| 文档 | 内容 |
+| --- | --- |
 | [`docs/ai-intent-contract.md`](docs/ai-intent-contract.md) | AI 意图契约 |
+| [`docs/ai-local-integration.md`](docs/ai-local-integration.md) | 本地集成：密钥、撤销、入口 |
+
+### UI 规格（跨端）
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/ui-implementation-spec.md`](docs/ui-implementation-spec.md) | 屏幕清单、组件规格、交互、文案、无障碍 |
+| [`docs/ui-delivery-checklist.md`](docs/ui-delivery-checklist.md) | 交付清单与验收标准 |
+
+### 过程与历史（一般不用读）
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/refactor-backlog.md`](docs/refactor-backlog.md) | 2026-12 全面诊断结论与重构积压。**接着做重构先读这份，不要重新扫代码** |
 | [`docs/release-2026-11-stable.md`](docs/release-2026-11-stable.md) | 稳定版 2026-11 发版说明 |
+| [`docs/archive/`](docs/archive/) | 已过时的过程稿（保留供追溯，不要当作现行规格） |
 
 ## 常用验证命令
 

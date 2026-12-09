@@ -5,6 +5,8 @@ set -euo pipefail
 
 BASE="$(cd "$(dirname "$0")/.." && pwd)"
 PAHO="$BASE/tools/lib/org.eclipse.paho.client.mqttv3-1.2.5.jar"
+# Secret 用 Android Keystore：编译期需要 android.jar 提供符号（运行时 E2E 不碰它）
+AJAR="${AJAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}"
 OUT="$BASE/build/jvm-e2e"
 REPO="$(cd "$BASE/.." && pwd)"
 SERVER="${SERVER:-$REPO/server}"
@@ -16,6 +18,7 @@ TMP="$(mktemp -d)"
 [ -x "$PY" ] || { echo "找不到服务端 venv：$PY"; exit 1; }
 [ -d "$SERVER" ] || { echo "找不到服务端目录：$SERVER"; exit 1; }
 [ -f "$PAHO" ] || { echo "缺少 Paho jar：$PAHO"; exit 1; }
+[ -f "$AJAR" ] || { echo "缺少 android.jar：$AJAR"; exit 1; }
 
 cleanup() {
   [ -n "${SPID:-}" ] && kill "$SPID" 2>/dev/null || true
@@ -60,7 +63,7 @@ echo "== javac (core + E2E) =="
 find "$BASE/src/java/com/dshkit/core" -name '*.java' > "$OUT/sources.txt"
 echo "$BASE/src/java/org/eclipse/paho/client/mqttv3/internal/NetworkModuleService.java" >> "$OUT/sources.txt"
 echo "$BASE/tools/jvmtest/E2E.java" >> "$OUT/sources.txt"
-javac -source 8 -target 8 -encoding UTF-8 -nowarn -cp "$PAHO" -d "$OUT" @"$OUT/sources.txt" \
+javac -source 8 -target 8 -encoding UTF-8 -nowarn -cp "$AJAR:$PAHO" -d "$OUT" @"$OUT/sources.txt" \
   2>&1 | grep -v 'bootstrap class path' || true
 
 echo "== run E2E =="

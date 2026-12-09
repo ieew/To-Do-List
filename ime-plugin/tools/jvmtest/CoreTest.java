@@ -106,7 +106,27 @@ public final class CoreTest {
         w.close();
         Store d = new Store(file);
         check("store.broken", d.getLong("cursor", 7) == 7);
+        // 坏文件必须留档：静默清空等于让用户重新绑定设备，事后还查不到原因。
+        File[] quarantined = dir.listFiles(new java.io.FilenameFilter() {
+            @Override
+            public boolean accept(File f, String name) {
+                return name.contains(".corrupt-");
+            }
+        });
+        check("store.broken-quarantined", quarantined != null && quarantined.length == 1);
+
+        // 原子写：成功后不留 .tmp 残骸，且内容可被重新读回。
+        File atomic = new File(dir, "atomic.json");
+        Store e = new Store(atomic);
+        e.put("k", "v1");
+        check("store.atomic-save", e.save());
+        check("store.atomic-no-tmp", !new File(atomic.getPath() + ".tmp").exists());
+        e.put("k", "v2");
+        check("store.atomic-resave", e.save());
+        check("store.atomic-reload", "v2".equals(new Store(atomic).getString("k", "")));
+
         file.delete();
+        atomic.delete();
     }
 
     // ------------------------------------------------------------ Protocol
@@ -183,16 +203,9 @@ public final class CoreTest {
         check("level.vibrate6", Levels.bucket(6) == Levels.Bucket.VIBRATE);
         check("level.alert7", Levels.bucket(7) == Levels.Bucket.ALERT);
 
-        check("level.sound-only-7", !Levels.sound(6) && Levels.sound(7));
-        check("level.vibrate-6-7",
-                !Levels.vibrate(5) && Levels.vibrate(6) && Levels.vibrate(7));
-        check("level.heads-3-to-7",
-                !Levels.headsUp(2) && Levels.headsUp(3) && Levels.headsUp(5)
-                        && Levels.headsUp(6) && Levels.headsUp(7));
-        check("level.visible-all", Levels.visible(0) && Levels.visible(1) && Levels.visible(7));
+        // 曾在此测 sound/vibrate/headsUp/visible，那四个方法已删（产品代码从不调用，
+        // 实际行为由 NotifySink 的通知通道表达）。保留 bucket 与 unimportant 的断言。
         check("level.unimportant", Levels.unimportant(0) && !Levels.unimportant(1));
-        check("level.l0-quiet",
-                !Levels.headsUp(0) && !Levels.sound(0) && !Levels.vibrate(0));
 
         Map<String, Object> withLevel = Json.obj("level", 5);
         check("level.payload", Levels.fromPayload(withLevel, 3) == 5);

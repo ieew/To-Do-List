@@ -87,6 +87,14 @@ public final class Session {
     private static final String K_REFRESH = "refresh";
     private static final String K_REFRESH_EXP = "refresh_exp";
     private static final String K_CREDENTIAL = "credential";
+    /**
+     * 应用令牌（`dshapp_`）：由待办 App 代插件申请后经 provider 转发。
+     *
+     * 插件的常态是「只有设备凭证、没有账号 token」，而服务端明确不允许设备票据调 /push，
+     * 所以「测试通知」这类需要主动推送的动作只能用它。服务端该表不过期、只可吊销，
+     * 因此插件这边不需要续期，被吊销后 App 会下发空串，届时清掉本地即可。
+     */
+    private static final String K_APP_TOKEN = "app_token";
     private static final String K_CREDENTIAL_EXP = "credential_exp";
     private static final String K_SERVER = "server";
 
@@ -116,6 +124,7 @@ public final class Session {
     private volatile long accessExp;
     private volatile String refreshToken;
     private volatile String credential;
+    private volatile String appToken;
     private volatile long credentialExp;
     private volatile HttpApi.Device device;
     private volatile Authorizer authorizer;
@@ -136,12 +145,8 @@ public final class Session {
     private volatile boolean revoked;
     private volatile long lastAuthProbeAt;
     private volatile Listener listener;
-    /** App 下发的设置快照：插件兜底展示提醒时据此判断静默/提前量。 */
-    private volatile boolean notificationsEnabled = true;
-    private volatile boolean dndEnabled;
-    private volatile String dndStart = "22:00";
-    private volatile String dndEnd = "08:00";
-    private volatile int reminderLead;
+    /** App 下发的设置快照：插件兜底展示提醒时据此判断静默/提前量。整体替换，不逐字段更新。 */
+    private volatile SessionPreferences prefs = SessionPreferences.DEFAULT;
 
     public Session(Config cfg, HttpApi api, Transport transport, Store store, Scheduler sched,
                    Log log, Applier applier, Queue queue) {
@@ -168,6 +173,7 @@ public final class Session {
         this.refreshToken = null;
         this.credential = Secret.open(store.getString(K_CREDENTIAL, null));
         this.credentialExp = store.getLong(K_CREDENTIAL_EXP, 0);
+        this.appToken = store.getString(K_APP_TOKEN, null);
         api.setServer(store.getString(K_SERVER, cfg.server));
         transport.addListener(new Transport.Listener() {
             @Override
@@ -490,7 +496,10 @@ public final class Session {
             @Override
             public void run() {
                 try {
-                    if (!ensureToken() || !ensureDevice()) {
+                    // 服务端不允许设备票据调 /push（tests/test_dsh_push.py 有断言守住这条
+                    // 边界），而插件常态只有设备凭证。所以优先用 App 代为申请并转发的应用
+                    // 令牌（Bearer）；没有再退回账号 token（老部署/CLI 调试才有）。
+                    if (!ensureDevice()) {
                         fireStatus();
                         return;
                     }
@@ -498,9 +507,24 @@ public final class Session {
                             "title", "dsh-kit 自检 L" + Levels.clamp(level),
                             "body", "收到这条说明 nudge → pull → 通知 都通了",
                             "level", Integer.valueOf(Levels.clamp(level)));
-                    api.push(access, deviceId(), "notify", payload, null);
+                    String token = appToken;
+                    if (token != null && !token.isEmpty()) {
+                        api.push(token, deviceId(), "notify", payload, null);
+                    } else if (ensureToken()) {
+                        api.push(access, deviceId(), "notify", payload, null);
+                    } else {
+                        fireStatus();
+                        return;
+                    }
                     log.i("session", "自检推送已发出");
                 } catch (HttpApi.ApiException e) {
+                    if (e.status == 401 || e.status == 403) {
+                        // 令牌被吊销或无效：清本地，下次 dsh_authorize 会重新取。
+                        // 若 App 那边也还留着，下次仍会下发同一条 —— 那时由 App 负责同步清理。
+                        appToken = null;
+                        store.put(K_APP_TOKEN, null);
+                        store.saveIfDirty();
+                    }
                     lastError = "自检推送失败：" + e.getMessage();
                     fireStatus();
                 }
@@ -706,11 +730,28 @@ public final class Session {
         if (!cred.isEmpty()) {
             saveCredential(cred, Json.lng(info, "credential_expires_at", 0));
         }
-        notificationsEnabled = Json.bool(info, "notifications", true);
-        dndEnabled = Json.bool(info, "dnd_enabled", false);
-        dndStart = Json.str(info, "dnd_start", "22:00");
-        dndEnd = Json.str(info, "dnd_end", "08:00");
-        reminderLead = Json.integer(info, "reminder_lead", 0);
+        // 应用令牌走同一趟授权：走到这里说明 fetch 成功（失败已提前 return），
+        // 因此「拿到空串」就是 App 明确表示没有/已吊销 —— 必须清本地，
+        // 否则插件会继续拿着一条服务端已作废的令牌去推送。
+        String appTok = Json.str(info, K_APP_TOKEN, "");
+        if (!appTok.isEmpty()) {
+            if (!appTok.equals(appToken)) {
+                appToken = appTok;
+                store.put(K_APP_TOKEN, appTok);
+                store.saveIfDirty();
+            }
+        } else if (appToken != null) {
+            appToken = null;
+            store.put(K_APP_TOKEN, null);
+            store.saveIfDirty();
+            log.i("session", "应用令牌已失效（App 侧未下发），不再用于推送");
+        }
+        prefs = SessionPreferences.of(
+                Json.bool(info, "notifications", true),
+                Json.bool(info, "dnd_enabled", false),
+                Json.str(info, "dnd_start", "22:00"),
+                Json.str(info, "dnd_end", "08:00"),
+                Json.integer(info, "reminder_lead", 0));
         store.saveIfDirty();
         return hasCredential();
     }
@@ -1094,14 +1135,19 @@ public final class Session {
                 }
                 List<Long> ackSeqs = new ArrayList<Long>();
                 long maxSeq = cursor;
+                // 本页有任何一条没落盘就不能推进游标。
+                // 服务端 fetch_pending 同时要求「未 ack」和「seq > since_seq」，游标一旦越过，
+                // 那条消息就再也取不回来 —— 这里丢的是永久数据，不是延迟。
+                boolean pageComplete = true;
                 for (HttpApi.Message m : result.messages) {
-                    if (m.seq > maxSeq) maxSeq = m.seq;
-                    // §7.3：先落盘、再处理、最后 ack。队列写不进去就整条跳过，
-                    // 让服务端下次补投 —— 「ack 了却没存下来」是主通道唯一不能出的错。
+                    // §7.3：先落盘、再处理、最后 ack。「ack 了却没存下来」是主通道唯一不能出的错。
                     if (queue != null && !queue.append(m.seq, m.msgId, m.kind, m.payloadJson)) {
-                        log.w("session", "队列写入失败，跳过 seq=" + m.seq + "（不 ack，等服务端补投）");
-                        continue;
+                        log.w("session", "队列写入失败，seq=" + m.seq
+                                + "（不 ack，本轮不推进游标，稍后整页重投）");
+                        pageComplete = false;
+                        break;
                     }
+                    if (m.seq > maxSeq) maxSeq = m.seq;
                     boolean applied = false;
                     try {
                         applied = applier == null || applier.apply(m.kind, m.msgId, m.payloadJson, false);
@@ -1129,7 +1175,14 @@ public final class Session {
                         replayAcks.clear();
                     }
                 }
-                setCursor(Math.max(result.nextSeq, maxSeq));
+                if (pageComplete) {
+                    setCursor(Math.max(result.nextSeq, maxSeq));
+                } else {
+                    // 本页有消息没落盘：游标停在本页之前，下一轮从这条起重投。
+                    // 已 ack 的几条服务端不会再发，未落盘那条的 seq 仍 > cursor，能取到。
+                    log.w("session", "本页未完整落盘，游标保持在 " + cursor + "，稍后重投");
+                    break;
+                }
                 if (!result.hasMore) break;
             }
             lastPullAt = System.currentTimeMillis();
@@ -1286,39 +1339,20 @@ public final class Session {
 
     /** App 的设置快照（插件兜底时用）。 */
     public boolean notificationsEnabled() {
-        return notificationsEnabled;
+        return prefs.notificationsEnabled();
     }
 
     public boolean dndEnabled() {
-        return dndEnabled;
+        return prefs.dndEnabled();
     }
 
     public int reminderLead() {
-        return reminderLead;
+        return prefs.reminderLead();
     }
 
-    /** 免打扰判定（支持跨天）。 */
+    /** 免打扰判定（支持跨天）。实现见 {@link SessionPreferences#inDnd(long)}。 */
     public boolean inDnd(long nowMs) {
-        if (!dndEnabled) return false;
-        int start = minutesOfDay(dndStart);
-        int end = minutesOfDay(dndEnd);
-        if (start < 0 || end < 0 || start == end) return false;
-        java.util.Calendar c = java.util.Calendar.getInstance();
-        c.setTimeInMillis(nowMs);
-        int now = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE);
-        return start < end ? (now >= start && now < end) : (now >= start || now < end);
-    }
-
-    private static int minutesOfDay(String hhmm) {
-        try {
-            String[] parts = hhmm.split(":");
-            int h = Integer.parseInt(parts[0].trim());
-            int m = Integer.parseInt(parts[1].trim());
-            if (h < 0 || h > 23 || m < 0 || m > 59) return -1;
-            return h * 60 + m;
-        } catch (Throwable t) {
-            return -1;
-        }
+        return prefs.inDnd(nowMs);
     }
 
     public void noteApplied() {

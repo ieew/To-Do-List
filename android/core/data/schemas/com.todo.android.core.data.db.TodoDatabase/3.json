@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 3,
-    "identityHash": "85c9139faf9665c6ff748b0e46c38888",
+    "identityHash": "dadac4efc124f553fd680d4fea7b8c4b",
     "entities": [
       {
         "tableName": "op_log",
@@ -350,7 +350,7 @@
       },
       {
         "tableName": "dsh_inbox",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`msg_id` TEXT NOT NULL, `seq` INTEGER NOT NULL, `kind` TEXT NOT NULL, `payload` TEXT NOT NULL, `received_at` INTEGER NOT NULL, `displayed_at` INTEGER, `display_result` TEXT, `attempts` INTEGER NOT NULL, `expires_at` INTEGER NOT NULL, PRIMARY KEY(`msg_id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`msg_id` TEXT NOT NULL, `seq` INTEGER NOT NULL, `kind` TEXT NOT NULL, `payload` TEXT NOT NULL, `received_at` INTEGER NOT NULL, `displayed_at` INTEGER, `display_result` TEXT, `attempts` INTEGER NOT NULL DEFAULT 0, `expires_at` INTEGER NOT NULL, PRIMARY KEY(`msg_id`))",
         "fields": [
           {
             "fieldPath": "msgId",
@@ -396,7 +396,8 @@
             "fieldPath": "attempts",
             "columnName": "attempts",
             "affinity": "INTEGER",
-            "notNull": true
+            "notNull": true,
+            "defaultValue": "0"
           },
           {
             "fieldPath": "expiresAt",
@@ -415,7 +416,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '85c9139faf9665c6ff748b0e46c38888')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'dadac4efc124f553fd680d4fea7b8c4b')"
     ]
   }
 }

@@ -15,6 +15,9 @@ server/data/*.sqlite3-shm
 server/data/*.sqlite3-wal
 server/data/*.lock
 
+# 从仓库根直接启动服务端时产生的数据目录（TODO_SERVER_DB_PATH 默认 ./data）
+/data/
+
 # 输入法插件的构建产物
 ime-plugin/build/
 ime-plugin/out/
@@ -45,3 +48,8 @@ android/core/domain/src/test/resources/testvectors/
 
 # Build artifacts for manual delivery
 /release-output/
+
+# 重构/批量编辑过程中的临时脚本与备份（.tmp- 前缀，禁止入库）
+# 教训：用 `git add -A` 时它们会被一起提交，污染历史。
+.tmp-*
+**/.tmp-*

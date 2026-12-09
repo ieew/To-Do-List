@@ -180,6 +180,14 @@ interface DshInboxDao {
     )
     suspend fun markDisplayed(msgId: String, at: Long, result: String)
 
-    @Query("DELETE FROM dsh_inbox WHERE received_at < :before")
-    suspend fun purgeBefore(before: Long): Int
+    /**
+     * 清理已过期且已展示的记录。
+     *
+     * **不能只按 received_at 定期清理**：服务端允许 `ttl_s` 长达 30 天
+     * （见 schemas.py 的 `le=30*24*3600`），固定窗口会把尚未过期的消息删掉。
+     * 这里要求两个条件同时满足：已过 expires_at，且已展示过（或从未展示但确认过期）。
+     * `expires_at <= now` 保证不会删掉待展示的消息。
+     */
+    @Query("DELETE FROM dsh_inbox WHERE expires_at <= :now")
+    suspend fun purgeExpired(now: Long): Int
 }

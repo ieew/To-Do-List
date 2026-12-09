@@ -91,6 +91,8 @@ object ImeContract {
     const val EXTRA_DEVICE_ID = "device_id"
     const val EXTRA_CREDENTIAL = "credential"
     const val EXTRA_CREDENTIAL_EXP = "credential_expires_at"
+    /** App 代插件申请的应用令牌（`dshapp_`），供插件调 /push 发本地自检通知。 */
+    const val EXTRA_APP_TOKEN = "app_token"
     const val EXTRA_CONNECTED = "connected"
     const val EXTRA_VERSION = "version"
     const val EXTRA_PROTOCOL = "protocol"

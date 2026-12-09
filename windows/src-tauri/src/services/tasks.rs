@@ -3,7 +3,7 @@
 //! 所有函数接收 `&Connection` 与显式的 `workspace_id`，不含 Tauri 依赖。
 
 use crate::services::common::{
-    active_workspace, append, build_projection, default_list_id, map_field, next_task_order,
+    append, build_projection, default_list_id, map_field, next_task_order,
 };
 use crate::storage;
 use anyhow::{anyhow, Result as AnyResult};
@@ -551,7 +551,4 @@ pub fn remove_subtask(
     )
 }
 
-/// 供默认清单与工作区无关的调用方使用（例如 GPUI 启动时的引导）。
-pub fn current_workspace(conn: &Connection) -> String {
-    active_workspace(conn)
-}
+

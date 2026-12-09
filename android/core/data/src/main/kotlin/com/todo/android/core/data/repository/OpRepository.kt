@@ -55,11 +55,25 @@ data class RejectedOp(
     val createdAt: Long,
 )
 
-/** 换账号清库的结果：备份路径必须能被用户看到，否则「清库」是静默的数据丢失。 */
+/**
+ * 换账号清库的结果：备份路径必须能被用户看到，否则「清库」是静默的数据丢失。
+ *
+ * [backupPath] 为 null 只表示「本地本来就没有数据」，不表示「备份失败」——
+ * 备份失败会抛 [BackupRequiredException]，根本走不到这里。
+ */
 data class ResetResult(
     val backupPath: String?,
     val removedOps: Int,
 )
+
+/**
+ * 换账号时本地有数据但备份失败。
+ *
+ * 这是**拒绝执行**的信号，不是警告：调用方必须中止切换、保留本地数据，
+ * 并把 [message] 展示给用户。历史上这里被当成「没备份也无所谓」处理，
+ * 结果是磁盘满时换账号会静默清空全部未同步修改。
+ */
+class BackupRequiredException(message: String) : Exception(message)
 
 /** 数据层只声明"需要触发一次同步"，具体实现由 core:sync 提供，避免反向依赖。 */
 fun interface SyncTrigger {
@@ -135,6 +149,9 @@ interface OpRepository {
     suspend fun clearReauthCloudToken()
 
     suspend fun counts(): OpCounts
+
+    /** 数据库文件占用字节数（含 WAL）。设置页展示用，避免 UI 自己拼数据库文件名。 */
+    fun databaseSizeBytes(): Long
 
     suspend fun markSynced(items: List<Pair<String, Long>>)
 

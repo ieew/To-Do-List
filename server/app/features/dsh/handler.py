@@ -41,6 +41,19 @@ class _Identity:
     app_scope: str | None = None
 
 
+def _device_identity(services: Services, device_id: str, ticket: str) -> _Identity:
+    """校验设备票据并还原身份。票据无效/过期一律 unauthorized，不区分具体原因。"""
+    claims = verify_ticket(
+        services.settings.jwt_secret,
+        device_id=device_id,
+        ticket=ticket,
+        now_ms=now_ms(),
+    )
+    if claims is None:
+        raise AppError("unauthorized", message="设备票据无效或已过期，请重新注册设备")
+    return _Identity(user_id=claims.user_id, device_id=claims.device_id, scope="device")
+
+
 async def get_dsh_identity(
     request: Request,
     x_dsh_device_id: Annotated[str | None, Header()] = None,
@@ -49,15 +62,7 @@ async def get_dsh_identity(
 ) -> _Identity:
     services = request.app.state.services
     if x_dsh_ticket and x_dsh_device_id:
-        claims = verify_ticket(
-            services.settings.jwt_secret,
-            device_id=x_dsh_device_id,
-            ticket=x_dsh_ticket,
-            now_ms=now_ms(),
-        )
-        if claims is None:
-            raise AppError("unauthorized", message="设备票据无效或已过期，请重新注册设备")
-        return _Identity(user_id=claims.user_id, device_id=claims.device_id, scope="device")
+        return _device_identity(services, x_dsh_device_id, x_dsh_ticket)
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
         if token:

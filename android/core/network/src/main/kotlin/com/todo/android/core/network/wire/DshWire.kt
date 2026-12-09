@@ -45,6 +45,27 @@ data class DshCredentialResponse(
     @SerialName("credential_expires_at") val credentialExpiresAt: Long = 0,
 )
 
+/**
+ * 应用令牌申请（§5.5 原始设计）：插件不持有账号密码，需要推送能力时由 App 代为申请
+ * `dshapp_` 令牌，再经 provider 转发给插件。scope 只给 notify——插件只需要「发一条通知」。
+ */
+@Serializable
+data class DshAppCreateRequest(
+    val name: String,
+    val scope: String = "notify",
+)
+
+@Serializable
+data class DshAppCreateResponse(
+    @SerialName("app_id") val appId: String,
+    val name: String = "",
+    val scope: String = "notify",
+    @SerialName("token_prefix") val tokenPrefix: String = "",
+    @SerialName("created_at") val createdAt: Long = 0,
+    /** 只在创建时返回一次明文，之后服务端只存 hash——必须持久化，丢了只能重建。 */
+    val token: String,
+)
+
 @Serializable
 data class DshRefreshRequest(
     @SerialName("device_id") val deviceId: String,

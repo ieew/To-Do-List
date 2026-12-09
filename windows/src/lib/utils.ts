@@ -60,10 +60,6 @@ export function formatDueLong(iso: string | null, base = new Date()): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm(d)}`;
 }
 
-export function isDueToday(iso: string | null, base = new Date()): boolean {
-  return iso ? sameDay(new Date(iso), base) : false;
-}
-
 /**
  * 任务是否已到开始时间。
  * `startAt` 为空或非法时视为已开始，兼容旧数据与早期未设置开始时间的任务。
@@ -100,18 +96,6 @@ export function statusLabel(status: TaskStatus): string {
   return STATUS_CN[status];
 }
 
-export function toLocalInput(iso: string | null): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${hhmm(d)}`;
-}
-
-export function fromLocalInput(value: string): string | null {
-  if (!value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
-
 /** 时间戳是否落在本地时区的今天（今日进度统计今天完成的任务）。 */
 export function isTodayIso(iso: string | null, base = new Date()): boolean {
   if (!iso) return false;
@@ -135,12 +119,6 @@ export function isWithinLocalDays(iso: string | null, days: number, base = new D
   return diff <= 0 && diff > -days;
 }
 
-export function todayAt(hour: number, minute = 0, base = new Date()): string {
-  const d = new Date(base);
-  d.setHours(hour, minute, 0, 0);
-  return d.toISOString();
-}
-
 /** 新任务默认开始时间：创建任务的当天时间（即当前时刻）。 */
 export function defaultStartAt(base = new Date()): string {
   return base.toISOString();
@@ -153,41 +131,8 @@ export function defaultDueAt(base = new Date()): string {
   return d.toISOString();
 }
 
-export function plusDaysAt(days: number, hour = 9, minute = 0, base = new Date()): string {
-  const d = new Date(base);
-  d.setDate(d.getDate() + days);
-  d.setHours(hour, minute, 0, 0);
-  return d.toISOString();
-}
-
-/** 找到下一个指定星期几（1=周一 … 6=周六，0=周日） */
-export function nextWeekdayAt(
-  weekday: number,
-  hour = 9,
-  minute = 0,
-  base = new Date()
-): string {
-  const d = new Date(base);
-  const delta = (weekday - d.getDay() + 7) % 7 || 7;
-  d.setDate(d.getDate() + delta);
-  d.setHours(hour, minute, 0, 0);
-  return d.toISOString();
-}
-
 export function timeLabelNow(base = new Date()): string {
   return `今天 ${hhmm(base)}`;
-}
-
-export function minutesAgoLabel(minutes: number, base = new Date()): string {
-  const d = new Date(base.getTime() - minutes * 60_000);
-  return `${sameDay(d, base) ? '今天' : '昨天'} ${hhmm(d)}`;
-}
-
-export function daysAgoLabel(days: number, hour: number, minute = 0, base = new Date()): string {
-  const d = new Date(base);
-  d.setDate(d.getDate() - days);
-  d.setHours(hour, minute, 0, 0);
-  return `${days === 1 ? '昨天' : `${d.getMonth() + 1}月${d.getDate()}日`} ${hhmm(d)}`;
 }
 
 export function daysAgoAt(days: number, hour: number, minute = 0, base = new Date()): number {
@@ -197,8 +142,13 @@ export function daysAgoAt(days: number, hour: number, minute = 0, base = new Dat
   return d.getTime();
 }
 
-export function daysAgoISO(days: number, hour: number, minute = 0, base = new Date()): string {
-  return new Date(daysAgoAt(days, hour, minute, base)).toISOString();
+/**
+ * 同步类时间戳的统一文案（dsh 通道的最近拉取 / 剪贴板收发、云同步的上次同步）。
+ * 空值或 0 表示该动作还没发生过，统一说「尚未同步」而不是显示 1970 年。
+ */
+export function formatSyncTime(value: number | null): string {
+  if (!value) return '尚未同步';
+  return new Date(value).toLocaleString('zh-CN', { hour12: false });
 }
 
 export function truncate(text: string, max = 32): string {
@@ -212,8 +162,4 @@ export function cloneTask(task: Task): Task {
     tagIds: [...task.tagIds],
     subtasks: task.subtasks.map((s) => ({ ...s }))
   };
-}
-
-export function pluralTasks(n: number): string {
-  return `${n} 项待办`;
 }
