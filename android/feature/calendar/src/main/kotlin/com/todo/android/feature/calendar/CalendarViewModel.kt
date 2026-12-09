@@ -170,6 +170,11 @@ class CalendarViewModel @Inject constructor(
         expanded.value = false
     }
 
+    /** 下拉手势补到底时调用：与 [collapse] 对称，避免用 toggle 造成方向翻转。 */
+    fun expand() {
+        expanded.value = true
+    }
+
     /**
      * 月视图里点某天：只切换选中日期与高亮。
      *

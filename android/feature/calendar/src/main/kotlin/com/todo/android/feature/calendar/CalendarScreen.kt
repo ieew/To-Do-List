@@ -4,17 +4,16 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,11 +41,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -58,15 +57,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -119,6 +122,24 @@ fun CalendarScreen(
     // 下拉展开月视图需要知道「当前页列表是否在顶部」。
     // pager 每页有自己的滚动状态，所以这里用共享标记：当前页的列表把 canScrollBackward 写出来。
     var atListTop by remember { mutableStateOf(true) }
+
+    // 月视图面板的展开进度：0 = 收起（只显示周条），1 = 完全展开（月网格铺满）。
+    // 拖动时直接写这个值（跟手），松手后动画补齐；顶栏箭头等外部入口改 expanded 时，
+    // 由下面的 effect 把进度推过去 —— 两条入口共用同一个视觉量，不会各走各的。
+    val panelProgress = remember { mutableFloatStateOf(if (state.expanded) 1f else 0f) }
+    LaunchedEffect(state.expanded) {
+        val target = if (state.expanded) 1f else 0f
+        if (panelProgress.floatValue != target) {
+            animate(
+                initialValue = panelProgress.floatValue,
+                targetValue = target,
+                animationSpec = tween(Tokens.Motion.SLOW, easing = FastOutSlowInEasing),
+            ) { value, _ ->
+                panelProgress.floatValue = value
+            }
+        }
+    }
+
     // 长按任务 → 改期（移动端用日期选择器代替桌面端拖拽）
     var rescheduleTarget by remember { mutableStateOf<com.todo.android.core.domain.TaskItem?>(null) }
 
@@ -178,11 +199,12 @@ fun CalendarScreen(
             .background(colors.bg)
 
             .nestedScroll(
-                rememberMonthOverscroll(
-                    expanded = state.expanded,
+                rememberMonthPanelDrag(
                     atTop = atListTop,
-                    onExpand = viewModel::toggleExpanded,
-                    onCollapse = viewModel::collapse,
+                    progress = panelProgress,
+                    onSettle = { expanded ->
+                        if (expanded) viewModel.expand() else viewModel.collapse()
+                    },
                 ),
             ),
     ) {
@@ -228,27 +250,30 @@ fun CalendarScreen(
                         label = "monthTitle",
                     ) { month ->
                         Text(
-                            // 展开态带年份，收起态只显示月；两种都用动画自己那份月份算，
-                            // 否则动画期间旧页也会读到最新月份，等于没动画。
-                            text = if (state.expanded) {
-                                "${month.year} 年 ${month.monthValue} 月"
-                            } else {
-                                "${month.monthValue}月"
-                            },
+                            // 收起态和展开态都排成「月」+ 下方「年」两行，两种状态的高度和宽度
+                            // 完全一致，切换时顶栏不会跳；展开多出来的只是下面的月网格。
+                            text = "${month.monthValue}月",
                             style = Tokens.Type.pageTitle,
                             color = colors.text,
                         )
                     }
                     Icon(
-                        if (state.expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        Icons.Rounded.KeyboardArrowDown,
                         contentDescription = if (state.expanded) "收起月视图" else "展开月视图",
                         tint = colors.text3,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier
+                            .size(16.dp)
+                            // 单图标转 180°，比上、下两个图元直接互换更连贯。
+                            .rotate(
+                                animateFloatAsState(
+                                    targetValue = if (state.expanded) 180f else 0f,
+                                    animationSpec = tween(Tokens.Motion.PAGER),
+                                    label = "monthArrow",
+                                ).value,
+                            ),
                     )
                 }
-                if (!state.expanded) {
-                    Text("${state.selectedDate.year}", style = Tokens.Type.meta, color = colors.text3)
-                }
+                Text("${state.selectedDate.year}", style = Tokens.Type.meta, color = colors.text3)
             }
             val scopeLabel = state.scopeLabel
             if (scopeLabel != null) {
@@ -278,15 +303,25 @@ fun CalendarScreen(
             )
         }
 
-        AnimatedVisibility(
-            visible = state.expanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+        // 月视图面板始终参与组合，只按展开进度占用高度：下拉时面板从顶栏下方逐步露出，
+        // 内容仍按完整高度绘制、超出部分裁掉。这样不会出现「拖了没反应、到阈值突然弹出」。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clipToBounds()
+                .partialHeight { panelProgress.floatValue },
         ) {
             MonthSection(state = state, pagerState = pagerState, today = today, onSelect = viewModel::selectFromMonth)
         }
 
-        AnimatedVisibility(visible = !state.expanded, enter = fadeIn(), exit = fadeOut()) {
+        // 周条同步让位：高度收缩 + 淡出，展开完成后不再占位。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clipToBounds()
+                .partialHeight { 1f - panelProgress.floatValue }
+                .graphicsLayer { alpha = 1f - panelProgress.floatValue },
+        ) {
             WeekStrip(
                 days = state.days,
                 pagerState = pagerState,
@@ -701,47 +736,64 @@ private fun MonthDayCell(
 }
 
 /**
- * 列表在顶部时继续下拉（>72dp）展开月视图；展开状态下上推（>72dp）收起。
- * 在 `onPreScroll` 里处理并消费掉位移，避免被 overscroll 拉伸效果吞掉。
+ * 只占用 [progress] 比例的高度，内容仍按完整高度测量和绘制。
+ *
+ * 用于「下拉展开」的月视图面板：面板高度随手指连续变化，下方内容一起被推开。
+ * 超出部分由调用方的 `clipToBounds()` 裁掉，所以不需要预先知道面板有多高。
+ */
+private fun Modifier.partialHeight(progress: () -> Float): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+    val revealed = (placeable.height * progress().coerceIn(0f, 1f)).roundToInt()
+    layout(placeable.width, revealed) {
+        placeable.placeRelative(0, 0)
+    }
+}
+
+/**
+ * 下拉 / 上推手势驱动月视图面板的展开进度。
+ *
+ * 旧实现只是把位移累加起来、超过 72dp 调一次 onExpand，拖动过程中界面毫无变化，
+ * 所以感觉突兀。现在位移直接换算成进度，面板跟手露出；松手后按位置和速度补齐到端点。
  */
 @Composable
-private fun rememberMonthOverscroll(
-    expanded: Boolean,
+private fun rememberMonthPanelDrag(
     atTop: Boolean,
-    onExpand: () -> Unit,
-    onCollapse: () -> Unit,
+    progress: MutableFloatState,
+    onSettle: (Boolean) -> Unit,
 ): NestedScrollConnection {
-    val threshold = with(LocalDensity.current) { 72.dp.toPx() }
-    val accumulator = remember { mutableFloatStateOf(0f) }
-    return remember(expanded, threshold, atTop) {
+    // 拖满整块面板需要的距离。取 200dp：比面板实际高度略短，拖起来不费力。
+    val travel = with(LocalDensity.current) { 200.dp.toPx() }
+    val settle = rememberUpdatedState(onSettle)
+    return remember(atTop, travel) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!expanded) {
-                    if (available.y > 0f && atTop) {
-                        accumulator.floatValue += available.y
-                        if (accumulator.floatValue > threshold) {
-                            accumulator.floatValue = 0f
-                            onExpand()
-                        }
-                        return Offset(0f, available.y)
-                    }
-                    accumulator.floatValue = 0f
-                } else {
-                    if (available.y < 0f && atTop) {
-                        accumulator.floatValue += available.y
-                        if (accumulator.floatValue < -threshold) {
-                            accumulator.floatValue = 0f
-                            onCollapse()
-                        }
-                        return Offset(0f, available.y)
-                    }
-                    accumulator.floatValue = 0f
-                }
-                return Offset.Zero
+                // 只接手用户拖动；fling 的剩余位移交给列表，否则松手瞬间进度会跳。
+                if (!atTop || source != NestedScrollSource.UserInput) return Offset.Zero
+                val current = progress.floatValue
+                if (current <= 0f && available.y < 0f) return Offset.Zero
+                if (current >= 1f && available.y > 0f) return Offset.Zero
+                val next = (current + available.y / travel).coerceIn(0f, 1f)
+                progress.floatValue = next
+                return Offset(0f, (next - current) * travel)
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                accumulator.floatValue = 0f
+                val current = progress.floatValue
+                if (current <= 0f || current >= 1f) return Velocity.Zero
+                // 甩得够快就顺着方向补到底，否则按过半与否决定，避免「差一点却弹回去」。
+                val expand = when {
+                    available.y > 800f -> true
+                    available.y < -800f -> false
+                    else -> current >= 0.5f
+                }
+                animate(
+                    initialValue = current,
+                    targetValue = if (expand) 1f else 0f,
+                    animationSpec = tween(Tokens.Motion.SLOW, easing = FastOutSlowInEasing),
+                ) { value, _ ->
+                    progress.floatValue = value
+                }
+                settle.value(expand)
                 return Velocity.Zero
             }
         }
