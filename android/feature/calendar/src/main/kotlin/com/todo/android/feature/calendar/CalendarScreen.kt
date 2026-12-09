@@ -82,7 +82,6 @@ import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.designsystem.PagerMotion
 import com.todo.android.core.designsystem.PagerSlideMotion
-import com.todo.android.core.designsystem.pagerSelection
 import com.todo.android.core.designsystem.positionInGroup
 import com.todo.android.core.designsystem.selectionEmphasis
 import com.todo.android.core.domain.ScopeFilter
@@ -92,8 +91,6 @@ import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.time.ZoneId
 import kotlin.math.abs
-import kotlin.math.floor
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 
@@ -281,7 +278,7 @@ fun CalendarScreen(
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
-            MonthSection(state = state, pagerState = pagerState, today = today, onSelect = viewModel::selectFromMonth)
+            MonthSection(state = state, onSelect = viewModel::selectFromMonth)
         }
 
         AnimatedVisibility(visible = !state.expanded, enter = fadeIn(), exit = fadeOut()) {
@@ -520,12 +517,7 @@ private fun ScopePill(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun MonthSection(
-    state: CalendarUiState,
-    pagerState: PagerState,
-    today: LocalDate,
-    onSelect: (LocalDate) -> Unit,
-) {
+private fun MonthSection(state: CalendarUiState, onSelect: (LocalDate) -> Unit) {
     // 跨月时整块网格上下滑动切换：下个月从下方推入、旧月向上退出（往前翻相反）。
     // 月内换日时高亮在格与格之间滑过去 —— 跨行也是这样，不会瞬间跳。
     AnimatedContent(
@@ -549,53 +541,17 @@ private fun MonthSection(
         },
         label = "monthGrid",
     ) { weeks ->
-        MonthGridBlock(weeks = weeks, pagerState = pagerState, today = today, onSelect = onSelect)
+        MonthGridBlock(weeks = weeks, selectedDate = state.selectedDate, onSelect = onSelect)
     }
 }
 
 @Composable
 private fun MonthGridBlock(
     weeks: List<List<MonthCell>>,
-    pagerState: PagerState,
-    today: LocalDate,
+    selectedDate: LocalDate,
     onSelect: (LocalDate) -> Unit,
 ) {
     val colors = TodoTheme.colors
-    val density = LocalDensity.current
-    val gridStart = weeks.firstOrNull()?.firstOrNull()?.date
-    val baseOffset = gridStart?.let { ChronoUnit.DAYS.between(it, today).toFloat() } ?: 0f
-    // 月内序号 = 该月网格首日到今天的天数 + pager 相对今天的偏移，所以它跟着手指连续变化。
-    val initial = baseOffset + (pagerState.currentPage.toFloat() - SWIPE_RANGE_DAYS)
-    val column = remember { Animatable(initial.mod(7f)) }
-    val row = remember { Animatable(floor(initial / 7f)) }
-    LaunchedEffect(pagerState, gridStart) {
-        // 换月即归位：外层整块在滑，里面再滑一次就重影了。
-        var last = pagerState.currentPage + pagerState.currentPageOffsetFraction
-        var position = baseOffset + (last - SWIPE_RANGE_DAYS)
-        column.snapTo(position.mod(7f))
-        row.snapTo(floor(position / 7f))
-        snapshotFlow {
-            (pagerState.currentPage + pagerState.currentPageOffsetFraction) to pagerState.isScrollInProgress
-        }.collect { (selection, scrolling) ->
-            position = baseOffset + (selection - SWIPE_RANGE_DAYS)
-            val jump = abs(selection - last)
-            last = selection
-            val targetColumn = position.mod(7f)
-            val targetRow = floor(position / 7f)
-            // 拖动跟手；相邻一天平滑；跨多天一次到位 —— 不要拖着高亮一路穿过中间那些天。
-            if (scrolling || jump > 1.05f) {
-                column.snapTo(targetColumn)
-                row.snapTo(targetRow)
-            } else {
-                column.animateTo(targetColumn, PagerMotion)
-                row.animateTo(targetRow, PagerMotion)
-            }
-        }
-    }
-    val gapPx = with(density) { 4.dp.toPx() }
-    val cellHeightPx = with(density) { MonthCellHeight.toPx() }
-    val rowStepPx = with(density) { (MonthCellHeight + 2.dp).toPx() }
-    val radiusPx = with(density) { Tokens.Radius.sm.toPx() }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
             listOf("一", "二", "三", "四", "五", "六", "日").forEach { label ->
@@ -609,34 +565,16 @@ private fun MonthGridBlock(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                // 高亮是一块实体底板，按行列平移；格子只负责把文字变白，不做整块淡化。
-                .drawBehind {
-                    val cellWidth = (size.width - gapPx * 6) / 7
-                    val x = column.value.coerceIn(0f, 6f) * (cellWidth + gapPx)
-                    val y = row.value.coerceIn(0f, 5f) * rowStepPx
-                    drawRoundRect(
-                        color = colors.primary,
-                        topLeft = Offset(x, y),
-                        size = Size(cellWidth, cellHeightPx),
-                        cornerRadius = CornerRadius(radiusPx),
-                    )
-                },
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            val litRow = floor(row.value).toInt()
-            val litColumn = column.value.roundToInt()
-            weeks.forEachIndexed { rowIndex, week ->
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            weeks.forEach { week ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    week.forEachIndexed { colIndex, cell ->
+                    week.forEach { cell ->
                         MonthDayCell(
                             cell = cell,
-                            lit = rowIndex == litRow && colIndex == litColumn,
+                            selected = cell.date == selectedDate,
                             modifier = Modifier.weight(1f),
                         ) { onSelect(cell.date) }
                     }
@@ -649,7 +587,7 @@ private fun MonthGridBlock(
 @Composable
 private fun MonthDayCell(
     cell: MonthCell,
-    lit: Boolean,
+    selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -658,6 +596,7 @@ private fun MonthDayCell(
         modifier = modifier
             .height(MonthCellHeight)
             .clip(RoundedCornerShape(Tokens.Radius.sm))
+            .background(if (selected) colors.primary else Color.Transparent)
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -665,9 +604,9 @@ private fun MonthDayCell(
         Text(
             text = "${cell.date.dayOfMonth}",
             style = Tokens.Type.section,
-            fontWeight = if (cell.isToday && !lit) FontWeight.Bold else FontWeight.Normal,
+            fontWeight = if (cell.isToday && !selected) FontWeight.Bold else FontWeight.Normal,
             color = when {
-                lit -> colors.onPrimary
+                selected -> colors.onPrimary
                 !cell.inMonth -> colors.text3.copy(alpha = 0.5f)
                 cell.isToday -> colors.primary
                 else -> colors.text
@@ -680,8 +619,8 @@ private fun MonthDayCell(
                 .clip(CircleShape)
                 .background(
                     when {
-                        cell.hasOverdue -> if (lit) colors.onPrimary else colors.danger
-                        cell.count > 0 -> if (lit) colors.onPrimary else colors.primary
+                        cell.hasOverdue -> if (selected) colors.onPrimary else colors.danger
+                        cell.count > 0 -> if (selected) colors.onPrimary else colors.primary
                         else -> Color.Transparent
                     },
                 ),
