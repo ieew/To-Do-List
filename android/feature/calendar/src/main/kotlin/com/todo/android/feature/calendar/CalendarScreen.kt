@@ -1,8 +1,6 @@
 package com.todo.android.feature.calendar
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -30,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,8 +50,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -71,12 +74,16 @@ import com.todo.android.core.designsystem.TaskRow
 import com.todo.android.core.designsystem.TimeText
 import com.todo.android.core.designsystem.TodoTheme
 import com.todo.android.core.designsystem.Tokens
+import com.todo.android.core.designsystem.pagerSelection
+import com.todo.android.core.designsystem.positionInGroup
+import com.todo.android.core.designsystem.selectionEmphasis
 import com.todo.android.core.domain.ScopeFilter
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.time.ZoneId
+import kotlin.math.abs
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
 
@@ -120,6 +127,8 @@ fun CalendarScreen(
         initialPage = initialPage,
         pageCount = { pageCount },
     )
+    // 连续页码不在这里读：它拖动时每帧都变，读到屏幕顶层会把整棵子树拖进每帧重组。
+    // 需要跟手的只有周条（见 WeekStrip），读取下放到那里。
 
     // 手指滑页 → 把选中日同步过去。
     //
@@ -136,8 +145,14 @@ fun CalendarScreen(
     LaunchedEffect(state.selectedDate) {
         val target = pageOf(state.selectedDate)
         if (target in 0 until pageCount && target != pagerState.settledPage) {
-            // 用 scrollToPage 而不是 animate：跨多天时 animate 会一路掠过中间页。
-            pagerState.scrollToPage(target)
+            // 相邻一天动画滑过去（方向感）；跨多天直接跳，否则 animate 会一路掠过中间页，
+            // 每页都要现算列表，既卡顿又看不出中间那些天。跳转时高亮仍由 pagerSelection
+            // 平滑插值，所以看起来是「高亮滑到新位置」，不是闪。
+            if (abs(target - pagerState.settledPage) <= 1) {
+                pagerState.animateScrollToPage(target)
+            } else {
+                pagerState.scrollToPage(target)
+            }
         }
     }
 
@@ -253,18 +268,13 @@ fun CalendarScreen(
         }
 
         AnimatedVisibility(visible = !state.expanded, enter = fadeIn(), exit = fadeOut()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                state.days.forEach { day ->
-                    DayCell(
-                        day = day,
-                        selected = day.date == state.selectedDate,
-                        modifier = Modifier.weight(1f),
-                    ) { viewModel.select(day.date) }
-                }
-            }
+            WeekStrip(
+                days = state.days,
+                pagerState = pagerState,
+                // pager 的页号是「绝对天数」，周条只需要「周内第几格」：减去本周周一的页号。
+                weekStartPage = state.days.firstOrNull()?.let { day -> pageOf(day.date).toFloat() },
+                onSelect = viewModel::select,
+            )
         }
 
         if (state.overdueCount > 0) {
@@ -359,30 +369,72 @@ fun CalendarScreen(
     }
 }
 
+/**
+ * 一周七天的日期条。
+ *
+ * 高亮不是「每个格子各自判断是否选中」，而是一块按连续页码定位的底板（单位是格）：
+ * 拖动翻页时底板跟着手指连续移动，点选或跳转时底板滑到目标格。
+ * 原先的做法是每格自己比 selected 布尔值再加颜色动画，只能在两格之间淡入淡出 ——
+ * 看起来像「闪一下」；而且拖动途中布尔值不更新，高亮完全不动（不跟手）。
+ */
 @Composable
-private fun DayCell(day: CalendarDay, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun WeekStrip(
+    days: List<CalendarDay>,
+    pagerState: PagerState,
+    weekStartPage: Float?,
+    onSelect: (LocalDate) -> Unit,
+) {
     val colors = TodoTheme.colors
-    // 选中态用颜色动画过渡：翻页时高亮是「滑过去」而不是整块瞬间跳变。
-    // 时长取 Tokens.Motion.FAST，与全站悬停/颜色变化同一节奏。
-    val highlight by animateColorAsState(
-        targetValue = if (selected) colors.primary else androidx.compose.ui.graphics.Color.Transparent,
-        animationSpec = tween(Tokens.Motion.FAST),
-        label = "dayHighlight",
-    )
-    val onSelectedColor by animateColorAsState(
-        targetValue = if (selected) colors.onPrimary else colors.text3,
-        animationSpec = tween(Tokens.Motion.FAST),
-        label = "dayMetaColor",
-    )
-    val dayColor by animateColorAsState(
-        targetValue = if (selected) colors.onPrimary else colors.text,
-        animationSpec = tween(Tokens.Motion.FAST),
-        label = "dayNumberColor",
-    )
+    val gap = 4.dp
+    val density = LocalDensity.current
+    val gapPx = with(density) { gap.toPx() }
+    val radiusPx = with(density) { Tokens.Radius.md.toPx() }
+    // 绝对页号 → 周内格号。跨周拖动时 days 还是旧周（选中日尚未回写），位置会顶到最后一格；
+    // 落定后 days 换成新周，两组整数同步进位，格号连续，不会跳一下。
+    val selection = pagerSelection(pagerState)
+    val position = weekStartPage
+        ?.let { positionInGroup(selection, it, days.size) }
+        ?: 0f
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            // 底板画在 Row 自己的绘制层里：不用撑一个覆盖层，也就没有「量不出格子高度」的问题。
+            .drawBehind {
+                if (days.isEmpty()) return@drawBehind
+                val count = days.size
+                val cellWidth = (size.width - gapPx * (count - 1)) / count
+                val index = positionInGroup(position, 0f, count)
+                drawRoundRect(
+                    color = colors.primary,
+                    topLeft = Offset((cellWidth + gapPx) * index, 0f),
+                    size = Size(cellWidth, size.height),
+                    cornerRadius = CornerRadius(radiusPx),
+                )
+            },
+        horizontalArrangement = Arrangement.spacedBy(gap),
+    ) {
+        days.forEachIndexed { index, day ->
+            DayCell(
+                day = day,
+                // 0 表示离底板一整格远，1 表示正落在底板上；中间值出现在底板跨两格移动的瞬间。
+                emphasis = selectionEmphasis(index, position),
+                modifier = Modifier.weight(1f),
+            ) { onSelect(day.date) }
+        }
+    }
+}
+
+@Composable
+private fun DayCell(day: CalendarDay, emphasis: Float, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val colors = TodoTheme.colors
+    // 底色由 WeekStrip 的底板统一画，这里只按「离底板多近」插值文字与圆点颜色，
+    // 于是高亮移动时文字颜色是连续过渡，不会整块跳。
+    val weekdayColor = lerp(colors.text3, colors.onPrimary, emphasis)
+    val dayColor = lerp(colors.text, colors.onPrimary, emphasis)
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(Tokens.Radius.md))
-            .background(highlight)
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -391,7 +443,7 @@ private fun DayCell(day: CalendarDay, selected: Boolean, modifier: Modifier = Mo
         Text(
             text = TimeText.weekdayShort(day.date),
             style = Tokens.Type.meta,
-            color = onSelectedColor,
+            color = weekdayColor,
         )
         Text(
             text = "${day.date.dayOfMonth}",
@@ -404,9 +456,9 @@ private fun DayCell(day: CalendarDay, selected: Boolean, modifier: Modifier = Mo
                 .clip(CircleShape)
                 .background(
                     when {
-                        day.hasOverdue -> if (selected) colors.onPrimary else colors.danger
-                        day.count > 0 -> if (selected) colors.onPrimary else colors.primary
-                        else -> androidx.compose.ui.graphics.Color.Transparent
+                        day.hasOverdue -> lerp(colors.danger, colors.onPrimary, emphasis)
+                        day.count > 0 -> lerp(colors.primary, colors.onPrimary, emphasis)
+                        else -> Color.Transparent
                     },
                 ),
         )

@@ -80,6 +80,7 @@ import com.todo.android.core.domain.TaskScoping
 import com.todo.android.core.domain.TaskScopeType
 import com.todo.android.core.domain.WorkspaceItem
 import com.todo.android.core.sync.SyncStatus
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 
@@ -187,6 +188,8 @@ fun TasksScreen(
             // 就是分类高亮反复闪动。
             val initialPage = remember { pageOf(options, state.scope).coerceIn(0, pageCount - 1) }
             val scopePager = rememberPagerState(initialPage = initialPage, pageCount = { pageCount })
+            // 连续页码只在筛选行内部读取（见 ScopeFilterRow）：拖动时它每帧都变，
+            // 在这里读会把整个待办页拖进每帧重组，反而是「不跟手」的一大来源。
             val optionsState = rememberUpdatedState(options)
 
             // 手指滑动 → 切换筛选范围（与设置页的页签手势同一套机制）。
@@ -208,7 +211,14 @@ fun TasksScreen(
                 if (searchMode) return@LaunchedEffect
                 val target = pageOf(options, state.scope)
                 if (target >= 0 && target != scopePager.settledPage) {
-                    scopePager.scrollToPage(target)
+                    // 相邻一片动画滑过去（内容和高亮一起动）；跨多片直接跳 —— 否则 animate
+                    // 会一路掠过中间页，每页都在现算任务列表。跳转时高亮由 pagerSelection
+                    // 插值，看到的是「高亮滑到新位置」而不是瞬切。
+                    if (abs(target - scopePager.settledPage) <= 1) {
+                        scopePager.animateScrollToPage(target)
+                    } else {
+                        scopePager.scrollToPage(target)
+                    }
                 }
             }
 
@@ -231,8 +241,10 @@ fun TasksScreen(
                     Spacer(Modifier.height(10.dp))
                     ScopeFilterRow(
                         options = options,
-                        activeType = state.scope.type,
-                        activeListId = state.scope.listId,
+                        // 搜索模式退化成单页、不翻页，高亮就退回「当前 scope 是哪一项」。
+                        pagerState = if (searchMode) null else scopePager,
+                        staticActiveIndex = pageOf(options, state.scope).coerceAtLeast(0).toFloat(),
+                        tagActive = state.scope.type == TaskScopeType.TAG,
                         tagLabel = state.selectedTag?.let { "标签：${it.name}" },
                         tagsEnabled = state.projection.activeWorkspaceId.isNotEmpty(),
                         onSelect = viewModel::selectScopeOption,

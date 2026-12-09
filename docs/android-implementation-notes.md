@@ -370,3 +370,81 @@ Room 事务回调在哪个线程、什么时候到，UI 不必关心。
 
 注意这里的写入**本来就发生在 App 进程内**（插件通过 provider 调用，不是直接改库），
 所以没有「双写」问题，也不需要额外的跨进程广播。
+## 分页选中态：既跟手又不闪（2026-12-09）
+
+### 现象
+
+清单页的分类高亮、日历页的日期高亮，切 tab 回来时会来回闪动。修掉闪动之后又冒出两个新问题：
+滑页时高亮不跟手（松手前完全不动），切换时高亮是整块瞬切（看着像「闪过去」）。
+用户的原话：**「设置里的要跟手很多」「能不能从原来的滑到新的上面去」**。
+
+### 根因：把一个「连续量」当成了「布尔量」
+
+分页的选中态其实有两个来源，之前混在一起：
+
+| 来源 | 变化时机 | 适合干什么 |
+| --- | --- | --- |
+| `currentPage + currentPageOffsetFraction` | 拖动中每帧都变 | 驱动**视觉**（高亮位置） |
+| `settledPage` | 手指松开、吸附完成后才变 | 写回**业务状态** |
+
+旧代码的视觉高亮来自业务状态（`state.scope` / `state.selectedDate`），而业务状态只在
+`settledPage` 时更新 —— 于是拖动全程高亮不动，落定瞬间整块跳变。
+反过来直接拿 `currentPage` 驱动业务状态又会闪：吸附动画途经的每一页都会回写一次，
+两侧互相覆盖。真正的解法不是二选一，而是**分开用**。
+
+### 做法
+
+`core/designsystem/PagerSelection.kt` 里的 `pagerSelection(pagerState): Float`：
+
+```kotlin
+val raw = if (pagerState.isScrollInProgress) {
+    pagerState.currentPage + pagerState.currentPageOffsetFraction   // 跟手
+} else {
+    pagerState.settledPage.toFloat()                               // 落定
+}
+val animated by animateFloatAsState(raw, tween(Tokens.Motion.BASE))
+return if (pagerState.isScrollInProgress) raw else animated        // 拖动时绕过动画通道
+```
+
+三点要点：
+
+1. **滚动中返回原值**，不走动画通道，才真的贴着手指走（走通道会滞后 1–2 帧）。
+2. **非滚动时返回插值结果**：`scrollToPage` 瞬移时 target 一次从旧页换成新页，tween 把它插值过去，
+   看到的就是「从原来的滑到新的」。`scrollToPage` 的 `isScrollInProgress` 在同一帧内 true→false，
+   composition 观察不到中间态，所以不会先瞬跳再回弹。
+3. **插值器始终被喂原值**：松手那一刻两者只差最后几个百分点，切回插值只是补收尾，不会把位置拉回旧页。
+
+再向上，`positionInGroup(page, groupStartPage, count)` 负责把绝对页号换算成格位
+（日历页号是「距今天多少天」，周条只有 7 格 —— 忘了换算，强调值会整条落到 0 之外，高亮凭空消失），
+`selectionEmphasis(index, position)` 给出 0..1 的强调度，两处高亮共用，手感才一致。
+
+渲染方式两处不同：
+
+- **日历周条**：等宽 7 格，底板用 `Modifier.drawBehind` 直接画圆角矩形，位置来自连续格位，
+  既不用撑覆盖层，也没有「量不出格子高度」的问题；文字与圆点颜色按 `selectionEmphasis` 插值。
+- **待办筛选行**：chip 宽度不等，做不了滑动的实体块，于是底色/描边/文字都按强调度插值，
+  拖动时高亮在两片之间连续移动，点选时平滑过渡。
+
+### 别把连续量读到顶层
+
+`pagerSelection` 的读取**必须下推到真正需要它的子组件**（`WeekStrip` / `ScopeFilterRow`）：
+它拖动时每帧都变，读到屏幕顶层会把整棵子树拖进每帧重组，反而更卡、更不跟手。
+
+### 相邻页才动画，跨多页直接跳
+
+点分类 chip、点日期、点顶部箭头时的反向同步（scope/选中日 → pager）分两种：
+
+```kotlin
+if (abs(target - pagerState.settledPage) <= 1) pagerState.animateScrollToPage(target)
+else pagerState.scrollToPage(target)
+```
+
+跨多页 `animate` 会一路掠过中间页，每页都要现算一次列表（日历每页一个 `LazyColumn`），
+既卡顿又没有信息量。跳转时高亮仍由 `pagerSelection` 插值，所以看上去是「高亮滑到新位置」。
+
+### 验证
+
+- `core:designsystem` 新增 `PagerSelectionTest`（5 个用例）：格位换算、跨组夹取、空组、
+  强调度连续性与越界保护。
+- 安卓全量单测 **184 passed / 0 failed**（`./gradlew test --offline`，需 `TODO_TEST_HOME`）。
+- 手感与动画只能真机确认 —— 这两处改动没有可自动化的判据。
