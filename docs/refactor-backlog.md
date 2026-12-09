@@ -35,7 +35,7 @@
 | 安卓 `api()`→`implementation()` | ✅ 已修 | 18968a9，暴露 2 处隐式依赖；见七点三 |
 | 安卓 `SettingsViewModel` 直连网络/DB | ✅ 已修 | c6189d9；见七点三 |
 | windows 逆向分层依赖 | ⏳ 待做 | 本机无法编译 Rust；见七点三 A3 |
-| store 行为测试（拆分前置） | ⏳ 待做 | 见第十节末，唯一「本机可做且该做」的前置 |
+| store 行为测试（拆分前置） | ✅ 已补 | 09cbaf2，13 项；`npm test` 现有 25 项 |
 
 ## 二、已处理的条目与结论修正
 
@@ -509,9 +509,22 @@ svelte-check 会报 `Error: selector expected (css)`，但需要翻到具体行�
 到各类查找器、计数器、视图过滤全在里面。这是真正的上帝对象，拆分方向是按域拆子 store、
 `TodoStore` 退化成门面（对外 API 不变，组件零改动）。
 
-但前端目前只有 `npm run test:task-creation`（node --test 测 task-options / task-creation），
-**store 本身没有任何行为测试**，`npm run check` 只能查类型。先拆再补测试次序反了。
-前置任务：给 store 的核心选择器与投影应用补 node --test（需 mock `ipc.ts` 的 Tauri 调用）。
+**前置已完成**（09cbaf2）：13 项行为测试，盯的是「拆分后必须不变的对外契约」——
+选择器兜底语义、视图过滤与排序、计数规则、doneWindowDays。
+
+技术上要绕两道弯，都固化进了 `scripts/`：
+1. `.svelte.ts` 的 `$state`/`$derived` 是编译期宏，node 解析不了。测试先 strip 类型、
+   再走 svelte 的 `compileModule`，最后当 ESM 导入——**加载的是真实源码**，不复制不改写。
+2. Vite 靠插件解析无扩展名 import，node 的 ESM 要求显式扩展。新增 `ts-resolve-loader.mjs`
+   补这一步。判据不能用 `path.extname(specifier) === ''`：`./ipc-bindings.generated` 的
+   extname 是 `.generated`，会被误判成已带扩展而跳过（这个坑实际踩到了）。
+
+意外收获比方案本身更能说明测试的价值：写 `countForList` 断言时我把「普通清单」误算成 2，
+测试直接报错——普通清单**不看开始时间**，没开始的也算。是测试纠正了我的理解，不是反过来。
+
+**另一个好消息**：`isTauri` 在 node 下为 false，store 自带种子数据、字段全是 public `$state`，
+所以**不需要 mock ipc**，直接注入 `store.tasks = [...]` 即可。原先预估的「需 mock Tauri 调用」
+并未成为障碍。
 
 **三个 Rust 文件（storage.rs 1594 / core_domain.rs 1542 / commands.rs 1411）**
 
@@ -562,7 +575,7 @@ TasksPanel 用 `button-secondary` 与 `field-input-sm`，但这两个类全仓�
 | ~~`SettingsOverlay.svelte`~~ | 2158 → **397** | ✅ 拆成 9 个面板 + 共享样式层 |
 | ~~`AiIntentModal.svelte`~~ | 1207 → 1031 | ✅ script 搬出 221 行到 lib；markup/style 不拆（第十节第二个案例） |
 | ~~`Session.java`~~ | 1399 → 1377 | ✅ 只提取 SessionPreferences（七点三 A4） |
-| `store.svelte.ts` | 2072 | ⏸ 该拆（115 个成员的上帝对象），**前置是补 store 行为测试** |
+| `store.svelte.ts` | 2072 | ⬜ 该拆（115 个成员的上帝对象）；**行为测试已补（09cbaf2），可以开工** |
 | `TodoPanelView.java` | 1107 | ❌ 已评估不拆：方法多而短，拆开需回调链且 UI 无法验证 |
 | `storage.rs` | 1594 | ⏸ 本机无法编译 Rust，留到 Windows 环境 |
 | `core_domain.rs` | 1542 | ⏸ 同上；改动前先读七点五的时钟结论 |
