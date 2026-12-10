@@ -1,12 +1,27 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { Info } from 'lucide-svelte';
+  import { getVersion } from '@tauri-apps/api/app';
   // 面板结构样式（settings-panel / setting-group 等）来自共享文件：
   // 它们被 8 个面板共用，不能靠父组件的 scoped 样式穿过组件边界。
   import './settings-shared.css';
+
+  // 版本号从 Tauri 运行时读（即 tauri.conf.json 的 version，也就是 exe 资源的版本）。
+  // 之前是硬编码的字符串，改了 package.json / tauri.conf.json 也不会跟着变，
+  // 导致 0.2.0 的包里关于页还显示 v0.1.0。
+  let version = $state('');
+  onMount(async () => {
+    try {
+      version = await getVersion();
+    } catch {
+      // 浏览器预览没有 Tauri 运行时，读不到就留空。
+      version = '';
+    }
+  });
 </script>
 
 <!--
-  「关于」面板：全静态，原本是 SettingsOverlay 里 2158 行的一部分。
+  「关于」面板：原本是 SettingsOverlay 里 2158 行的一部分，抽出时把版本号改成运行时读取。
   拆出的同时把 .about-hero / .about-mark / .build-chip / .about-list 四个
   仅此处使用的样式一起搬过来（Svelte 的 style 是组件级作用域，必须跟着走）。
   .info-banner / .info-icon 是跨面板共享的，留在父组件。
@@ -16,7 +31,7 @@
     <div class="about-mark">✓</div>
     <div>
       <h3>待办清单</h3>
-      <p>Windows 端 UI 原型 · v0.1.0</p>
+      <p>Windows 端{version ? ` · v${version}` : ''}</p>
     </div>
     <span class="build-chip">Tauri 2 · Svelte 5</span>
   </div>
@@ -33,7 +48,7 @@
 
   <div class="info-banner">
     <Info size="13" class="info-icon" />
-    <span>当前为交互原型，任务数据在内存中；接入 Rust 后所有读写经 typed IPC commands。</span>
+    <span>所有读写经 typed IPC commands，业务数据由 Rust 侧投影维护并落 SQLite。</span>
   </div>
 </div>
 
