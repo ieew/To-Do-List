@@ -1,7 +1,7 @@
 {
   "name": "todo-windows-ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "待办清单 Windows 端 UI 原型（Tauri 2 + Svelte 5）",
   "scripts": {

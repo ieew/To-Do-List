@@ -8,6 +8,14 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID_VERSION = Path("android/version.properties")
 IME_VERSION = Path("ime-plugin/src/java/com/dshkit/core/Session.java")
+# Windows 端的版本号分散在四处，必须一起改：Cargo.toml 管编译期版本，
+# Cargo.lock 里那个包版本不跟着改，--locked 构建会直接失败。
+WINDOWS_VERSIONS = (
+    (Path("windows/package.json"), r'"version": "([^"\r\n]*)"'),
+    (Path("windows/src-tauri/tauri.conf.json"), r'"version": "([^"\r\n]*)"'),
+    (Path("windows/src-tauri/Cargo.toml"), r'^version = "([^"\r\n]*)"$'),
+    (Path("windows/src-tauri/Cargo.lock"), r'(?<=name = "todo-windows"\nversion = ")([^"\r\n]*)"'),
+)
 SEMVER = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 MAX_CODE = 2_100_000_000
 
@@ -38,9 +46,30 @@ def replace_value(text, match, value):
 
 
 def prepare_release(root, target, level):
-    """先验证并在内存里准备完整修改；任何校验失败都不落盘。"""
+    """先验证并在内存里准备完整修改；任何校验失败都不落盘。
+
+    返回 (edits, summary)，edits 是 [(path, text)]。Android 与 IME 只有一个文件，
+    Windows 的版本号分散在 package.json / tauri.conf.json / Cargo.toml 三处，
+    必须一起改 —— 只改一处的后果是 exe 资源里的版本与实际发布号不一致。
+    """
+    if target == "windows":
+        edits = []
+        expected = None
+        new_name = None
+        for relative, pattern in WINDOWS_VERSIONS:
+            path = root / relative
+            text = path.read_text(encoding="utf-8")
+            match = unique_match(pattern, text, f"{relative} 的 version")
+            old_name = match.group(1)
+            if expected is None:
+                expected = old_name
+                new_name = next_version(old_name, level)
+            elif old_name != expected:
+                raise ValueError(f"Windows 三处版本号不一致：{expected} 与 {old_name}（{relative}）")
+            edits.append((path, replace_value(text, match, new_name)))
+        return edits, f"Windows {expected} → {new_name}（package.json / tauri.conf.json / Cargo.toml）"
     if target not in ("android", "ime"):
-        raise ValueError("目标必须为 android 或 ime")
+        raise ValueError("目标必须为 android、ime 或 windows")
     path = root / (ANDROID_VERSION if target == "android" else IME_VERSION)
     text = path.read_text(encoding="utf-8")
     if target == "android":
@@ -70,20 +99,21 @@ def prepare_release(root, target, level):
         text = replace_value(text, match, new_name)
         summary = f"插件 {old_name} → {new_name}（不修改协议号 PROTOCOL）"
     else:
-        raise ValueError("目标必须为 android 或 ime")
-    return path, text, summary
+        raise ValueError("目标必须为 android、ime 或 windows")
+    return [(path, text)], summary
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=["android", "ime"])
+    parser.add_argument("target", choices=["android", "ime", "windows"])
     parser.add_argument("level", choices=["major", "minor", "patch"])
     parser.add_argument("--dry-run", action="store_true", help="只预览，不写文件")
     args = parser.parse_args()
     try:
-        path, text, summary = prepare_release(ROOT, args.target, args.level)
+        edits, summary = prepare_release(ROOT, args.target, args.level)
         if not args.dry_run:
-            path.write_text(text, encoding="utf-8")
+            for path, text in edits:
+                path.write_text(text, encoding="utf-8")
         print(("[预览] " if args.dry_run else "") + summary)
     except (OSError, ValueError) as exc:
         print(f"版本升级失败：{exc}", file=sys.stderr)

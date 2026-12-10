@@ -26,6 +26,25 @@ class VersioningTests(unittest.TestCase):
             'public static final String PLUGIN_VERSION = "0.3.34";\n'
             'public static final int PROTOCOL = 1;\n', encoding="utf-8",
         )
+        # Windows 的版本号分散在三处，缺一处 exe 资源就会和包名对不上。
+        self.windows = {}
+        for relative, _ in versioning.WINDOWS_VERSIONS:
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.windows[relative] = path
+        self._write_windows("0.1.0")
+
+    def _write_windows(self, version):
+        """夹具按真实格式写：JSON、TOML、以及 Cargo.lock 的 package 段。"""
+        for relative, _ in versioning.WINDOWS_VERSIONS:
+            path = self.windows[relative]
+            if path.name == "Cargo.lock":
+                body = f'[[package]]\nname = "todo-windows"\nversion = "{version}"\n'
+            elif path.name == "Cargo.toml":
+                body = f'version = "{version}"\n'
+            else:
+                body = f'{{ "version": "{version}" }}\n'
+            path.write_text(body, encoding="utf-8")
 
     def test_semver_rollover(self):
         for level, expected in [("patch", "2.7.10"), ("minor", "2.8.0"), ("major", "3.0.0")]:
@@ -43,7 +62,8 @@ class VersioningTests(unittest.TestCase):
         before = self.android.read_text(encoding="utf-8")
         for level, expected in [("patch", "0.1.64"), ("minor", "0.2.0"), ("major", "1.0.0")]:
             with self.subTest(level=level):
-                path, text, _ = versioning.prepare_release(self.root, "android", level)
+                edits, _ = versioning.prepare_release(self.root, "android", level)
+                path, text = edits[0]
                 self.assertEqual(path, self.android)
                 self.assertIn(f"versionName={expected}\n", text)
                 self.assertIn("versionCode=64\n", text)
@@ -53,7 +73,8 @@ class VersioningTests(unittest.TestCase):
     def test_repeated_releases_and_reversed_field_order(self):
         self.android.write_text("versionCode=63\nversionName=0.1.63\n", encoding="utf-8")
         for level, expected, code in [("minor", "0.2.0", 64), ("patch", "0.2.1", 65), ("major", "1.0.0", 66)]:
-            path, text, _ = versioning.prepare_release(self.root, "android", level)
+            edits, _ = versioning.prepare_release(self.root, "android", level)
+            path, text = edits[0]
             path.write_text(text, encoding="utf-8")
             self.assertIn(f"versionName={expected}\n", text)
             self.assertIn(f"versionCode={code}\n", text)
@@ -62,7 +83,8 @@ class VersioningTests(unittest.TestCase):
         android_before = self.android.read_bytes()
         for level, expected in [("patch", "0.3.35"), ("minor", "0.4.0"), ("major", "1.0.0")]:
             with self.subTest(level=level):
-                path, text, _ = versioning.prepare_release(self.root, "ime", level)
+                edits, _ = versioning.prepare_release(self.root, "ime", level)
+                path, text = edits[0]
                 self.assertEqual(path, self.ime)
                 self.assertIn(f'PLUGIN_VERSION = "{expected}";', text)
                 self.assertIn("PROTOCOL = 1;", text)
@@ -90,6 +112,26 @@ class VersioningTests(unittest.TestCase):
         self.ime.write_text(self.ime.read_text(encoding="utf-8") * 2, encoding="utf-8")
         with self.assertRaises(ValueError):
             versioning.prepare_release(self.root, "ime", "minor")
+
+    def test_windows_updates_all_three_files(self):
+        for level, expected in [("patch", "0.1.1"), ("minor", "0.2.0"), ("major", "1.0.0")]:
+            with self.subTest(level=level):
+                self._write_windows("0.1.0")
+                edits, _ = versioning.prepare_release(self.root, "windows", level)
+                self.assertEqual(len(edits), len(versioning.WINDOWS_VERSIONS))
+                for path, text in edits:
+                    self.assertIn(expected, text)
+                    path.write_text(text, encoding="utf-8")
+                for relative, _ in versioning.WINDOWS_VERSIONS:
+                    self.assertIn(expected, self.windows[relative].read_text(encoding="utf-8"))
+
+    def test_windows_rejects_inconsistent_versions(self):
+        # 三处不一致时不能瞎改，否则 exe 资源和包名会对不上。
+        self._write_windows("0.1.0")
+        first = versioning.WINDOWS_VERSIONS[0][0]
+        self.windows[first].write_text('{ "version": "0.3.0" }\n', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            versioning.prepare_release(self.root, "windows", "minor")
 
     def test_cli_dry_run_and_write_without_git(self):
         # 复制到无 .git 的目录，验证版本升级不依赖 Git、也不依赖调用时的工作目录。
