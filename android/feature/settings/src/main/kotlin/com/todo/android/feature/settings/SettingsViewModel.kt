@@ -358,9 +358,16 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 when (val result = action()) {
-                    RecoveryOutcome.Success -> {
+                    is RecoveryOutcome.Success -> {
                         _recovery.value = null
-                        local.value = local.value.copy(toast = "已重新登录")
+                        // 服务端逐条隔离了无法恢复的修改：登录要成功，但丢失必须说清楚。
+                        local.value = local.value.copy(
+                            toast = if (result.discarded > 0) {
+                                "已重新登录；${result.discarded} 条无法恢复的修改已丢弃"
+                            } else {
+                                "已重新登录"
+                            },
+                        )
                     }
                     is RecoveryOutcome.Review -> {
                         val previous = _recovery.value
@@ -452,16 +459,20 @@ class SettingsViewModel @Inject constructor(
         if (local.value.busy) return
         viewModelScope.launch {
             val cloudRecoveryPending = repository.reauthCloudToken() != null
-            if (cloudRecoveryPending && sessionManager.load()?.hasCredentials != true) {
-                local.value = local.value.copy(toast = "云端恢复尚未完成，请先重新登录以继续恢复")
-                return@launch
-            }
+            // 云端恢复中途也允许退出：退出本身就是「放弃恢复」的一条出路，
+            // 清掉半成品快照即可，不要把用户锁在设置页（与 Windows 端保持一致）。
             if (cloudRecoveryPending) repository.clearReauthCloudToken()
             accountManager.logout()
             recoveryManager.cancel()
             syncEngine.bootstrap()
             _recovery.value = null
-            local.value = local.value.copy(toast = "已退出登录（本地数据保留）")
+            local.value = local.value.copy(
+                toast = if (cloudRecoveryPending) {
+                    "已退出登录，未完成的云端恢复已放弃（本地数据保留）"
+                } else {
+                    "已退出登录（本地数据保留）"
+                },
+            )
         }
     }
 

@@ -22,7 +22,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 
 sealed interface RecoveryOutcome {
-    data object Success : RecoveryOutcome
+    /** [discarded] 是服务端逐条隔离掉的、无法恢复的本机修改数量。 */
+    data class Success(val discarded: Int = 0) : RecoveryOutcome
     data class Review(val conflicts: List<RecoveryConflict>) : RecoveryOutcome
     data class Failure(val message: String) : RecoveryOutcome
 }
@@ -178,6 +179,11 @@ class RecoveryManager @Inject constructor(
         return outcome
     }
 
+    private companion object {
+        /** 这些失败说明当前恢复尝试本身已不可用，必须丢弃后重建。 */
+        val INVALID_ATTEMPT_CODES = setOf("reauth_expired", "reauth_invalid_op")
+    }
+
     private suspend fun accept(session: SessionTokens, result: ApiResult<RecoveryResponse>): RecoveryOutcome = when (result) {
         is ApiResult.Success -> {
             val response = result.value
@@ -193,7 +199,10 @@ class RecoveryManager @Inject constructor(
                 review = next
                 RecoveryOutcome.Review(next.conflicts)
             } else {
-                if (result.failure.code == "reauth_expired") clearAttempt()
+                // 凭证过期、或本机待恢复数据被服务端判为不合法时，旧尝试已经没用：
+                // 清掉它，下次重新输入密码会用新的请求 ID 重建，否则会一直按同一条记录被拒
+                // （Windows 端此前正是这样卡在「待恢复操作无效」上）。
+                if (result.failure.code in INVALID_ATTEMPT_CODES) clearAttempt()
                 RecoveryOutcome.Failure(result.failure.message)
             }
         }
@@ -206,7 +215,9 @@ class RecoveryManager @Inject constructor(
             accessExpiresAt = tokens.accessExpiresAt, refreshExpiresAt = tokens.refreshExpiresAt,
             username = response.user.username, displayName = response.user.displayName))
         clearAttempt()
-        return RecoveryOutcome.Success
+        return RecoveryOutcome.Success(
+            response.results.count { it.status == "discarded" },
+        )
     }
 
     fun cancel() = clearAttempt()
@@ -233,7 +244,7 @@ class RecoveryManager @Inject constructor(
                 config.update(session.serverUrl)
                 block(session)
             }
-            if (outcome == RecoveryOutcome.Success) {
+            if (outcome is RecoveryOutcome.Success) {
                 engine.bootstrap()
                 engine.runOnce()
             }

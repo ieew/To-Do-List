@@ -64,6 +64,14 @@ Windows 客户端登录过期后出现过三种互相矛盾的表现，根因分
 
 验收：服务端 `pytest` **266 passed**（新增 `test_invalid_ops_are_discarded_instead_of_failing_the_batch`）；Windows 前端 `npm test` **62 passed**、`npm run check` **0 错 0 警**、`npm run build` 通过；容器内 `cargo test --lib --no-default-features` **170 passed**。
 
+**Android 端排查结论**：恢复界面本来就是独立的 `RecoveryDialog`（不是内嵌设置页），也没有「过期横幅盖住恢复错误」的问题（过期提示是状态文案，弹窗错误走独立 toast）。但有两处与 Windows 同源的缺陷，已一并修掉：
+
+1. 恢复失败后不清除当前尝试——`reauth_expired` 才清，`reauth_invalid_op` 会一直复用同一条恢复记录被反复拒绝；现在两者都清，下次重新输入密码会用新请求 ID 重建。
+2. 云端恢复中途（已取快照令牌、尚未激活）时拒绝退出登录。现在允许退出并放弃半成品恢复（清令牌），提示「未完成的云端恢复已放弃」。
+3. 顺带对齐：恢复成功时若服务端隔离了无法恢复的操作，toast 会带上丢弃条数（`RecoveryOutcome.Success.discarded`）。
+
+Android 验收：`:app:compileDebugKotlin` 通过，全仓 `./gradlew test` **405 passed / 0 failed**。
+
 ### 已知限制（设计允许的后续增强，非缺陷）
 
 1. 两端 UI 只验证到编译与单测，**未做真机/桌面实机走查**（本机无显示与 Android 设备）。
