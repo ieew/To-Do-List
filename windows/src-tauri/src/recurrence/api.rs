@@ -160,6 +160,29 @@ impl RecurrenceApi {
         .await
     }
 
+    pub async fn preview_schedule(&self, access_token: &str, body: &Value) -> Result<Value, ApiError> {
+        self.send(
+            self.http
+                .post(self.url("/recurrence/schedule-preview"))
+                .bearer_auth(access_token)
+                .json(body),
+        )
+        .await
+    }
+
+    pub async fn save_plan(
+        &self,
+        access_token: &str,
+        plan_id: Option<&str>,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
+        let request = match plan_id {
+            Some(id) => self.http.patch(self.url(&format!("/recurrence/plans/{id}"))),
+            None => self.http.post(self.url("/recurrence/plans")),
+        };
+        self.send(request.bearer_auth(access_token).json(body)).await
+    }
+
     pub async fn list_runs(
         &self,
         access_token: &str,

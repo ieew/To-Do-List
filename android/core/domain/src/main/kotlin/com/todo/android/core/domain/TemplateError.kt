@@ -79,6 +79,7 @@ data class TemplateNode(
     val title: String,
     /** 深度：根为 0，用于界面缩进。 */
     val depth: Int = 0,
+    val branchEnabled: Boolean = true,
 ) {
     val isTask: Boolean get() = kind == "task"
 
@@ -97,6 +98,7 @@ data class TemplateOverrides(
     val priority: String? = null,
     val skipNodeIds: List<String> = emptyList(),
     val deactivateNodeIds: List<String> = emptyList(),
+    val activateNodeIds: List<String> = emptyList(),
 ) {
     /** 只有真的有内容时才提交 `overrides`，避免给服务端塞一堆空数组。 */
     val isEmpty: Boolean
@@ -104,7 +106,7 @@ data class TemplateOverrides(
             notes.isNullOrBlank() &&
             priority.isNullOrBlank() &&
             skipNodeIds.isEmpty() &&
-            deactivateNodeIds.isEmpty()
+            deactivateNodeIds.isEmpty() && activateNodeIds.isEmpty()
 }
 
 /** 任务优先级：与协议 6.2 的值域一致。 */

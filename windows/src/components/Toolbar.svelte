@@ -36,7 +36,7 @@
         role="tab"
         aria-selected={store.branchView === 'list'}
         title="列表视图：扁平列出任务"
-        onclick={() => store.rememberBranchView(store.selectedTaskId, 'list')}
+        onclick={() => store.rememberBranchView(null, 'list')}
       >
         列表
       </button>
@@ -45,7 +45,7 @@
         role="tab"
         aria-selected={store.branchView === 'graph'}
         title="图形视图：按父子归属缩进 + 连线"
-        onclick={() => store.rememberBranchView(store.selectedTaskId, 'graph')}
+        onclick={() => store.rememberBranchView(null, 'graph')}
       >
         图形
       </button>

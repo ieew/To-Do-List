@@ -21,7 +21,10 @@ import com.todo.android.core.domain.PlanRunRequest
 import com.todo.android.core.domain.PlanRunRequestPolicy
 import com.todo.android.core.domain.RecurrencePlan
 import com.todo.android.core.domain.recurrenceErrorFor
+import com.todo.android.core.network.ApiResult
 import com.todo.android.core.sync.DeviceSigner
+import com.todo.android.core.sync.TemplateManager
+import com.todo.android.core.sync.TemplateSummary
 import com.todo.android.core.sync.ManualRunOutcome
 import com.todo.android.core.sync.RecurrenceManager
 import com.todo.android.core.sync.SyncEngine
@@ -35,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 
 /** 列表行：计划 + 最近一轮（服务端只给计数，最近一轮单独按需取）。 */
 data class PlanRow(
@@ -52,6 +56,14 @@ data class RecurrencePlansUiState(
     val capability: DeviceExecutionCapability? = null,
     val isOwner: Boolean = false,
     val canEdit: Boolean = false,
+    val taskLists: List<Pair<String, String>> = emptyList(),
+    val tasks: List<Pair<String, String>> = emptyList(),
+    val templates: List<TemplateSummary> = emptyList(),
+    val templatesError: String? = null,
+    val templatesLoading: Boolean = false,
+    val creating: Boolean = false,
+    val createError: String? = null,
+    val createdPlanId: String? = null,
     val error: String? = null,
     val toast: String? = null,
     /** 本机已登记的设备 ID；为空表示还没取到（或未登记）。 */
@@ -108,6 +120,7 @@ class RecurrencePlansViewModel @Inject constructor(
     private val manager: RecurrenceManager,
     private val projectionHolder: ProjectionHolder,
     private val signer: DeviceSigner,
+    private val templateManager: TemplateManager,
     private val syncEngine: SyncEngine,
     private val scheduleState: LocalScheduleStateStore,
     private val candidateStore: RecurrenceCandidateStore,
@@ -170,6 +183,62 @@ class RecurrencePlansViewModel @Inject constructor(
         }
     }
 
+    suspend fun previewSchedule(cron: String, timezone: String, untilAt: String?, countLimit: Int?) =
+        manager.previewSchedule(workspaceId, cron, timezone, untilAt, countLimit)
+
+    fun preparePlanForm() {
+        if (_state.value.creating) return
+        applyLocal()
+        _state.value = _state.value.copy(createdPlanId = null, createError = null)
+    }
+
+    fun loadPlanTemplates() {
+        if (_state.value.templatesLoading) return
+        val target = workspaceId
+        _state.value = _state.value.copy(templatesLoading = true, templatesError = null, templates = emptyList())
+        viewModelScope.launch {
+            val result = templateManager.loadTemplates(target)
+            if (workspaceId != target) return@launch
+            _state.value = when (result) {
+                is ApiResult.Success -> _state.value.copy(templates = result.value, templatesLoading = false)
+                is ApiResult.Failure -> _state.value.copy(
+                    templatesLoading = false,
+                    templatesError = result.failure.message ?: "无法读取模板",
+                )
+            }
+        }
+    }
+
+    fun createPlan(body: JsonObject, executorDeviceId: String?) {
+        val state = _state.value
+        if (!state.canEdit || state.creating) return
+        if (executorDeviceId != null && (!state.isOwner || executorDeviceId != state.thisDeviceId)) return
+        _state.value = state.copy(creating = true, createError = null)
+        viewModelScope.launch {
+            if (executorDeviceId != null) {
+                val proof = manager.ensureProofToken(executorDeviceId)
+                if (proof is ApiResult.Failure) {
+                    _state.value = _state.value.copy(creating = false, createError = proof.failure.message)
+                    return@launch
+                }
+            }
+            when (val result = manager.createPlan(body)) {
+                is ApiResult.Success -> {
+                    _state.value = _state.value.copy(
+                        creating = false,
+                        createdPlanId = (result.value["plan_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content,
+                        toast = "已创建重演计划",
+                    )
+                    refresh()
+                }
+                is ApiResult.Failure -> _state.value = _state.value.copy(
+                    creating = false,
+                    createError = recurrenceErrorFor(result.failure.code, result.failure.message).message ?: "创建计划失败",
+                )
+            }
+        }
+    }
+
     fun showToast(message: String?) {
         _state.value = _state.value.copy(toast = message)
     }
@@ -204,6 +273,8 @@ class RecurrencePlansViewModel @Inject constructor(
             workspaceName = projection.workspaces.firstOrNull { it.id == workspaceId }?.name.orEmpty(),
             isOwner = role == ROLE_OWNER,
             canEdit = role == ROLE_OWNER || role == ROLE_EDITOR,
+            taskLists = projection.taskLists.map { it.id to it.name },
+            tasks = projection.tasks.map { it.id to it.title },
         )
     }
 

@@ -5,8 +5,10 @@ import {
   templateErrorMessage,
   templateNodeOptions,
   templateOverrides,
+  templatePreviewRows,
   templateRootTitle,
   templateSummaryLabel,
+  taskTemplateDefinition,
   validateTemplateForm
 } from '../src/lib/templates.ts';
 
@@ -16,6 +18,14 @@ import {
  * 模板定义由服务端校验，这里只测「定义 → 界面」这一层的确定性：
  * 节点排序与缩进、可跳过节点的范围、覆盖项的最小集合与错误码翻译。
  */
+
+import {
+  editorRows,
+  moveTemplateNode,
+  readEditableTemplate,
+  templateSubtree,
+  validateTemplateEditor
+} from '../src/lib/template-editor.ts';
 
 const definition = {
   schema_version: 1,
@@ -58,12 +68,12 @@ test('templateRootTitle：取深度 0 的节点标题', () => {
   assert.equal(templateRootTitle({ nodes: [] }), '');
 });
 
-test('skippableNodeOptions：根节点不可跳过，步骤不作为独立选项', () => {
+test('skippableNodeOptions：根节点不可跳过，步骤可单独选中', () => {
   const rows = skippableNodeOptions(definition);
   assert.deepEqual(
     rows.map((row) => row.id),
-    ['n2', 'n4'],
-    '只有非根的任务节点能勾选跳过'
+    ['n2', 'n3', 'n4', 'n5'],
+    '非根节点均可勾选跳过'
   );
 });
 
@@ -125,4 +135,52 @@ test('templateErrorMessage：模板类错误码翻成中文', () => {
   );
   assert.equal(templateErrorMessage(''), '模板操作失败，请重试');
   assert.equal(templateErrorMessage('未知错误'), '未知错误');
+});
+
+test('模板预览按分支展开，关闭和省略分别继承', () => {
+  const rows = templatePreviewRows(definition, ['n2'], [], true);
+  assert.deepEqual(rows.map((row) => row.id), ['n1', 'n2', 'n4', 'n5', 'n3']);
+  assert.deepEqual(rows.filter((row) => row.omitted).map((row) => row.id), ['n2', 'n4', 'n5']);
+  const paused = templatePreviewRows(definition, [], ['n2'], true);
+  assert.equal(paused.find((row) => row.id === 'n2').ownInactive, true);
+  assert.equal(paused.find((row) => row.id === 'n4').parentInactive, true);
+  assert.equal(paused.find((row) => row.id === 'n3').parentInactive, false);
+  assert.equal(paused.some((row) => row.omitted), false);
+});
+
+test('保存任务为模板保留树、默认关闭状态和相对日期，清单步骤重新开始', () => {
+  const root = {
+    id: 'task-root', title: '发布流程', priority: 'high', notes: '上线当天',
+    startAt: '2026-01-02T10:00:00Z', dueAt: '2026-01-03T10:00:00Z',
+    subtasks: [{ id: 'step-root', text: '运行验证', done: true, order: 1 }]
+  };
+  const child = {
+    id: 'task-child', parent_id: root.id, title: '补发公告',
+    branch_enabled: false, branch_order: 2, subtasks: []
+  };
+  const saved = taskTemplateDefinition(root, [root, child], 'relative');
+  assert.deepEqual(saved.nodes[0].fields.due_at, { kind: 'relative', offset_seconds: 86400 });
+  assert.equal(saved.nodes[1].done, false);
+  assert.equal(saved.nodes[2].parent_node_id, saved.root_id);
+  assert.equal(saved.nodes[2].branch_enabled, false);
+  assert.deepEqual(taskTemplateDefinition(root, [root], 'unset').nodes[0].fields.due_at, { kind: 'unset' });
+});
+
+test('模板编辑器保留节点默认值并正确重排混合子项', () => {
+  const draft = readEditableTemplate({
+    ...definition,
+    nodes: definition.nodes.map((node) => node.node_id === 'n4'
+      ? { ...node, branch_enabled: false, tag_ids: ['weekly'], fields: { due_at: { kind: 'relative', offset_seconds: 3600 } } }
+      : node)
+  });
+  assert.equal(validateTemplateEditor('发布计划', draft), null);
+  assert.deepEqual([...templateSubtree(draft.nodes, 'n2')].sort(), ['n2', 'n4', 'n5']);
+  assert.strictEqual(moveTemplateNode(draft.nodes, 'n2', 'n4'), draft.nodes, '拒绝移动到自己的后代');
+  const moved = moveTemplateNode(draft.nodes, 'n4', 'n1', 0);
+  const first = editorRows(moved)[1].node;
+  assert.equal(first.node_id, 'n4');
+  assert.equal(first.parent_node_id, 'n1');
+  assert.deepEqual(first.fields.due_at, { kind: 'relative', offset_seconds: 3600 });
+  assert.deepEqual(first.tag_ids, ['weekly']);
+  assert.equal(first.branch_enabled, false);
 });

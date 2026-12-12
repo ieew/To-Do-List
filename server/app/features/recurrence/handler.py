@@ -16,10 +16,20 @@ from app.features.recurrence.schemas import (
     PlanRunRequest,
     PlanStatusRequest,
     PlanUpdateRequest,
+    SchedulePreviewRequest,
 )
 from app.services import Services
 
 router = APIRouter(prefix="/recurrence", tags=["recurrence"])
+
+
+@router.post("/schedule-preview")
+async def schedule_preview(
+    payload: SchedulePreviewRequest,
+    services: Annotated[Services, Depends(get_services)],
+    user_id: Annotated[str, Depends(get_current_user)],
+) -> dict:
+    return await usecase.preview_schedule(services, user_id, **payload.model_dump())
 
 
 @router.get("/plans")

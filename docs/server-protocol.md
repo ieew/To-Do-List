@@ -1379,10 +1379,15 @@ Content-Type: application/json
 
 校验：单根、无环、父存在、深度 ≤20、节点 ≤200、定义 ≤64KB。时间三种写法 `{"kind":"unset"}` / `{"kind":"absolute","value":RFC3339}` / `{"kind":"relative","offset_seconds":N}`。任务节点允许的 `fields` 为 `notes`、`priority`、`start_at`、`due_at`、`remind_at`、`assignee_id`、`order`、`branch_order`。
 
+完整任务节点可在 `fields` 外声明 `tag_ids`，值为当前工作区的附加标签 ID 列表。保存和生成时校验引用。生成的任务通过标准 `__tag` 操作关联标签。复制模板时，节点配置随新模板保存，已有重演计划继续指向原模板。
+
+实例化的 `overrides` 可覆盖根任务的标题、备注和优先级。`skip_node_ids` 省略指定子项及其下级，`deactivate_node_ids` 对仍会生成的完整任务设置关闭状态，`activate_node_ids` 可启用模板中默认关闭的完整任务。同一节点同时出现在启用与关闭集合时，关闭优先。`activate=false` 对全部任务覆盖为关闭。覆盖项只影响本次实例，模板定义及修订保持原样。
+
 ### 19.5 重演计划
 
 | 路由 | 说明 |
 | --- | --- |
+| `POST /v1/recurrence/schedule-preview` | 给有权查看工作区的用户计算未来最多 5 次定时点；不创建计划或轮次 |
 | `GET /v1/recurrence/plans?workspace_id=` | 计划列表，含状态、原因、执行方、剩余额度、下次触发与已跑轮次 |
 | `POST /v1/recurrence/plans` | 创建计划（`source_kind` = `template` / `snapshot` / `inline`） |
 | `PATCH /v1/recurrence/plans/{plan_id}` | 按 `expected_revision` 更新配置 |
@@ -1395,6 +1400,8 @@ Content-Type: application/json
 调度约定：五段式 Cron + IANA 时区，按本地时间求候选并持久化 UTC；夏令时跳过的本地分钟不生成，重复的本地分钟只取第一次；恢复点严格排他，跨过的定时点跳过且不补建；额度与截止同时设置时先达到者生效；成功生成整轮才计一次额度（`count_used`）。挂载分支关闭或目标删除时计划进入 `blocked`；执行方为 `device` 时当前服务端拒绝生成（`409 plan_executor_unavailable`）。
 
 计划状态、额度、下次触发与执行版本会以 `recurrence_control` op 进入同步日志；该实体是保留实体，普通 push 写入一律 `reserved_field`，执行权不能通过 LWW 夺取。
+
+Cron 预览接受 `workspace_id`、`cron`、`timezone` 与可选的 `count_limit` 和 `until_at`。服务端从当前时刻向前计算，截止时刻为排他边界，次数为零时返回空列表。响应包含计划时区 `timezone` 与带该时区偏移的 `occurrences`。预览列出符合规则的定时点，运行时仍由计划状态、执行权和跳过策略决定是否实际生成任务。
 
 ### 19.6 设备身份与执行方交接
 

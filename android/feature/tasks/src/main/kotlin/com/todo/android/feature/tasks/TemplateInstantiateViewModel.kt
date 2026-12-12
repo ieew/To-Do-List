@@ -3,7 +3,7 @@ package com.todo.android.feature.tasks
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.todo.android.core.data.ProjectionHolder
-import com.todo.android.core.domain.TaskPriority
+import com.todo.android.core.domain.TemplateDefinitionParser
 import com.todo.android.core.domain.TemplateInstantiatePolicy
 import com.todo.android.core.domain.TemplateNode
 import com.todo.android.core.domain.TemplateOverrides
@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * 「从模板新建」的界面状态（协议 19.4）。
@@ -25,6 +27,12 @@ import kotlinx.coroutines.launch
  * 模板列表来自服务端；选择模板后在本地解析出节点供「跳过」勾选，实例化命令
  * 交给服务端在单个事务里写出整棵树，随后触发一次同步把新任务拉进投影。
  */
+data class TemplateEditorSession(
+    val source: TemplateSummary?,
+    val copy: Boolean,
+    val workspaceId: String,
+)
+
 @HiltViewModel
 class TemplateInstantiateViewModel @Inject constructor(
     private val templates: TemplateManager,
@@ -36,20 +44,21 @@ class TemplateInstantiateViewModel @Inject constructor(
         val templates: List<TemplateSummary> = emptyList(),
         val selected: TemplateSummary? = null,
         val title: String = "",
-        val priority: String = TaskPriority.MID.code,
+        val priority: String? = null,
         val listId: String? = null,
         /** 本次勾选跳过的节点（已连同子树展开）。 */
         val skipped: Set<String> = emptySet(),
+        val changedActivation: Set<String> = emptySet(),
         val busy: Boolean = false,
+        val editor: TemplateEditorSession? = null,
         val error: String? = null,
         val toast: String? = null,
         /** 实例化成功的提示；界面看到后关闭弹层。 */
         val completed: String? = null,
     ) {
         val nodes: List<TemplateNode> get() = selected?.nodes.orEmpty()
-
-        /** 可勾选跳过的节点：根节点不允许跳过。 */
-        val skippable: List<TemplateNode> get() = TemplateInstantiatePolicy.skippableNodes(nodes)
+        val rootTitle: String
+            get() = nodes.firstOrNull { it.isRoot }?.let(TemplateDefinitionParser::labelOf).orEmpty()
 
         /** 展开后的跳过集合（服务端语义：连同子树）。 */
         val expandedSkip: Set<String>
@@ -88,7 +97,7 @@ class TemplateInstantiateViewModel @Inject constructor(
         open()
     }
 
-    private fun loadTemplates(workspaceId: String) {
+    private fun loadTemplates(workspaceId: String, selectedId: String? = null) {
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
             when (val result = templates.loadTemplates(workspaceId)) {
@@ -96,6 +105,7 @@ class TemplateInstantiateViewModel @Inject constructor(
                     _state.value = _state.value.copy(
                         loading = false,
                         templates = result.value,
+                        selected = selectedId?.let { id -> result.value.firstOrNull { it.templateId == id } },
                         error = if (result.value.isEmpty()) "这个工作区还没有模板" else null,
                     )
                 }
@@ -108,12 +118,56 @@ class TemplateInstantiateViewModel @Inject constructor(
         }
     }
 
-    /** 选中模板：标题默认沿用模板名，优先级回到「中」，跳过集合清空。 */
+    fun openEditor(source: TemplateSummary? = null, copy: Boolean = false) {
+        val workspace = projectionHolder.projection.value
+        val role = workspace.members.firstOrNull { it.userId == workspace.currentUserId }?.role
+        if (_state.value.busy || role !in setOf("owner", "editor")) return
+        _state.value = _state.value.copy(editor = TemplateEditorSession(source, copy, workspace.activeWorkspaceId), error = null)
+    }
+
+    fun closeEditor() {
+        if (_state.value.busy) return
+        _state.value = _state.value.copy(editor = null, error = null)
+        reload()
+    }
+
+    fun saveEditor(name: String, definition: JsonObject, commandId: String) {
+        val state = _state.value
+        val session = state.editor ?: return
+        if (state.busy) return
+        if (projectionHolder.projection.value.activeWorkspaceId != session.workspaceId) {
+            _state.value = state.copy(error = "工作区已切换，请重新打开编辑器")
+            return
+        }
+        val source = session.source.takeUnless { session.copy }
+        _state.value = state.copy(busy = true, error = null)
+        viewModelScope.launch {
+            when (val result = templates.save(
+                session.workspaceId, name.trim(), definition, commandId, source?.templateId, source?.revision,
+            )) {
+                is ApiResult.Success -> {
+                    val id = (result.value["template_id"] as? JsonPrimitive)?.content
+                    _state.value = _state.value.copy(
+                        editor = null, busy = false, title = "", priority = null,
+                        skipped = emptySet(), changedActivation = emptySet(), toast = "已保存模板",
+                    )
+                    loadTemplates(session.workspaceId, id)
+                }
+                is ApiResult.Failure -> {
+                    val message = templateErrorFor(result.failure.code, result.failure.message).message
+                    _state.value = _state.value.copy(error = message ?: result.failure.message, busy = false)
+                }
+            }
+        }
+    }
+
+    /** 换模板时清除本次覆盖项，留空沿用模板。 */
     fun select(template: TemplateSummary?) {
         _state.value = _state.value.copy(
             selected = template,
-            title = template?.name.orEmpty(),
-            priority = TaskPriority.MID.code,
+            title = "",
+            priority = null,
+            changedActivation = emptySet(),
             skipped = emptySet(),
             error = null,
         )
@@ -123,7 +177,7 @@ class TemplateInstantiateViewModel @Inject constructor(
         _state.value = _state.value.copy(title = value)
     }
 
-    fun setPriority(priority: String) {
+    fun setPriority(priority: String?) {
         _state.value = _state.value.copy(priority = priority)
     }
 
@@ -142,11 +196,21 @@ class TemplateInstantiateViewModel @Inject constructor(
         val expanded = state.expandedSkip
         _state.value = state.copy(
             skipped = if (nodeId in expanded) {
-                // 取消时把整棵子树一起解除，避免留下「父节点没跳过、子节点却跳过」的怪状态。
-                val removed = TemplateInstantiatePolicy.expandSkip(state.nodes, setOf(nodeId)).toSet()
-                state.skipped - removed
+                state.skipped - nodeId
             } else {
                 state.skipped + nodeId
+            },
+        )
+    }
+
+    fun toggleActivation(nodeId: String) {
+        val state = _state.value
+        if (state.busy || nodeId in state.expandedSkip) return
+        _state.value = state.copy(
+            changedActivation = if (nodeId in state.changedActivation) {
+                state.changedActivation - nodeId
+            } else {
+                state.changedActivation + nodeId
             },
         )
     }
@@ -166,7 +230,7 @@ class TemplateInstantiateViewModel @Inject constructor(
             _state.value = state.copy(toast = "请先登录并创建或加入工作区")
             return
         }
-        val title = state.title.trim().ifEmpty { template.name }
+        val title = state.title.trim()
         val problem = TemplateInstantiatePolicy.validate(
             title = title,
             priority = state.priority,
@@ -181,9 +245,15 @@ class TemplateInstantiateViewModel @Inject constructor(
         viewModelScope.launch {
             _state.value = _state.value.copy(busy = true)
             val overrides = TemplateOverrides(
-                title = title.takeIf { it != template.name },
+                title = title.takeIf { it.isNotEmpty() },
                 priority = state.priority,
-                skipNodeIds = state.expandedSkip.toList(),
+                skipNodeIds = state.skipped.toList(),
+                deactivateNodeIds = state.nodes.filter {
+                    it.branchEnabled && it.nodeId in state.changedActivation && it.nodeId !in state.expandedSkip
+                }.map { it.nodeId },
+                activateNodeIds = state.nodes.filter {
+                    !it.branchEnabled && it.nodeId in state.changedActivation && it.nodeId !in state.expandedSkip
+                }.map { it.nodeId },
             )
             val result = templates.instantiate(
                 workspaceId = workspaceId,
@@ -191,7 +261,6 @@ class TemplateInstantiateViewModel @Inject constructor(
                 listId = state.listId.orEmpty(),
                 overrides = overrides,
             )
-            _state.value = _state.value.copy(busy = false)
             when (result) {
                 is ApiResult.Success -> {
                     // 服务端写的是标准 op，必须 pull 一次才会出现在本地投影里。
@@ -200,14 +269,14 @@ class TemplateInstantiateViewModel @Inject constructor(
                     val message = if (result.value.created) {
                         "已从模板「${template.name}」创建 ${count} 个任务"
                     } else {
-                        "该模板已实例化过，已打开原有任务"
+                        "本次任务已创建"
                     }
-                    _state.value = _state.value.copy(completed = message, toast = message)
+                    _state.value = _state.value.copy(completed = message, toast = message, busy = false)
                 }
 
                 is ApiResult.Failure -> {
                     val message = templateErrorFor(result.failure.code, result.failure.message).message
-                    _state.value = _state.value.copy(toast = message ?: "实例化失败")
+                    _state.value = _state.value.copy(toast = message ?: "实例化失败", busy = false)
                 }
             }
         }
@@ -219,6 +288,6 @@ class TemplateInstantiateViewModel @Inject constructor(
 
     /** 关闭后清理一次性状态，下次打开是干净的表单。 */
     fun dismiss() {
-        _state.value = _state.value.copy(selected = null, completed = null, error = null, toast = null)
+        _state.value = _state.value.copy(selected = null, editor = null, completed = null, error = null, toast = null)
     }
 }

@@ -280,6 +280,30 @@ pub async fn plan_list(state: &AppState, workspace_id: &str) -> Result<Value, St
         .map_err(fail)
 }
 
+pub async fn schedule_preview(state: &AppState, body: Value) -> Result<Value, String> {
+    let Some((_client, session)) = engine::authorized_session(state).await.map_err(fail)? else {
+        return Err("请先登录云端账户（auth_required）".to_owned());
+    };
+    let api = RecurrenceApi::new(&session.account.server_url).map_err(fail)?;
+    api.preview_schedule(&session.tokens.access_token, &body)
+        .await
+        .map_err(fail)
+}
+
+pub async fn plan_save(
+    state: &AppState,
+    plan_id: Option<&str>,
+    body: Value,
+) -> Result<Value, String> {
+    let Some((_client, session)) = engine::authorized_session(state).await.map_err(fail)? else {
+        return Err("请先登录云端账户（auth_required）".to_owned());
+    };
+    let api = RecurrenceApi::new(&session.account.server_url).map_err(fail)?;
+    api.save_plan(&session.tokens.access_token, plan_id, &body)
+        .await
+        .map_err(fail)
+}
+
 pub async fn plan_runs(
     state: &AppState,
     workspace_id: &str,

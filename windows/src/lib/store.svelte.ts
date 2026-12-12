@@ -47,7 +47,7 @@ import {
 } from './task-tree';
 
 /** 每任务「上次使用视图」的本机偏好键（与全局上次使用分开存）。 */
-const TASK_VIEW_STORAGE_KEY = 'todo.branchView.perTask';
+const TASK_VIEW_STORAGE_KEY = 'todo.branchView.scoped';
 
 export { ALL_LIST_ID };
 import type {
@@ -233,15 +233,11 @@ function readStoredTaskViews(): Record<string, BranchViewMode> {
   }
 }
 
-function persistBranchViewPreference(
-  mode: BranchViewMode,
-  perTask: Record<string, BranchViewMode>
-): void {
+function persistBranchViewPreference(views: Record<string, BranchViewMode>): void {
   try {
-    localStorage.setItem(LAST_VIEW_STORAGE_KEY, mode);
-    localStorage.setItem(TASK_VIEW_STORAGE_KEY, JSON.stringify(perTask));
+    localStorage.setItem(TASK_VIEW_STORAGE_KEY, JSON.stringify(views));
   } catch {
-    /* 存储不可用时忽略：偏好只是体验优化，业务数据仍只存在 Rust 投影里。 */
+    /* 本机存储不可用时仍可在本次会话中切换。 */
   }
 }
 
@@ -260,6 +256,7 @@ class TodoStore {
   activeListId = $state(seedLists[0]?.id ?? 'today');
   activeTagId = $state<string | null>(null);
   view = $state<MainView>('today');
+  recurrenceMountId = $state<string | null>(null);
   search = $state('');
   /** 「全部」清单的已完成分页：默认 5 条，每次「加载更多」追加 7 条。 */
   doneLimit = $state(5);
@@ -291,32 +288,34 @@ class TodoStore {
    * 分支视图：列表与图形共用同一份投影与命令。
    * 切换只更新个人偏好（本机 localStorage），任务级默认视图另走 `branch_view_default`。
    */
-  branchView = $state<BranchViewMode>(readStoredBranchView());
-  /** 是否显示被关闭分支限制的任务；关闭项默认不进列表、日历、统计与计数。 */
+  private legacyBranchView = readStoredBranchView();
+  /** 是否显示被关闭分支限制的任务。 */
   showDisabledBranches = $state(false);
-  /** 每任务「上次使用视图」：本机偏好，键为任务 ID。 */
-  private lastBranchViews = $state<Record<string, BranchViewMode>>(readStoredTaskViews());
+  private branchViews = $state<Record<string, BranchViewMode>>(readStoredTaskViews());
 
-  /** 当前生效的分支视图：上次使用（本机）> 全局默认。 */
-  get activeBranchView(): BranchViewMode {
-    return this.branchView;
+  private branchViewKey(taskId: string | null): string {
+    return JSON.stringify(taskId
+      ? [this.currentUserId, this.activeWorkspaceId, taskId]
+      : [this.currentUserId]);
   }
 
-  /** 指定任务的视图：上次使用 > 任务默认 > 全局默认。 */
+  get branchView(): BranchViewMode {
+    return this.branchViews[this.branchViewKey(null)] ?? this.legacyBranchView;
+  }
+
+  /** 指定任务的视图：上次使用 > 任务默认 > 个人全局默认。 */
   branchViewFor(taskId: string | null): BranchViewMode {
     const task = this.taskById(taskId);
     return resolveViewMode(
-      taskId ? this.lastBranchViews[taskId] : null,
+      taskId ? this.branchViews[this.branchViewKey(taskId)] : null,
       task?.branch_view_default,
       this.branchView
     );
   }
 
-  /** 记录个人视图偏好：同时更新该任务与全局「上次使用」。 */
   rememberBranchView(taskId: string | null, mode: BranchViewMode): void {
-    this.branchView = mode;
-    if (taskId) this.lastBranchViews = { ...this.lastBranchViews, [taskId]: mode };
-    persistBranchViewPreference(this.branchView, this.lastBranchViews);
+    this.branchViews = { ...this.branchViews, [this.branchViewKey(taskId)]: mode };
+    persistBranchViewPreference(this.branchViews);
   }
 
   stickyMode = $state(false);
@@ -1201,6 +1200,11 @@ class TodoStore {
   async deleteTask(id: string): Promise<void> {
     const task = this.taskById(id);
     if (!task) return;
+    if (this.childTaskCount(id) > 0) {
+      this.openTask(id);
+      this.showToast('请在任务详情中选择如何处理下级任务', 'info');
+      return;
+    }
     if (isTauri) {
       try {
         await ipc.deleteTask(id);
@@ -1563,8 +1567,8 @@ class TodoStore {
     for (const childId of expectedChildIds) {
       const child = this.taskById(childId);
       if (!child) continue;
-      child.parent_task_id = null;
-      child.parent_id = null;
+      child.parent_task_id = task.parent_id ?? null;
+      child.parent_id = task.parent_id ?? null;
     }
     this.tasks = this.tasks.filter((item) => !removed.has(item.id));
     this.recomputeBranchState();

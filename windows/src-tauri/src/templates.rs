@@ -43,6 +43,7 @@ pub struct InstantiateInput {
     pub skip_node_ids: Vec<String>,
     /// 本次生成但关闭分支的节点。
     pub deactivate_node_ids: Vec<String>,
+    pub activate_node_ids: Vec<String>,
     /// false 表示整棵树生成但全部关闭分支（先预览再启用）。
     pub activate: bool,
 }
@@ -62,6 +63,7 @@ impl InstantiateInput {
             priority: None,
             skip_node_ids: Vec::new(),
             deactivate_node_ids: Vec::new(),
+            activate_node_ids: Vec::new(),
             activate: true,
         }
     }
@@ -141,6 +143,7 @@ pub fn overrides_payload(
     priority: Option<&str>,
     skip_node_ids: &[String],
     deactivate_node_ids: &[String],
+    activate_node_ids: &[String],
 ) -> Result<Value, String> {
     let mut overrides = Map::new();
     if let Some(title) = title.map(str::trim).filter(|value| !value.is_empty()) {
@@ -162,6 +165,10 @@ pub fn overrides_payload(
     let deactivate = clean_ids(deactivate_node_ids);
     if !deactivate.is_empty() {
         overrides.insert("deactivate_node_ids".into(), json!(deactivate));
+    }
+    let activate = clean_ids(activate_node_ids);
+    if !activate.is_empty() {
+        overrides.insert("activate_node_ids".into(), json!(activate));
     }
     Ok(Value::Object(overrides))
 }
@@ -193,6 +200,7 @@ pub fn instantiate_body(input: &InstantiateInput, command_id: &str) -> Result<Va
         input.priority.as_deref(),
         &input.skip_node_ids,
         &input.deactivate_node_ids,
+        &input.activate_node_ids,
     )?;
     let mut body = json!({
         "workspace_id": input.workspace_id,
@@ -263,6 +271,16 @@ impl TemplateApi {
         .await
     }
 
+    async fn save(&self, access_token: &str, body: &Value) -> Result<Value, ApiError> {
+        self.send(
+            self.http
+                .post(self.url("/templates"))
+                .bearer_auth(access_token)
+                .json(body),
+        )
+        .await
+    }
+
     pub async fn instantiate(
         &self,
         access_token: &str,
@@ -296,6 +314,11 @@ pub async fn list(state: &AppState, workspace_id: &str) -> Result<Vec<TemplateRo
         .await
         .map_err(fail)?;
     parse_templates(&value)
+}
+
+pub async fn save(state: &AppState, body: &Value) -> Result<Value, String> {
+    let (api, token) = session(state).await?;
+    api.save(&token, body).await.map_err(fail)
 }
 
 /// 用模板实例化一棵任务树，然后拉取一次把它落到本地，返回主任务 ID。
@@ -388,11 +411,11 @@ mod tests {
 
     #[test]
     fn overrides_only_carry_effective_values() {
-        let empty = overrides_payload(None, None, None, &[], &[]).expect("构造失败");
+        let empty = overrides_payload(None, None, None, &[], &[], &[]).expect("构造失败");
         assert_eq!(empty, json!({}), "没有覆盖项时必须是空对象");
 
         let skip = vec!["  n2  ".to_string(), "n2".to_string(), String::new()];
-        let filled = overrides_payload(Some("  重命名  "), Some(""), Some("high"), &skip, &[])
+        let filled = overrides_payload(Some("  重命名  "), Some(""), Some("high"), &skip, &[], &[])
             .expect("构造失败");
         assert_eq!(
             filled,
@@ -403,7 +426,7 @@ mod tests {
 
     #[test]
     fn overrides_reject_unknown_priority() {
-        let error = overrides_payload(None, None, Some("urgent"), &[], &[]).expect_err("非法优先级必须报错");
+        let error = overrides_payload(None, None, Some("urgent"), &[], &[], &[]).expect_err("非法优先级必须报错");
         assert!(error.contains("invalid_priority"), "{error}");
     }
 

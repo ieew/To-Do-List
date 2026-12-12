@@ -30,6 +30,7 @@ import com.todo.android.core.network.wire.WirePlanRunRequest
 import com.todo.android.core.network.wire.WirePlanRunResponse
 import com.todo.android.core.network.wire.WirePlanStatusRequest
 import com.todo.android.core.network.wire.WirePlanStatusResponse
+import com.todo.android.core.network.wire.WireSchedulePreview
 import com.todo.android.core.network.api.DeviceApi
 import com.todo.android.core.network.wire.WireDeviceChallengeRequest
 import com.todo.android.core.network.wire.WireDeviceKeyRequest
@@ -41,6 +42,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * 重演计划与设备执行的仓库。
@@ -100,11 +103,42 @@ class RecurrenceManager @Inject constructor(
 
     // ---- 计划管理 ----
 
+    suspend fun previewSchedule(
+        workspaceId: String,
+        cron: String,
+        timezone: String,
+        untilAt: String?,
+        countLimit: Int?,
+    ): ApiResult<WireSchedulePreview> = apiCall(json) {
+        api.previewSchedule(buildJsonObject {
+            put("workspace_id", workspaceId)
+            put("cron", cron)
+            put("timezone", timezone)
+            if (untilAt != null) put("until_at", untilAt)
+            if (countLimit != null) put("count_limit", countLimit)
+        })
+    }
+
+    suspend fun createPlan(body: JsonObject): ApiResult<JsonObject> =
+        apiCall(json) { api.createPlan(body) }
+
     suspend fun pause(workspaceId: String, planId: String): ApiResult<WirePlanStatusResponse> =
         apiCall(json) { api.setStatus(planId, WirePlanStatusRequest(workspaceId, "pause")) }
 
     suspend fun resume(workspaceId: String, planId: String): ApiResult<WirePlanStatusResponse> =
         apiCall(json) { api.setStatus(planId, WirePlanStatusRequest(workspaceId, "resume")) }
+
+    suspend fun confirmPause(workspaceId: String, planId: String): ApiResult<WirePlanStatusResponse> =
+        apiCall(json) { api.setStatus(planId, WirePlanStatusRequest(workspaceId, "ack_pause")) }
+
+    suspend fun extendDeadline(workspaceId: String, planId: String, revision: Int, untilAt: String): ApiResult<JsonObject> =
+        apiCall(json) {
+            api.updatePlan(planId, buildJsonObject {
+                put("workspace_id", workspaceId)
+                put("expected_revision", revision)
+                put("until_at", untilAt)
+            })
+        }
 
     suspend fun addQuota(
         workspaceId: String,

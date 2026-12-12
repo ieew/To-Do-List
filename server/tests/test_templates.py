@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from httpx import AsyncClient
 
 from .conftest import auth, register_user
@@ -117,7 +119,7 @@ async def test_instantiate_builds_tree_with_relative_dates(client: AsyncClient) 
     assert root["title"] == "设备维护"
     assert root["priority"] == "high"
     assert root["notes"] == "季度保养"
-    assert root["due_at"].startswith("2023-11-17")  # 参考时刻 + 2 天
+    assert datetime.fromisoformat(root["due_at"]).timestamp() == 1_700_000_000 + 2 * 86_400
     # 「更换备件」在模板里默认关闭，不计入分母；只剩「断电」这一步。
     assert root["progress_total"] == 1
     assert len(root["subtasks"]) == 1
@@ -218,3 +220,64 @@ async def test_instantiate_applies_overrides(client: AsyncClient) -> None:
     )
     template = listed.json()["templates"][0]
     assert template["definition"]["nodes"][0]["title"] == "设备维护"
+
+
+async def test_instantiate_can_enable_a_default_closed_branch(client: AsyncClient) -> None:
+    token, _user_id, workspace_id = await _setup(client)
+    saved = await _save(client, token, workspace_id)
+    response = await client.post(
+        f"/v1/templates/{saved['template_id']}/instantiate",
+        json={
+            "workspace_id": workspace_id,
+            "list_id": f"{workspace_id}-today",
+            "command_id": "inst-with-active-branch",
+            "overrides": {"activate_node_ids": ["n1"]},
+        },
+        headers=auth(token),
+    )
+    assert response.status_code == 201, response.text
+    projection = await client.get(f"/v1/projections/{workspace_id}", headers=auth(token))
+    child = next(task for task in projection.json()["tasks"] if task["title"] == "更换备件")
+    assert child["branch_enabled"] is True
+    assert child["effective_enabled"] is True
+
+
+async def test_edit_template_stores_tags_and_requires_current_revision(client: AsyncClient) -> None:
+    token, _user_id, workspace_id = await _setup(client)
+    saved = await _save(client, token, workspace_id)
+    projection = await client.get(f"/v1/projections/{workspace_id}", headers=auth(token))
+    prize = next(tag["id"] for tag in projection.json()["tags"] if tag["kind"] == "tag")
+    definition = _definition()
+    definition["nodes"][0]["tag_ids"] = [prize]
+    body = {
+        "workspace_id": workspace_id,
+        "template_id": saved["template_id"],
+        "name": "维护配置",
+        "definition": definition,
+        "command_id": "edit-command",
+        "expected_revision": 1,
+    }
+    updated = await client.post("/v1/templates", json=body, headers=auth(token))
+    assert updated.status_code == 201, updated.text
+    assert updated.json()["revision"] == 2
+    outdated = await client.post(
+        "/v1/templates",
+        json={**body, "name": "过期编辑", "command_id": "other-edit"},
+        headers=auth(token),
+    )
+    assert outdated.status_code == 409, outdated.text
+
+    result = await client.post(
+        f"/v1/templates/{saved['template_id']}/instantiate",
+        json={
+            "workspace_id": workspace_id,
+            "list_id": f"{workspace_id}-work",
+            "command_id": "build-updated-template",
+        },
+        headers=auth(token),
+    )
+    assert result.status_code == 201, result.text
+    projection = await client.get(f"/v1/projections/{workspace_id}", headers=auth(token))
+    task_id = result.json()["root_task_id"]
+    task = next(task for task in projection.json()["tasks"] if task["id"] == task_id)
+    assert task["tag_ids"] == [prize]

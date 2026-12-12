@@ -1,5 +1,7 @@
 package com.todo.android.core.network.wire
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -11,6 +13,12 @@ import kotlinx.serialization.json.JsonElement
  * 少一个字段就会反序列化失败——这是故意的，避免静默丢掉控制字段。
  * 数值字段按服务端实际类型声明（`count_limit` 由 `state.number` 产出 float）。
  */
+
+@Serializable
+data class WireSchedulePreview(
+    val timezone: String,
+    val occurrences: List<String>,
+)
 
 @Serializable
 data class WireRecurrencePlan(
@@ -212,6 +220,9 @@ data class WireTemplateOverrides(
     @SerialName("skip_node_ids") val skipNodeIds: List<String> = emptyList(),
     /** 本次关闭的分支（仍会生成，之后可启用）。 */
     @SerialName("deactivate_node_ids") val deactivateNodeIds: List<String> = emptyList(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    @SerialName("activate_node_ids") val activateNodeIds: List<String> = emptyList(),
 )
 
 @Serializable

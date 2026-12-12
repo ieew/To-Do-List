@@ -76,6 +76,9 @@ export const ipc = {
   templateList: async (): Promise<TemplateListResult> =>
     narrow<TemplateListResult>(await commands.templateList()),
 
+  templateSave: async (body: Record<string, unknown>): Promise<{ template_id: string; revision: number }> =>
+    narrow(await commands.templateSave(body as Value)),
+
   /**
    * 从模板新建一棵任务树。
    *
@@ -89,6 +92,7 @@ export const ipc = {
     priority?: string | null;
     skipNodeIds?: string[];
     deactivateNodeIds?: string[];
+    activateNodeIds?: string[];
     activate?: boolean;
   }): Promise<TemplateInstantiateResult> =>
     narrow<TemplateInstantiateResult>(
@@ -100,6 +104,7 @@ export const ipc = {
         input.priority ?? null,
         input.skipNodeIds ?? [],
         input.deactivateNodeIds ?? [],
+        input.activateNodeIds ?? [],
         input.activate ?? true
       )
     ),
@@ -312,13 +317,26 @@ export const ipc = {
   recurrencePlanList: async (workspaceId: string): Promise<RecurrencePlanList> =>
     narrow<RecurrencePlanList>(await commands.recurrencePlanList(workspaceId)),
 
+  recurrencePlanSave: async (planId: string | null, body: Record<string, unknown>): Promise<void> => {
+    await commands.recurrencePlanSave(planId, body as Value);
+  },
+
+  recurrenceSchedulePreview: async (body: {
+    workspace_id: string;
+    cron: string;
+    timezone: string;
+    until_at: string | null;
+    count_limit: number | null;
+  }): Promise<{ timezone: string; occurrences: string[] }> =>
+    narrow(await commands.recurrenceSchedulePreview(body)),
+
   recurrencePlanRuns: async (workspaceId: string, planId: string): Promise<RecurrenceRunList> =>
     narrow<RecurrenceRunList>(await commands.recurrencePlanRuns(workspaceId, planId)),
 
   recurrencePlanStatus: async (
     workspaceId: string,
     planId: string,
-    action: 'pause' | 'resume'
+    action: 'pause' | 'resume' | 'ack_pause'
   ): Promise<void> => {
     await commands.recurrencePlanStatus(workspaceId, planId, action);
   },

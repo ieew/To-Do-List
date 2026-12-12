@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -47,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -220,7 +221,6 @@ fun TaskDetailScreen(
                             onBranchEnabled = viewModel::setBranchEnabled,
                             onOpenTask = onOpenTask,
                             onAddChildTask = { childTaskOpen = true },
-                            onAddStep = { subtaskOpen = true },
                             onToggleTask = viewModel::toggleTreeTask,
                             onToggleStep = viewModel::toggleTreeStep,
                             onMoveChild = viewModel::moveChild,
@@ -935,7 +935,6 @@ private fun ChildTreeCard(
     onBranchEnabled: (Boolean) -> Unit,
     onOpenTask: (String) -> Unit,
     onAddChildTask: () -> Unit,
-    onAddStep: () -> Unit,
     onToggleTask: (String, Boolean) -> Unit,
     onToggleStep: (String, SubtaskItem, Boolean) -> Unit,
     onMoveChild: (String, String, BranchMove) -> Unit,
@@ -947,10 +946,15 @@ private fun ChildTreeCard(
     var sorting by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // —— 长按拖拽排序 ——
-    // 只在「列表」视图、且同一父任务下至少两个直接子项时启用：流程图用缩进 + 竖线
-    // 表达层级，拖拽落点没有直观含义，那里仍走排序菜单（键盘与无障碍同一条路径）。
+    // 只在列表视图且同一父任务下至少两个直接子项时启用拖拽。
     val haptic = LocalHapticFeedback.current
     val rows = state.childRows
+    val graphRows = remember(state.taskId, state.projection.tasks, graph) {
+        if (!graph) emptyList()
+        else state.projection.tasks.firstOrNull { it.id == state.taskId }?.let { root ->
+            TaskTreeLayout.rows(root, state.projection.tasks, collapsed = emptySet())
+        }.orEmpty()
+    }
     // 每行中心的纵向坐标（相对行容器，像素）。只给手势回调读，故意不做成组合状态：
     // 布局阶段写入不会触发重组，拖拽时也不会因坐标变化引出额外的重组循环。
     val rowCenters = remember { HashMap<String, Float>() }
@@ -1037,9 +1041,12 @@ private fun ChildTreeCard(
         }
         Spacer(Modifier.height(8.dp))
         GradientProgress(progress = if (state.progressTotal == 0) 0f else state.progressDone.toFloat() / state.progressTotal)
-        if (!state.branchEnabled) {
+        if (!state.effectiveEnabled) {
             Spacer(Modifier.height(8.dp))
-            InlineWarning("该分支已关闭：仍可查看，子树退出活动待办、进度统计与提醒。")
+            InlineWarning(
+                if (state.branchEnabled) "因上级分支关闭而暂停"
+                else "分支已关闭，保留任务和进度",
+            )
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1056,7 +1063,7 @@ private fun ChildTreeCard(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = if (state.branchViewDefault == null) "设为当前视图" else "清除",
+                text = if (state.branchViewDefault == state.viewMode) "清除" else "设为当前视图",
                 style = Tokens.Type.chip,
                 color = colors.primary,
                 modifier = Modifier.clickable {
@@ -1083,13 +1090,41 @@ private fun ChildTreeCard(
             }
             Spacer(Modifier.height(6.dp))
         }
-        if (state.childRows.isNotEmpty()) {
-            state.childRows.forEach { row ->
+        if (graph && graphRows.isNotEmpty()) {
+            BranchGraphNode(
+                title = state.title,
+                description = if (state.progressTotal > 0) "${state.progressDone}/${state.progressTotal} 已完成" else "",
+                depth = 0,
+            )
+            graphRows.forEach { row ->
+                val task = (row.entry as? TaskChildEntry.Branch)?.task ?: return@forEach
+                val description = buildString {
+                    append(
+                        when {
+                            !task.branchEnabled -> "已关闭"
+                            row.closed -> "上级关闭"
+                            task.done -> "已完成"
+                            else -> "待办"
+                        },
+                    )
+                    if (task.progressTotal > 0) append(" · ${task.progressDone}/${task.progressTotal}")
+                    if (task.subtasks.isNotEmpty()) {
+                        append(" · 步骤 ${task.subtasks.count { it.done }}/${task.subtasks.size}")
+                    }
+                }
+                BranchGraphNode(
+                    title = task.title,
+                    description = description,
+                    depth = row.depth,
+                    onOpen = { onOpenTask(task.id) },
+                )
+            }
+        } else if (rows.isNotEmpty()) {
+            rows.forEach { row ->
                 val sortable = canSort(row, state.projection.tasks)
-                val dragEnabled = !graph && sortable
+                val dragEnabled = sortable
                 ChildTreeRow(
                     row = row,
-                    graph = graph,
                     onToggleCollapse = onToggleCollapse,
                     onOpenTask = onOpenTask,
                     onToggleTask = onToggleTask,
@@ -1132,20 +1167,7 @@ private fun ChildTreeCard(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                text = "＋ 完整子任务",
-                style = Tokens.Type.chip,
-                color = colors.primary,
-                modifier = Modifier.clickable(onClick = onAddChildTask),
-            )
-            Text(
-                text = "＋ 清单步骤",
-                style = Tokens.Type.chip,
-                color = colors.primary,
-                modifier = Modifier.clickable(onClick = onAddStep),
-            )
-        }
+        TextButton(onClick = onAddChildTask) { Text("添加完整子任务") }
         sorting?.let { (parentTaskId, childKey) ->
             ChoiceDialog(
                 title = "调整顺序",
@@ -1173,9 +1195,40 @@ private fun ChildTreeCard(
 }
 
 @Composable
+private fun BranchGraphNode(
+    title: String,
+    description: String,
+    depth: Int,
+    onOpen: (() -> Unit)? = null,
+) {
+    val colors = TodoTheme.colors
+    val level = depth.coerceIn(0, 5)
+    val shape = RoundedCornerShape(Tokens.Radius.md)
+    Row(
+        modifier = Modifier.fillMaxWidth().drawBehind {
+            if (level > 0) {
+                val start = (level * 12).dp.toPx()
+                val end = start + 12.dp.toPx()
+                drawLine(colors.border2, Offset(start, 0f), Offset(start, size.height / 2), 1.dp.toPx())
+                drawLine(colors.border2, Offset(start, size.height / 2), Offset(end, size.height / 2), 1.dp.toPx())
+            }
+        }.padding(start = (if (level == 0) 0 else (level + 1) * 12).dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().clip(shape).background(colors.bg)
+                .border(1.dp, if (level == 0) colors.primary else colors.border2, shape)
+                .then(if (onOpen == null) Modifier else Modifier.clickable(onClick = onOpen))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(title, style = Tokens.Type.body, color = colors.text)
+            if (description.isNotEmpty()) Text(description, style = Tokens.Type.meta, color = colors.text2)
+        }
+    }
+}
+
+@Composable
 private fun ChildTreeRow(
     row: TaskTreeRow,
-    graph: Boolean,
     onToggleCollapse: (String) -> Unit,
     onOpenTask: (String) -> Unit,
     onToggleTask: (String, Boolean) -> Unit,
@@ -1186,7 +1239,7 @@ private fun ChildTreeRow(
 ) {
     val colors = TodoTheme.colors
     val entry = row.entry
-    val indent = (row.depth - 1) * 14
+    val indent = (row.depth - 1).coerceIn(0, 5) * 14
     val alpha = if (row.closed) 0.45f else 1f
     Row(
         modifier = modifier
@@ -1195,32 +1248,6 @@ private fun ChildTreeRow(
             .padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (graph) {
-            // 流程图首版用缩进 + 竖线表达层级；连线只表示父子归属，没有前置依赖。
-            Box(
-                modifier = Modifier
-                    .width(10.dp)
-                    .height(18.dp)
-                    .padding(end = 4.dp),
-            ) {
-                if (row.depth > 1) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .width(1.dp)
-                            .padding(start = 3.dp)
-                            .background(colors.border2),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(colors.border2),
-                    )
-                }
-            }
-        }
         when (entry) {
             is TaskChildEntry.Step -> {
                 TodoCheckbox(
@@ -1268,8 +1295,8 @@ private fun ChildTreeRow(
                     textDecoration = if (task.done) TextDecoration.LineThrough else null,
                     modifier = Modifier.weight(1f),
                 )
-                if (!task.branchEnabled) {
-                    StatusBadge(text = "已关闭", bg = colors.track, fg = colors.text3)
+                if (row.closed) {
+                    StatusBadge(text = if (task.branchEnabled) "上级关闭" else "已关闭", bg = colors.track, fg = colors.text3)
                     Spacer(Modifier.width(6.dp))
                 }
                 if (task.progressTotal > 0) {

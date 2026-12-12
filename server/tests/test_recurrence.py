@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from httpx import AsyncClient
 
 from app.features.recurrence import usecase as recurrence
@@ -95,6 +97,22 @@ async def test_manual_plan_run_is_idempotent(client: AsyncClient) -> None:
     )
     assert second.json()["created"] is True
     assert second.json()["root_task_id"] != root_task_id
+
+
+async def test_extend_deadline_keeps_unlimited_plan_active(client: AsyncClient) -> None:
+    token, _user_id, workspace_id = await _setup(client)
+    plan = await _create_plan(client, token, workspace_id, until_at="2099-01-01T00:00:00Z")
+    response = await client.patch(
+        f"/v1/recurrence/plans/{plan['plan_id']}",
+        json={
+            "workspace_id": workspace_id,
+            "expected_revision": plan["revision"],
+            "until_at": "2099-02-01T00:00:00Z",
+        },
+        headers=auth(token),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "active"
 
 
 async def test_count_limit_exhausts_and_quota_resumes(client: AsyncClient) -> None:
@@ -458,3 +476,38 @@ async def test_run_mounts_new_tree_under_mount_task(client: AsyncClient) -> None
     tasks = {task["id"]: task for task in projection.json()["tasks"]}
     assert tasks[root_task_id]["parent_id"] == "mount-root"
     assert tasks[root_task_id]["parent_status"] == "ok"
+
+
+async def test_schedule_preview_respects_dst_deadline_and_quota(
+    client: AsyncClient, monkeypatch
+) -> None:
+    token, _user_id, workspace_id = await _setup(client)
+
+    after = datetime(2026, 3, 7, 8, tzinfo=UTC)
+    monkeypatch.setattr(recurrence, "now_ms", lambda: int(after.timestamp() * 1000))
+    body = {
+        "workspace_id": workspace_id,
+        "cron": "30 2 * * *",
+        "timezone": "America/New_York",
+        "until_at": "2026-03-11T02:30:00-04:00",
+    }
+    response = await client.post("/v1/recurrence/schedule-preview", json=body, headers=auth(token))
+    assert response.status_code == 200, response.text
+    assert response.json()["occurrences"] == [
+        "2026-03-09T02:30-04:00",
+        "2026-03-10T02:30-04:00",
+    ]
+    response = await client.post(
+        "/v1/recurrence/schedule-preview", json={**body, "count_limit": 1}, headers=auth(token)
+    )
+    assert response.json()["occurrences"] == ["2026-03-09T02:30-04:00"]
+
+    response = await client.post(
+        "/v1/recurrence/schedule-preview", json={**body, "cron": "* * ² * *"}, headers=auth(token)
+    )
+    assert response.json()["error"]["code"] == "invalid_cron"
+
+    response = await client.get(
+        "/v1/recurrence/plans", params={"workspace_id": workspace_id}, headers=auth(token)
+    )
+    assert response.json()["plans"] == []

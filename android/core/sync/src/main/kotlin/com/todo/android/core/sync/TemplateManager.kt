@@ -13,6 +13,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** 列表页展示用的模板快照：名称、修订与（可解析出的）节点结构。 */
 data class TemplateSummary(
@@ -39,7 +41,7 @@ data class TemplateInstantiateResult(
 /**
  * 任务模板的仓库（协议 19.4）。
  *
- * 模板是服务端控制实体：客户端只读列表、发实例化命令，不写 op_log。
+ * 模板是服务端控制实体，客户端通过专用命令保存或实例化。
  * 实例化在服务端单个事务里写出整棵树并追加标准 op，之后由正常 pull 进本地投影，
  * 因此这里不做任何本地写入，调用方拿到 [TemplateInstantiateResult] 后触发一次同步。
  */
@@ -66,6 +68,24 @@ class TemplateManager @Inject constructor(
 
             is ApiResult.Failure -> result
         }
+
+    suspend fun save(
+        workspaceId: String,
+        name: String,
+        definition: JsonObject,
+        commandId: String,
+        templateId: String?,
+        expectedRevision: Int?,
+    ): ApiResult<JsonObject> = apiCall(json) {
+        api.save(buildJsonObject {
+            put("workspace_id", workspaceId)
+            put("name", name)
+            put("definition", definition)
+            put("command_id", commandId)
+            if (templateId != null) put("template_id", templateId)
+            if (expectedRevision != null) put("expected_revision", expectedRevision)
+        })
+    }
 
     /**
      * 把模板实例化成一棵任务树。
@@ -119,6 +139,7 @@ class TemplateManager @Inject constructor(
         priority = priority?.takeIf { it.isNotBlank() },
         skipNodeIds = skipNodeIds.distinct(),
         deactivateNodeIds = deactivateNodeIds.distinct(),
+        activateNodeIds = activateNodeIds.distinct(),
     )
 
     private fun newCommandId(): String = "tplcmd-" + UUID.randomUUID().toString().replace("-", "")

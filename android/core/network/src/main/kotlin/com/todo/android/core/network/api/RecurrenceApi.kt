@@ -20,10 +20,13 @@ import com.todo.android.core.network.wire.WirePlanRunResponse
 import com.todo.android.core.network.wire.WirePlanRunsResponse
 import com.todo.android.core.network.wire.WirePlanStatusRequest
 import com.todo.android.core.network.wire.WirePlanStatusResponse
+import com.todo.android.core.network.wire.WireSchedulePreview
+import kotlinx.serialization.json.JsonObject
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
@@ -36,6 +39,15 @@ import retrofit2.http.Query
 interface RecurrenceApi {
     @GET("v1/recurrence/plans")
     suspend fun listPlans(@Query("workspace_id") workspaceId: String): WirePlanListResponse
+
+    @POST("v1/recurrence/schedule-preview")
+    suspend fun previewSchedule(@Body body: JsonObject): WireSchedulePreview
+
+    @POST("v1/recurrence/plans")
+    suspend fun createPlan(@Body body: JsonObject): JsonObject
+
+    @PATCH("v1/recurrence/plans/{plan_id}")
+    suspend fun updatePlan(@Path("plan_id") planId: String, @Body body: JsonObject): JsonObject
 
     @POST("v1/recurrence/plans/{plan_id}/status")
     suspend fun setStatus(

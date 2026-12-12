@@ -71,6 +71,24 @@ fun RecurrencePlansScreen(
     // 「查看草稿」「丢弃草稿」的当前目标计划；null 表示弹窗关闭。
     var draftPlanId by remember { mutableStateOf<String?>(null) }
     var discardPlanId by remember { mutableStateOf<String?>(null) }
+    var createOpen by remember(workspaceId) { mutableStateOf(false) }
+    val openCreate = {
+        viewModel.preparePlanForm()
+        createOpen = true
+    }
+
+    LaunchedEffect(state.createdPlanId) {
+        if (state.createdPlanId != null) createOpen = false
+    }
+    if (createOpen && state.canEdit) {
+        RecurrenceCreateSheet(
+            state = state,
+            onLoadTemplates = viewModel::loadPlanTemplates,
+            onPreviewSchedule = viewModel::previewSchedule,
+            onCreate = viewModel::createPlan,
+            onDismiss = { createOpen = false },
+        )
+    }
 
     LaunchedEffect(workspaceId) { viewModel.start(workspaceId) }
     LaunchedEffect(state.toast) {
@@ -112,6 +130,9 @@ fun RecurrencePlansScreen(
                         color = colors.text3,
                     )
                 }
+                if (state.signedIn && state.canEdit) {
+                    TextButton(onClick = openCreate) { Text("新建计划") }
+                }
             }
 
             // 本机不能执行时把原因摆在顶部：避免用户以为「按钮坏了」。
@@ -149,9 +170,8 @@ fun RecurrencePlansScreen(
 
                 state.rows.isEmpty() -> EmptyState(
                     title = "还没有重演计划",
-                    hint = "计划在服务端创建；创建后这里可以查看状态、执行方和轮次",
-                    actionLabel = "刷新",
-                    onAction = { viewModel.refresh() },
+                    actionLabel = if (state.canEdit) "新建计划" else "刷新",
+                    onAction = { if (state.canEdit) openCreate() else viewModel.refresh() },
                 )
 
                 else -> LazyColumn(

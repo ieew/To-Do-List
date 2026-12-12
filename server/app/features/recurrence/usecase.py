@@ -90,6 +90,46 @@ def _next_due(plan: dict[str, Any], after_ms: int) -> int | None:
     return None if result is None else int(result.timestamp() * 1000)
 
 
+async def preview_schedule(
+    services: Services,
+    user_id: str,
+    *,
+    workspace_id: str,
+    cron: str,
+    timezone: str,
+    until_at: str | None,
+    count_limit: int | None,
+) -> dict[str, Any]:
+    """预览未来的定时点。只读取权限，不创建计划或领取执行权。"""
+    async with services.read.acquire() as conn:
+        await require_role(conn, workspace_id, user_id, _READ_ROLES)
+    try:
+        spec = parse_cron(cron)
+        zone = load_timezone(timezone)
+    except CronError as error:
+        raise AppError("invalid_cron", message=str(error)) from error
+
+    limit = 5 if count_limit is None else min(5, count_limit)
+    until = None
+    if until_at is not None:
+        try:
+            until = datetime.fromisoformat(until_at.replace("Z", "+00:00"))
+        except ValueError as error:
+            raise AppError("invalid_request", message="截止时间格式不正确") from error
+        if until.tzinfo is None:
+            raise AppError("invalid_request", message="截止时间必须带时区")
+
+    cursor = datetime.fromtimestamp(now_ms() / 1000, tz=UTC)
+    occurrences: list[str] = []
+    for _ in range(limit):
+        next_time = next_after(spec, zone, cursor)
+        if next_time is None or (until is not None and next_time >= until):
+            break
+        occurrences.append(next_time.astimezone(zone).isoformat(timespec="minutes"))
+        cursor = next_time
+    return {"timezone": timezone, "occurrences": occurrences}
+
+
 def _plan_from_state(state: State, plan_id: str) -> dict[str, Any] | None:
     if state.deleted("recurrence_plan", plan_id):
         return None
@@ -316,6 +356,7 @@ def _snapshot_definition(
                 "title": task["title"],
                 "branch_enabled": bool(task["branch_enabled"]),
                 "branch_view_default": task["branch_view_default"],
+                "tag_ids": task["tag_ids"],
                 "fields": {
                     "notes": task["notes"],
                     "priority": task["priority"],
@@ -548,7 +589,8 @@ async def update_plan(
         status = str(control["status"]) if control else STATUS_ACTIVE
         count_used = int(control["count_used"]) if control else 0
         # 更新条件后如果其他停止原因仍存在，状态保持阻塞原因。
-        if merged.get("count_limit") is not None and count_used >= int(merged["count_limit"]):
+        count_limit = merged.get("count_limit")
+        if count_limit is not None and count_limit >= 0 and count_used >= int(count_limit):
             status = STATUS_EXHAUSTED
         elif merged.get("until_at"):
             until_ms = _parse_rfc3339(merged["until_at"])

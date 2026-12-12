@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime
 from typing import Any, Literal
 
@@ -94,6 +95,11 @@ def validate_definition(definition: Any, *, reference_ms: int) -> list[dict[str,
     """
     if not isinstance(definition, dict):
         raise AppError("invalid_template", message="模板定义必须是 JSON 对象")
+    if (
+        len(json.dumps(definition, ensure_ascii=False, separators=(",", ":")).encode())
+        > MAX_DEFINITION_BYTES
+    ):
+        raise AppError("template_too_large", message="模板定义超过 64 KB")
     if definition.get("schema_version") != SCHEMA_VERSION:
         raise AppError("invalid_template", message="模板定义版本不受支持")
     raw_nodes = definition.get("nodes")
@@ -180,6 +186,11 @@ def validate_definition(definition: Any, *, reference_ms: int) -> list[dict[str,
             continue
 
         title = _check_string(raw.get("title"), field_name="任务标题", max_len=500)
+        tags = raw.get("tag_ids", [])
+        if not isinstance(tags, list) or len(tags) > 200:
+            raise AppError("invalid_template", message="标签必须是至多 200 项的列表")
+        for tag_id in tags:
+            _check_string(tag_id, field_name="标签 ID", max_len=64)
         fields: dict[str, Any] = {}
         raw_fields = raw.get("fields") or {}
         if not isinstance(raw_fields, dict):
@@ -203,12 +214,47 @@ def validate_definition(definition: Any, *, reference_ms: int) -> list[dict[str,
                 "title": title,
                 "branch_enabled": raw.get("branch_enabled") is not False,
                 "branch_view_default": raw.get("branch_view_default"),
+                "tag_ids": list(dict.fromkeys(tags)),
                 "fields": fields,
                 "order": float(raw_fields.get("order") or 0.0),
                 "branch_order": float(raw_fields.get("branch_order") or 0.0),
             }
         )
     return resolved
+
+
+async def _validate_tag_references(
+    conn: aiosqlite.Connection, workspace_id: str, nodes: list[dict[str, Any]]
+) -> None:
+    for tag_id in sorted({tag_id for node in nodes for tag_id in node.get("tag_ids", [])}):
+        owner = await ops_repo.get_entity_workspace(conn, "tag", tag_id)
+        if owner != workspace_id:
+            raise AppError("invalid_template", message=f"标签 {tag_id} 不在当前工作区")
+        async with conn.execute(
+            "SELECT value_json FROM op_log WHERE entity_type = 'tag' AND entity_id = ? "
+            "AND field = '__deleted' ORDER BY physical_ms DESC, counter DESC, node_id DESC, "
+            "op_id DESC LIMIT 1",
+            (tag_id,),
+        ) as cursor:
+            tombstone = await cursor.fetchone()
+        if tombstone is not None and json.loads(tombstone["value_json"]) is True:
+            raise AppError("invalid_template", message=f"标签 {tag_id} 已删除，请更新模板")
+
+
+def _estimate_instance_ops(nodes: list[dict[str, Any]]) -> int:
+    return sum(
+        4
+        if node["kind"] == "checklist"
+        else 8
+        + sum(
+            node["fields"].get(name) is not None
+            for name in _TASK_FIELDS
+            if name not in {"order", "branch_order"}
+        )
+        + (node.get("branch_view_default") in {"list", "graph"})
+        + len(node.get("tag_ids", []))
+        for node in nodes
+    )
 
 
 async def instantiate_tx(
@@ -238,7 +284,7 @@ async def instantiate_tx(
     list_owner = await ops_repo.get_entity_workspace(conn, "list", list_id)
     if list_owner != workspace_id:
         raise AppError("unknown_list")
-    if len(nodes) * 12 > MAX_OPS:
+    if _estimate_instance_ops(nodes) > MAX_OPS:
         raise AppError("template_too_large")
 
     mapping = id_map or {}
@@ -250,6 +296,7 @@ async def instantiate_tx(
             raise AppError("entity_workspace_mismatch")
         return {"root_task_id": root_task_id, "created": False, "task_count": 0}
 
+    await _validate_tag_references(conn, workspace_id, nodes)
     before_seq = await groups_repo.seq_mark(conn)
     task_ids: dict[str, str] = {}
     for node in nodes:
@@ -291,6 +338,20 @@ async def instantiate_tx(
                 operation="set",
                 field_name=field_name,
                 value=value,
+                actor_id=actor_id,
+                now_ms=at_ms,
+                source="human",
+            )
+
+        for tag_id in node.get("tag_ids", []):
+            await append_server_op(
+                conn,
+                workspace_id=workspace_id,
+                entity_type="task",
+                entity_id=task_id,
+                operation="add",
+                field_name="__tag",
+                value=tag_id,
                 actor_id=actor_id,
                 now_ms=at_ms,
                 source="human",
@@ -358,6 +419,7 @@ def apply_overrides(
         return nodes
     skip = {str(item) for item in overrides.get("skip_node_ids") or []}
     deactivate = {str(item) for item in overrides.get("deactivate_node_ids") or []}
+    activate = {str(item) for item in overrides.get("activate_node_ids") or []}
     if skip:
         removed: set[str] = set()
         changed = True
@@ -374,10 +436,12 @@ def apply_overrides(
         nodes = [node for node in nodes if node["node_id"] not in removed]
         if not nodes:
             raise AppError("invalid_template", message="覆盖后没有剩余节点")
-    if deactivate:
-        for node in nodes:
-            if node["node_id"] in deactivate and node["kind"] == "task":
+    for node in nodes:
+        if node["kind"] == "task":
+            if node["node_id"] in deactivate:
                 node["branch_enabled"] = False
+            elif node["node_id"] in activate:
+                node["branch_enabled"] = True
     root = nodes[0]
     if overrides.get("title"):
         root["title"] = str(overrides["title"])
@@ -469,7 +533,8 @@ async def save_definition(
                 raise AppError("revision_conflict")
         if template_id is not None and (current is None or deleted):
             raise AppError("template_not_found")
-        validate_definition(definition, reference_ms=at_ms)
+        nodes = validate_definition(definition, reference_ms=at_ms)
+        await _validate_tag_references(conn, workspace_id, nodes)
         revision = int(state.number("task_template", resolved_id, "revision", 0.0)) + 1
         fields: list[tuple[str, Any]] = []
         if current is None:

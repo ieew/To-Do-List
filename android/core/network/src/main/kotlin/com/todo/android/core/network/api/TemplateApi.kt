@@ -3,6 +3,7 @@ package com.todo.android.core.network.api
 import com.todo.android.core.network.wire.WireTemplateListResponse
 import com.todo.android.core.network.wire.WireTemplateInstantiateRequest
 import com.todo.android.core.network.wire.WireTemplateInstantiateResponse
+import kotlinx.serialization.json.JsonObject
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
@@ -14,11 +15,14 @@ import retrofit2.http.Query
  *
  * 设备执行的重演计划要在本地展开候选：`template` 来源必须先从服务端取到模板的
  * `definition` 与当前 `revision`（模板会被其它设备更新，不能只信计划里的快照）。
- * 模板本身是服务端控制实体，这里只读。
+ * 模板本身由服务端版本化保存。
  */
 interface TemplateApi {
     @GET("v1/templates")
     suspend fun listTemplates(@Query("workspace_id") workspaceId: String): WireTemplateListResponse
+
+    @POST("v1/templates")
+    suspend fun save(@Body body: JsonObject): JsonObject
 
     /**
      * 把模板原子实例化成一棵任务树（协议 19.4）。

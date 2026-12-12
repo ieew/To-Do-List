@@ -31,6 +31,8 @@
     RecurrenceRun
   } from '../lib/types';
   import { pad2 } from '../lib/utils';
+  import RecurrenceCreateForm from './RecurrenceCreateForm.svelte';
+  import RecurrenceSchedulePreview from './RecurrenceSchedulePreview.svelte';
 
   /**
    * 重演计划面板：计划状态、额度、执行方与轮次都以服务端 HTTP 为准（不是 op 投影）。
@@ -131,6 +133,21 @@
   }
 
   let device = $state<DeviceKeyInfo | null>(null);
+  let showCreate = $state(false);
+  let createMountId = $state('');
+  let deadlinePlanId = $state<string | null>(null);
+  let deadlineDraft = $state('');
+  let showDevice = $state(false);
+  const role = $derived(store.members.find((member) => member.id === store.currentUserId)?.role);
+  const canWrite = $derived(role === 'owner' || role === 'editor');
+
+  $effect(() => {
+    const target = store.recurrenceMountId;
+    if (!target) return;
+    createMountId = target;
+    showCreate = true;
+    store.recurrenceMountId = null;
+  });
   let plans = $state<RecurrencePlan[]>([]);
   let loading = $state(false);
   let busyKey = $state<string | null>(null);
@@ -287,10 +304,29 @@
     if (next) await loadRuns(plan);
   }
 
-  async function changeStatus(plan: RecurrencePlan, action: 'pause' | 'resume'): Promise<void> {
+  async function extendDeadline(plan: RecurrencePlan): Promise<void> {
+    const date = new Date(deadlineDraft);
+    const min = Math.max(Date.now(), Date.parse(plan.plan.until_at ?? '') || 0);
+    if (!Number.isFinite(date.valueOf()) || date.valueOf() <= min) {
+      store.showToast('请选择晚于当前截止时间的未来日期', 'error');
+      return;
+    }
+    await guarded(`${plan.plan.plan_id}:deadline`, async () => {
+      await ipc.recurrencePlanSave(plan.plan.plan_id, {
+        workspace_id: plan.plan.workspace_id,
+        expected_revision: plan.plan.revision,
+        until_at: date.toISOString()
+      });
+      deadlinePlanId = null;
+      store.showToast('已延长截止时间');
+      await loadPlans();
+    });
+  }
+
+  async function changeStatus(plan: RecurrencePlan, action: 'pause' | 'resume' | 'ack_pause'): Promise<void> {
     await guarded(`${plan.plan.plan_id}:${action}`, async () => {
       await ipc.recurrencePlanStatus(workspaceId, plan.plan.plan_id, action);
-      store.showToast(action === 'pause' ? '已请求暂停计划' : '已恢复计划');
+      store.showToast(action === 'resume' ? '已恢复计划' : action === 'ack_pause' ? '已确认暂停' : '已请求暂停计划');
       await loadPlans();
     });
   }
@@ -350,13 +386,13 @@
   async function addQuota(plan: RecurrencePlan): Promise<void> {
     const planId = plan.plan.plan_id;
     const raw = (quotaDraft[planId] ?? '').trim();
-    const extra = Number.parseInt(raw, 10);
-    if (!Number.isFinite(extra) || extra <= 0) {
-      store.showToast('请输入要追加的次数', 'error');
+    const extra = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(extra) || extra < 1 || extra > 10000) {
+      store.showToast('请输入 1–10000 的整数', 'error');
       return;
     }
     await guarded(`${planId}:quota`, async () => {
-      await ipc.recurrencePlanQuota(workspaceId, planId, extra, plan.status === 'exhausted');
+      await ipc.recurrencePlanQuota(workspaceId, planId, extra, false);
       quotaDraft = { ...quotaDraft, [planId]: '' };
       store.showToast(`已追加 ${extra} 次额度`);
       await loadPlans();
@@ -417,21 +453,46 @@
   <header class="panel-head">
     <div>
       <h2>重演</h2>
-      <p>
-        计划状态、剩余额度与执行方由服务端裁决；只有唯一的执行方能生成轮次，交接确认前不会切换执行权。
-      </p>
+
     </div>
-    <button class="btn" onclick={refreshAll} disabled={busyKey === 'refresh' || loading}>
-      <RefreshCw size={14} /> 刷新
-    </button>
+    <div class="actions">
+      {#if isTauri && store.isSignedIn}
+        <button class="btn" onclick={refreshAll} disabled={!!busyKey || loading}>
+          <RefreshCw size={14} /> 刷新
+        </button>
+        {#if canWrite}
+          <button class="btn btn-primary" onclick={() => { createMountId = ''; showCreate = true; }}
+            disabled={showCreate || !!busyKey}><Plus size={14} /> 新建计划</button>
+        {/if}
+      {/if}
+    </div>
   </header>
 
   {#if !isTauri}
     <div class="notice">浏览器预览不连接服务端，重演计划需要桌面端登录后使用。</div>
+  {:else if !store.isSignedIn}
+    <div class="notice">登录云端账户后可管理重演计划。</div>
   {:else}
+    {#if showCreate && canWrite}
+      {#key workspaceId}
+        <RecurrenceCreateForm {workspaceId} mountId={createMountId}
+          deviceId={role === 'owner' && device?.registered ? localDeviceId : null}
+          onCancel={() => (showCreate = false)}
+          onCreated={() => {
+            showCreate = false;
+            store.showToast('已创建重演计划');
+            void refreshAll();
+          }} />
+      {/key}
+    {/if}
+    <button class="btn device-toggle" aria-expanded={showDevice} onclick={() => (showDevice = !showDevice)}>
+      <KeyRound size={14} /> 本机执行设备
+      {#if showDevice}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+    </button>
+    {#if showDevice}
     <section class="card">
       <div class="card-head">
-        <div class="card-title"><KeyRound size={15} /> 本机设备</div>
+        <div class="card-title">设备状态</div>
         <span class="badge" class:ok={device?.registered} class:warn={!device?.registered}>
           <ShieldCheck size={12} />
           {device == null ? '未读取' : device.registered ? '公钥已登记' : '公钥未登记'}
@@ -526,6 +587,8 @@
       </div>
     </section>
 
+    {/if}
+
     {#if errorText}
       <div class="notice error"><AlertTriangle size={13} /> {errorText}</div>
     {/if}
@@ -534,7 +597,7 @@
       {#if loading && plans.length === 0}
         <div class="empty">正在读取计划…</div>
       {:else if plans.length === 0}
-        <div class="empty">当前工作区还没有重演计划。计划可在服务端或其它客户端创建后在这里管理。</div>
+        <div class="empty">当前工作区还没有重演计划。</div>
       {:else}
         {#each plans as plan (plan.plan.plan_id)}
           {@const planId = plan.plan.plan_id}
@@ -547,7 +610,7 @@
                   <span class="reason">{plan.status_reason}</span>
                 {/if}
               </div>
-              <button class="icon-btn" onclick={() => toggleRuns(plan)} aria-label="展开最近轮次">
+              <button class="icon-btn" onclick={() => toggleRuns(plan)} aria-expanded={!!expanded[planId]} aria-label={expanded[planId] ? "收起最近轮次" : "展开最近轮次"}>
                 {#if expanded[planId]}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
               </button>
             </div>
@@ -570,25 +633,34 @@
                 <dd>{formatMs(plan.next_due_ms)}</dd>
               </div>
               <div>
-                <dt>最近轮次</dt>
-                <dd>{plan.runs} 轮 · 执行版本 {plan.executor_epoch}</dd>
+                <dt>生成位置</dt>
+                <dd>
+                  {#if plan.plan.mount_task_id && store.taskById(plan.plan.mount_task_id)}
+                    <button class="text-link" onclick={() => store.openTask(plan.plan.mount_task_id!)}>{store.taskById(plan.plan.mount_task_id)?.title}</button>
+                  {:else}
+                    {plan.plan.mount_task_id ? '目标分支不可用' : '独立待办'}
+                  {/if}
+                </dd>
               </div>
               <div>
-                <dt>上次恢复</dt>
-                <dd>{formatMs(plan.resumed_at_ms)}</dd>
+                <dt>截止时间</dt>
+                <dd>{plan.plan.until_at ? formatMs(Date.parse(plan.plan.until_at)) : '不限'}</dd>
               </div>
+              <div><dt>已生成</dt><dd>{plan.runs} 轮</dd></div>
             </dl>
 
+            {#if isLocalExecutor(plan) && candidatesByPlan[planId]}
             <div class="hint {candidateTone(candidatesByPlan[planId] ?? null)}">
               <ShieldCheck size={13} />
-              <span>候选状态：{candidateText(candidatesByPlan[planId] ?? null)}</span>
+              <span>{candidateText(candidatesByPlan[planId] ?? null)}</span>
             </div>
+            {/if}
 
             {#if pendingRequestText(planId)}
               <div class="hint warn">
                 <Timer size={13} />
                 <span>{pendingRequestText(planId)}</span>
-                <button class="btn" onclick={() => cancelRequest(plan)} disabled={!!busyKey}>
+                <button class="btn" onclick={() => cancelRequest(plan)} disabled={!!busyKey || !canWrite}>
                   取消请求
                 </button>
               </div>
@@ -608,65 +680,57 @@
               <div class="hint warn">暂停等待执行方确认，尚未生效。</div>
             {/if}
 
-            <div class="actions">
-              {#if plan.status === 'active' || plan.status === 'transferring'}
-                <button class="btn" onclick={() => changeStatus(plan, 'pause')} disabled={!!busyKey}>
-                  <Pause size={13} /> 暂停
+            {#if canWrite}
+              <div class="actions">
+                {#if plan.status === 'active'}
+                  <button class="btn" onclick={() => isLocalExecutor(plan) ? deviceRun(plan) : manualRun(plan)}
+                    disabled={!!busyKey || !!pendingRequest(planId)}>
+                    <Zap size={13} /> {plan.executor_kind === 'device' && !isLocalExecutor(plan) ? '请求执行方运行' : '运行一轮'}
+                  </button>
+                  <button class="btn" onclick={() => changeStatus(plan, 'pause')} disabled={!!busyKey}>
+                    <Pause size={13} /> 暂停
+                  </button>
+                {:else if plan.status === 'pause_requested' && isLocalExecutor(plan)}
+                  <button class="btn" onclick={() => changeStatus(plan, 'ack_pause')} disabled={!!busyKey}>确认暂停</button>
+                {:else if plan.status === 'paused' || (plan.status === 'exhausted'
+                  && (plan.plan.count_limit < 0 || plan.count_used < plan.plan.count_limit)
+                  && (!plan.plan.until_at || Date.parse(plan.plan.until_at) > Date.now()))}
+                  <button class="btn" onclick={() => changeStatus(plan, 'resume')} disabled={!!busyKey}>
+                    <Play size={13} /> 恢复
+                  </button>
+                {/if}
+                {#if role === 'owner'}
+                  <button class="btn" onclick={() => toggleTransfer(plan)} disabled={!!busyKey}>
+                    <ArrowLeftRight size={13} /> {plan.pending_executor_kind ? '查看交接' : '切换执行方'}
+                  </button>
+                {/if}
+                {#if plan.plan.until_at}
+                  <button class="btn" onclick={() => {
+                    deadlinePlanId = deadlinePlanId === planId ? null : planId;
+                    deadlineDraft = '';
+                  }} disabled={!!busyKey}>延长截止时间</button>
+                {/if}
+                <button class="btn danger" onclick={() => removePlan(plan)} disabled={!!busyKey}>
+                  <Trash2 size={13} /> 删除
                 </button>
-              {:else}
-                <button class="btn" onclick={() => changeStatus(plan, 'resume')} disabled={!!busyKey}>
-                  <Play size={13} /> 恢复
-                </button>
+              </div>
+              {#if deadlinePlanId === planId}
+                <form class="quota-row" onsubmit={(event) => { event.preventDefault(); void extendDeadline(plan); }}>
+                  <label>新的截止时间 <input required type="datetime-local" class="quota-input" bind:value={deadlineDraft} /></label>
+                  <button class="btn" disabled={!!busyKey}>保存日期</button>
+                </form>
               {/if}
-              {#if plan.executor_kind === 'device' && !isLocalExecutor(plan)}
-                <button
-                  class="btn"
-                  onclick={() => manualRun(plan)}
-                  disabled={!!busyKey}
-                  title="计划执行方不是本机：请求由执行设备运行一轮，执行设备上线前只会排队"
-                >
-                  <Zap size={13} /> 请求执行方运行
-                </button>
-              {:else}
-                <button class="btn" onclick={() => manualRun(plan)} disabled={!!busyKey}>
-                  <Zap size={13} /> 手动运行
-                </button>
+              {#if plan.plan.count_limit >= 0}
+                <form class="quota-row" onsubmit={(event) => { event.preventDefault(); void addQuota(plan); }}>
+                  <input class="quota-input" type="number" min="1" max="10000" step="1" required aria-label="追加次数"
+                    placeholder="追加次数" value={quotaDraft[planId] ?? ''}
+                    oninput={(event) => (quotaDraft[planId] = event.currentTarget.value)} />
+                  <button class="btn" disabled={!!busyKey}><Plus size={13} /> 追加额度</button>
+                </form>
               {/if}
-              <button
-                class="btn"
-                onclick={() => deviceRun(plan)}
-                disabled={!!busyKey || !isLocalExecutor(plan)}
-                title={isLocalExecutor(plan) ? '由本机生成一轮并提交' : '只有计划当前绑定的设备可以提交'}
-              >
-                <Smartphone size={13} /> 本机提交一轮
-              </button>
-              <button class="btn" onclick={() => toggleTransfer(plan)} disabled={!!busyKey}>
-                <ArrowLeftRight size={13} /> 切换执行方
-              </button>
-              <button class="btn danger" onclick={() => removePlan(plan)} disabled={!!busyKey}>
-                <Trash2 size={13} /> 删除
-              </button>
-            </div>
+            {/if}
 
-            <div class="quota-row">
-              <input
-                class="quota-input"
-                type="text"
-                inputmode="numeric"
-                placeholder="追加次数"
-                value={quotaDraft[planId] ?? ''}
-                oninput={(event) =>
-                  (quotaDraft = {
-                    ...quotaDraft,
-                    [planId]: (event.currentTarget as HTMLInputElement).value
-                  })}
-              />
-              <button class="btn" onclick={() => addQuota(plan)} disabled={!!busyKey}>
-                <Plus size={13} /> 追加额度
-              </button>
-            </div>
-
-            {#if transferOpen[planId]}
+            {#if role === 'owner' && transferOpen[planId]}
               <div class="transfer">
                 <label class="transfer-label">
                   目标执行方
@@ -698,10 +762,19 @@
             {/if}
 
             {#if expanded[planId]}
+              {#if plan.status === 'active' && plan.plan.trigger === 'cron' && plan.plan.cron && plan.plan.timezone}
+                <RecurrenceSchedulePreview workspaceId={plan.plan.workspace_id}
+                  cron={plan.plan.cron} timezone={plan.plan.timezone} untilAt={plan.plan.until_at}
+                  countLimit={plan.plan.count_limit < 0 ? undefined : Math.max(0, plan.plan.count_limit - plan.count_used)} />
+              {/if}
               <ul class="runs">
                 {#each runsByPlan[planId] ?? [] as run (run.run_id)}
                   <li>
-                    <span class="mono run-id">{shortId(run.run_id)}</span>
+                    {#if run.root_task_id && store.taskById(run.root_task_id)}
+                      <button class="text-link" onclick={() => store.openTask(run.root_task_id!)}>{store.taskById(run.root_task_id)?.title}</button>
+                    {:else}
+                      <span class="mono run-id">{shortId(run.run_id)}</span>
+                    {/if}
                     <span>{run.trigger_kind === 'cron' ? '定时' : '手动'}</span>
                     <span>{formatMs(run.scheduled_at_ms)}</span>
                     <span class="run-status">{runStatusLabel(run.status)}</span>
@@ -736,12 +809,15 @@
     line-height: var(--text-xl-lh);
   }
 
-  .panel-head p {
-    margin: 0;
-    max-width: 620px;
-    color: var(--color-text-2);
-    font-size: var(--text-base);
-    line-height: var(--text-base-lh);
+  .device-toggle { align-self: flex-start; }
+
+  .text-link {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--color-primary);
+    text-align: left;
+    overflow-wrap: anywhere;
   }
 
   .card {

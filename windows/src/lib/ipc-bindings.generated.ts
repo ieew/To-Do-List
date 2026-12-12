@@ -19,8 +19,9 @@ export const commands = {
 	createTask: (input: CreateTaskInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_task", { input }, options),
 	/**  列出当前工作区的任务模板（服务端为准，按修订号倒序）。 */
 	templateList: (options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_list", undefined, options),
+	templateSave: (body: Value, options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_save", { body }, options),
 	/**  从模板新建一棵任务树：服务端原子写入后本地拉取一次，返回主任务 ID。 */
-	templateInstantiate: (templateId: string, listId: string, title: string | null, notes: string | null, priority: string | null, skipNodeIds: string[], deactivateNodeIds: string[], activate: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_instantiate", { templateId, listId, title, notes, priority, skipNodeIds, deactivateNodeIds, activate }, options),
+	templateInstantiate: (templateId: string, listId: string, title: string | null, notes: string | null, priority: string | null, skipNodeIds: string[], deactivateNodeIds: string[], activateNodeIds: string[], activate: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_instantiate", { templateId, listId, title, notes, priority, skipNodeIds, deactivateNodeIds, activateNodeIds, activate }, options),
 	updateTaskField: (taskId: string, field: string, value: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_task_field", { taskId, field, value }, options),
 	deleteTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_task", { taskId }, options),
 	reorderTask: (taskId: string, targetId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reorder_task", { taskId, targetId }, options),
@@ -113,6 +114,8 @@ export const commands = {
 	ensureDeviceKey: (forceRegister: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("ensure_device_key", { forceRegister }, options),
 	proveDevice: (force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("prove_device", { force }, options),
 	recurrencePlanList: (workspaceId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_list", { workspaceId }, options),
+	recurrencePlanSave: (planId: string | null, body: Value, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_save", { planId, body }, options),
+	recurrenceSchedulePreview: (body: Value, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_schedule_preview", { body }, options),
 	recurrencePlanRuns: (workspaceId: string, planId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_runs", { workspaceId, planId }, options),
 	recurrencePlanStatus: (workspaceId: string, planId: string, action: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_status", { workspaceId, planId, action }, options),
 	recurrencePlanQuota: (workspaceId: string, planId: string, extra: number, resume: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_quota", { workspaceId, planId, extra, resume }, options),

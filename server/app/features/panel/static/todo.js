@@ -15,6 +15,8 @@ const ui = {
   tags: [],
   tasks: [],
   role: '',
+  requiresNative: false,
+  showClosed: false,
   loading: false,
   doneLimit: 5,
   channel: null,
@@ -55,7 +57,16 @@ function makeOp(entityType, entityId, operation, field, value) {
   };
 }
 
+function canEdit() {
+  return !ui.requiresNative && (ui.role === 'owner' || ui.role === 'editor');
+}
+
+function childrenOf(taskId) {
+  return ui.tasks.filter((task) => task.parent_id === taskId);
+}
+
 async function pushOps(ops) {
+  if (!canEdit()) throw new Error('当前工作区在网页端为只读');
   const res = await api.post('/v1/sync/push', { device_id: state.deviceId, ops });
   const rejected = (res?.results ?? []).find((r) => r.status === 'rejected');
   if (rejected) {
@@ -85,7 +96,8 @@ function shellHtml() {
               autocomplete="off"
             />
             <button class="btn btn-ghost" id="todo-refresh" type="button">刷新</button>
-            <button class="btn btn-primary" id="todo-new" type="button">＋ 新建任务</button>
+            <button class="btn btn-ghost" id="todo-closed" type="button" aria-pressed="false" hidden>显示关闭任务</button>
+            <button class="btn btn-primary" id="todo-new" type="button" disabled>＋ 新建任务</button>
           </div>
         </div>
         <div class="progress-card" id="todo-progress"></div>
@@ -107,9 +119,15 @@ export async function mount(container) {
     drawer: container.querySelector('#todo-drawer'),
     refresh: container.querySelector('#todo-refresh'),
     newTask: container.querySelector('#todo-new'),
+    closed: container.querySelector('#todo-closed'),
   };
   ui.refs.refresh.addEventListener('click', () => load());
   ui.refs.newTask.addEventListener('click', () => openCreate());
+  ui.showClosed = false;
+  ui.refs.closed.addEventListener('click', () => {
+    ui.showClosed = !ui.showClosed;
+    renderList();
+  });
   ui.refs.main.addEventListener('click', onListClick);
   ui.refs.search.addEventListener('input', () => {
     ui.search = ui.refs.search.value;
@@ -167,11 +185,20 @@ async function load({ silent = false } = {}) {
       completed_limit: COMPLETED_FETCH_LIMIT,
       completed_offset: 0,
     };
-    const data = await api.get(`/v1/projections/${encodeURIComponent(state.workspaceId)}`, query);
+    const [data, capability] = await Promise.all([
+      api.get(`/v1/projections/${encodeURIComponent(state.workspaceId)}`, query),
+      api.get('/v1/workspace/capabilities', { workspace_id: state.workspaceId })
+        .catch((error) => {
+          if (error.status === 404) return null;
+          throw error;
+        }),
+    ]);
     ui.lists = data.lists ?? [];
     ui.tags = data.tags ?? [];
     ui.tasks = data.tasks ?? [];
     ui.role = data.role ?? '';
+    ui.requiresNative = capability?.enforces_client_protocol === true;
+    ui.refs.newTask.disabled = !canEdit();
     if (!ui.lists.some((l) => l.id === ui.filter) && !ui.filter.startsWith('tag:')) {
       ui.filter = ALL;
     }
@@ -199,6 +226,8 @@ function renderSub() {
   const parts = [];
   if (workspace?.name) parts.push(workspace.name);
   if (ui.role) parts.push(`角色 ${ui.role}`);
+  if (ui.requiresNative) parts.push('此工作区在网页端只读，请在桌面端或 Android 修改');
+  if (ui.role === 'viewer') parts.push('只读');
   if (ui.statusNote) parts.push(ui.statusNote);
   ui.refs.sub.textContent = parts.join(' · ');
 }
@@ -220,7 +249,7 @@ function sideItem(filter, label, count, color) {
 function renderSidebar() {
   const sidebar = document.getElementById('sidebar');
   if (!sidebar) return;
-  const openTasks = ui.tasks.filter((t) => t.status !== 'done');
+  const openTasks = ui.tasks.filter((t) => t.status !== 'done' && t.effective_enabled !== false);
   const smartTodayId = ui.lists.find((l) => l.smart)?.id;
   // 侧栏计数统一为未完成数：完成任务后数字减 1。
   const countList = (listId) => {
@@ -293,7 +322,7 @@ function isWithinDays(iso, days) {
 }
 
 function visibleTasks() {
-  let tasks = ui.tasks;
+  let tasks = ui.tasks.filter((task) => ui.showClosed || task.effective_enabled !== false);
   const keyword = (ui.search || '').trim().toLowerCase();
   if (keyword) {
     tasks = tasks.filter(
@@ -329,6 +358,9 @@ function taskHtml(task) {
   if (task.due_at) meta.push(`${escapeHtml(fmtDate(task.due_at))} 截止`);
   if (task.remind_at) meta.push(`提醒 ${escapeHtml(fmtDate(task.remind_at))}`);
   if (task.notes) meta.push('有备注');
+  const parent = findTask(task.parent_id);
+  if (parent) meta.push(`所属 ${escapeHtml(parent.title)}`);
+  if (task.effective_enabled === false) meta.push(task.branch_enabled === false ? '已关闭' : '上级关闭');
   // 分类是系统级标签：列表页按标签形式呈现，不存在时回退主分类 list_id。
   const categoryIds = (task.category_ids && task.category_ids.length ? task.category_ids : [task.list_id]).filter(Boolean);
   const categories = categoryIds
@@ -343,7 +375,7 @@ function taskHtml(task) {
     .join('');
   return `
     <div class="task" data-task="${escapeHtml(task.id)}">
-      <button class="task-check${done ? ' done' : ''}" type="button" data-toggle="${escapeHtml(task.id)}" aria-label="${done ? '取消完成' : '完成'}">${done ? '✓' : ''}</button>
+      <button class="task-check${done ? ' done' : ''}" type="button" data-toggle="${escapeHtml(task.id)}" aria-label="${done ? '取消完成' : '完成'}" ${!canEdit() || task.effective_enabled === false ? 'disabled' : ''}>${done ? '✓' : ''}</button>
       <div class="task-body">
         <div class="task-title${done ? ' done' : ''}">${escapeHtml(task.title || '未命名任务')}</div>
         ${meta.length || categories || tags ? `<div class="task-meta">${meta.join(' · ')}${categories}${tags}</div>` : ''}
@@ -370,10 +402,15 @@ function renderProgress(openCount, doneCount) {
 
 function renderList() {
   const tasks = visibleTasks();
+  const closedCount = ui.tasks.filter((task) => task.effective_enabled === false).length;
+  ui.refs.closed.hidden = closedCount === 0;
+  ui.refs.closed.setAttribute('aria-pressed', String(ui.showClosed));
+  ui.refs.closed.textContent = ui.showClosed ? '隐藏关闭任务' : `显示 ${closedCount} 个关闭任务`;
   const keyword = (ui.search || '').trim();
   const open = tasks.filter((t) => t.status !== 'done');
-  const today = open.filter((t) => hasStarted(t));
-  const later = open.filter((t) => !hasStarted(t));
+  const closed = tasks.filter((t) => t.effective_enabled === false);
+  const today = open.filter((t) => t.effective_enabled !== false && hasStarted(t));
+  const later = open.filter((t) => t.effective_enabled !== false && !hasStarted(t));
   const isAll = ui.filter === ALL;
   const list = ui.lists.find((l) => l.id === ui.filter);
   // 已完成窗口：今天清单=最近 3 天、全部=全部历史、普通清单/标签=最近 7 天；搜索不受窗口限制。
@@ -381,7 +418,7 @@ function renderList() {
   const doneAll = tasks
     .filter(
       (t) =>
-        t.status === 'done' && (windowDays === null || isWithinDays(t.completed_at, windowDays)),
+        t.status === 'done' && t.effective_enabled !== false && (windowDays === null || isWithinDays(t.completed_at, windowDays)),
     )
     .sort((a, b) => (Date.parse(b.completed_at) || 0) - (Date.parse(a.completed_at) || 0));
   const doneToday = doneAll.filter((t) => isToday(t.completed_at));
@@ -394,6 +431,7 @@ function renderList() {
     groupHtml('今天', today),
     groupHtml('即将到来', later),
     groupHtml('已完成', shown),
+    groupHtml('已关闭', closed),
   ].filter(Boolean);
   if (remaining > 0) {
     parts.push(
@@ -507,6 +545,7 @@ function selectedChips(root, selector) {
 }
 
 function openCreate() {
+  if (!canEdit()) return;
   if (!ui.lists.length) {
     toast('当前工作区还没有清单', 'error');
     return;
@@ -609,6 +648,8 @@ function openEdit(task) {
   if (!task) return;
   ui.editing = task;
   ui.creating = false;
+  const children = childrenOf(task.id);
+  const parent = findTask(task.parent_id);
   const drawer = ui.refs.drawer;
   drawer.hidden = false;
   ui.refs.page?.classList.add('has-drawer');
@@ -618,6 +659,13 @@ function openEdit(task) {
       <button class="btn btn-ghost btn-sm" id="drawer-close" type="button">关闭</button>
     </div>
     <div class="drawer-body">
+      ${parent ? `<div class="field"><span class="field-label">所属任务</span><button class="btn btn-ghost" id="drawer-parent" type="button">${escapeHtml(parent.title)}</button></div>` : ''}
+      ${task.effective_enabled === false ? '<p>此分支已暂停</p>' : ''}
+      ${children.length ? `<div class="field">
+        <span class="field-label">子任务</span>
+        ${children.map((child) => `<button class="btn btn-ghost" type="button" data-open-child="${escapeHtml(child.id)}">
+          ${escapeHtml(child.title)}${child.effective_enabled === false ? '（已暂停）' : ''}</button>`).join('')}
+      </div>` : ''}
       <div class="field">
         <label class="field-label" for="drawer-title">标题</label>
         <input class="input" id="drawer-title" maxlength="500" value="${escapeHtml(task.title || '')}" autocomplete="off" />
@@ -646,14 +694,29 @@ function openEdit(task) {
         <label class="field-label" for="drawer-notes">备注</label>
         <textarea class="textarea" id="drawer-notes" maxlength="20000">${escapeHtml(task.notes || '')}</textarea>
       </div>
-      <div class="field-row">
+      ${canEdit() ? `<div class="field-row">
         <button class="btn btn-primary" id="drawer-save" type="button">保存</button>
-        <button class="btn btn-danger" id="drawer-delete" type="button">删除</button>
       </div>
+      <details>
+        <summary>删除任务</summary>
+        <div class="field-row">
+          <button class="btn btn-danger" data-delete-mode="promote" type="button">${children.length ? '仅删除当前任务' : '确认删除'}</button>
+          ${children.length ? '<button class="btn btn-danger" data-delete-mode="cascade" type="button">删除整个分支</button>' : ''}
+        </div>
+      </details>` : ''}
     </div>`;
   drawer.querySelector('#drawer-close').addEventListener('click', closeDrawer);
-  drawer.querySelector('#drawer-save').addEventListener('click', submitEdit);
-  drawer.querySelector('#drawer-delete').addEventListener('click', deleteTask);
+  drawer.querySelector('#drawer-save')?.addEventListener('click', submitEdit);
+  drawer.querySelector('#drawer-parent')?.addEventListener('click', () => openEdit(parent));
+  drawer.querySelectorAll('[data-open-child]').forEach((button) =>
+    button.addEventListener('click', () => openEdit(findTask(button.dataset.openChild))),
+  );
+  drawer.querySelectorAll('[data-delete-mode]').forEach((button) =>
+    button.addEventListener('click', () => deleteTask(button.dataset.deleteMode)),
+  );
+  if (!canEdit()) {
+    drawer.querySelectorAll('input, select, textarea, [data-chip-id]').forEach((control) => { control.disabled = true; });
+  }
   bindChipGroup(drawer, '#drawer-categories', true);
   bindChipGroup(drawer, '#drawer-tags');
 }
@@ -720,12 +783,18 @@ async function submitEdit() {
   }
 }
 
-async function deleteTask() {
+async function deleteTask(mode) {
   const task = ui.editing;
-  if (!task) return;
-  if (!window.confirm('删除后该任务会从所有设备上消失，确认删除？')) return;
+  if (!task || !canEdit()) return;
+  const message = mode === 'cascade' ? '确定删除整个分支及其下级任务？' : '确定仅删除当前任务？';
+  if (!window.confirm(message)) return;
   try {
-    await pushOps([makeOp('task', task.id, 'set', '__deleted', true)]);
+    await api.post(`/v1/tasks/${encodeURIComponent(task.id)}/delete-branch`, {
+      workspace_id: state.workspaceId,
+      mode,
+      command_id: randomId(),
+      expected_child_ids: childrenOf(task.id).map((child) => child.id),
+    });
     closeDrawer();
     await load({ silent: true });
     toast('任务已删除');

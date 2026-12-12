@@ -18,6 +18,7 @@ import com.todo.android.core.domain.PlanAction
 import com.todo.android.core.domain.PlanActionAvailability
 import com.todo.android.core.domain.PlanActionPolicy
 import com.todo.android.core.domain.PlanRun
+import com.todo.android.core.domain.PlanStatus
 import com.todo.android.core.domain.PlanRunRequest
 import com.todo.android.core.domain.PlanRunRequestPolicy
 import com.todo.android.core.domain.RecurrencePlan
@@ -183,9 +184,29 @@ class RecurrenceDetailViewModel @Inject constructor(
         )
     }
 
-    fun pause() = mutate("已暂停计划") { manager.pause(workspaceId, planId) }
+    fun pause() = mutate("已提交暂停请求") { manager.pause(workspaceId, planId) }
 
     fun resume() = mutate("已恢复计划") { manager.resume(workspaceId, planId) }
+
+    fun confirmPause() {
+        val state = _state.value
+        val plan = state.plan ?: return
+        if (state.canEdit && plan.status == PlanStatus.PAUSE_REQUESTED &&
+            plan.executor.kind == ExecutorKind.DEVICE && plan.executor.id == state.thisDeviceId
+        ) {
+            mutate("已确认暂停") { manager.confirmPause(workspaceId, planId) }
+        }
+    }
+
+    suspend fun previewSchedule(cron: String, timezone: String, untilAt: String?, countLimit: Int?) =
+        manager.previewSchedule(workspaceId, cron, timezone, untilAt, countLimit)
+
+    fun extendDeadline(untilAt: String) {
+        val plan = _state.value.plan ?: return
+        if (_state.value.canEdit) {
+            mutate("已延长截止时间") { manager.extendDeadline(workspaceId, planId, plan.revision, untilAt) }
+        }
+    }
 
     /**
      * 手动运行一轮（协议 19.5）。

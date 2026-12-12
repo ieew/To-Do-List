@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.todo.android.core.designsystem.DateTimePickerDialog
 import com.todo.android.core.designsystem.EmptyState
 import com.todo.android.core.designsystem.SkeletonScreen
 import com.todo.android.core.designsystem.TimeText
@@ -49,6 +50,7 @@ import com.todo.android.core.designsystem.TodoToast
 import com.todo.android.core.designsystem.Tokens
 import com.todo.android.core.domain.PlanAction
 import com.todo.android.core.domain.PlanRun
+import com.todo.android.core.domain.PlanStatus
 import com.todo.android.core.domain.PlanRunRequest
 import com.todo.android.core.domain.PlanRunRequestPolicy
 import com.todo.android.core.domain.ExecutorKind
@@ -73,10 +75,11 @@ fun RecurrencePlanDetailScreen(
     val colors = TodoTheme.colors
     val now = TimeText.now()
     var quotaDialog by remember { mutableStateOf(false) }
+    var deadlineDialog by remember { mutableStateOf(false) }
     var deleteDialog by remember { mutableStateOf(false) }
     var executorDialog by remember { mutableStateOf(false) }
     var quotaText by remember { mutableStateOf("3") }
-    var quotaResume by remember { mutableStateOf(true) }
+    var quotaResume by remember { mutableStateOf(false) }
 
     LaunchedEffect(workspaceId, planId) { viewModel.start(workspaceId, planId) }
     LaunchedEffect(state.deleted) {
@@ -179,6 +182,18 @@ fun RecurrencePlanDetailScreen(
                             ),
                         )
                     }
+                    val cron = plan.cron
+                    val zone = plan.timezone
+                    if (plan.status.runnable && plan.isCron && cron != null && zone != null) {
+                        item {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                SchedulePreview(
+                                    workspaceId, cron, zone, plan.untilAt,
+                                    plan.remainingQuota?.toString().orEmpty(), viewModel::previewSchedule,
+                                )
+                            }
+                        }
+                    }
                     item {
                         InfoSection(
                             title = "本机调度",
@@ -195,6 +210,8 @@ fun RecurrencePlanDetailScreen(
                             state = state,
                             availability = viewModel::availability,
                             onPause = viewModel::pause,
+                            onConfirmPause = viewModel::confirmPause,
+                            onExtendDeadline = { deadlineDialog = true },
                             onResume = viewModel::resume,
                             onRun = viewModel::requestRun,
                             onAddQuota = { quotaDialog = true },
@@ -246,6 +263,24 @@ fun RecurrencePlanDetailScreen(
         )
     }
 
+    if (deadlineDialog) {
+        val current = state.plan?.untilAt
+        DateTimePickerDialog(
+            title = "延长截止时间",
+            initialIso = current,
+            onDismiss = { deadlineDialog = false },
+            onConfirm = { iso ->
+                val selected = TimeText.parse(iso)?.toEpochMilli()
+                if (iso == null || selected == null || selected <= maxOf(TimeText.now(), TimeText.parse(current)?.toEpochMilli() ?: 0L)) {
+                    viewModel.showToast("请选择晚于当前截止时间的未来日期")
+                } else {
+                    viewModel.extendDeadline(iso)
+                    deadlineDialog = false
+                }
+            },
+        )
+    }
+
     if (quotaDialog) {
         AlertDialog(
             onDismissRequest = { quotaDialog = false },
@@ -283,7 +318,9 @@ fun RecurrencePlanDetailScreen(
                     enabled = !state.busy,
                     onClick = {
                         quotaDialog = false
-                        viewModel.addQuota(quotaText.toIntOrNull() ?: 0, quotaResume)
+                        val deadlineOpen = TimeText.parse(state.plan?.untilAt)?.toEpochMilli()
+                            ?.let { it > TimeText.now() } ?: true
+                        viewModel.addQuota(quotaText.toIntOrNull() ?: 0, quotaResume && deadlineOpen)
                     },
                 ) {
                     Text("追加", color = colors.primary)
@@ -412,6 +449,8 @@ private fun ActionsSection(
     state: RecurrenceDetailUiState,
     availability: (PlanAction) -> com.todo.android.core.domain.PlanActionAvailability,
     onPause: () -> Unit,
+    onConfirmPause: () -> Unit,
+    onExtendDeadline: () -> Unit,
     onResume: () -> Unit,
     onRun: () -> Unit,
     onAddQuota: () -> Unit,
@@ -431,22 +470,45 @@ private fun ActionsSection(
                 .background(colors.card)
                 .border(1.dp, colors.border2, RoundedCornerShape(Tokens.Radius.md)),
         ) {
-            val paused = plan.status == com.todo.android.core.domain.PlanStatus.PAUSED
-            val pauseAvailability = availability(if (paused) PlanAction.RESUME else PlanAction.PAUSE)
-            ActionRow(
-                title = if (paused) "恢复计划" else "暂停计划",
-                description = if (paused) "恢复只向前调度，不补建停止期间的轮次" else "暂停后定时点不再生成，等待执行方确认",
-                enabled = pauseAvailability.allowed && !state.busy,
-                hint = pauseAvailability.reason,
-                onClick = if (paused) onResume else onPause,
-            )
-            ActionRow(
-                title = "手动运行一轮",
-                description = "由当前执行方处理；重复点击不会生成第二轮",
-                enabled = availability(PlanAction.RUN_MANUAL).allowed && !state.busy,
-                hint = availability(PlanAction.RUN_MANUAL).reason,
-                onClick = onRun,
-            )
+            val localExecutor = plan.executor.kind == ExecutorKind.DEVICE && plan.executor.id == state.thisDeviceId
+            val deadlineOpen = TimeText.parse(plan.untilAt)?.toEpochMilli()?.let { it > TimeText.now() } ?: true
+            when {
+                plan.status == PlanStatus.ACTIVE -> ActionRow(
+                    title = "暂停计划",
+                    description = "暂停期间的定时点不会补建",
+                    enabled = state.canEdit && !state.busy,
+                    onClick = onPause,
+                )
+                plan.status == PlanStatus.PAUSE_REQUESTED && localExecutor -> ActionRow(
+                    title = "确认暂停",
+                    description = "由本机确认暂停计划",
+                    enabled = state.canEdit && !state.busy,
+                    onClick = onConfirmPause,
+                )
+                (plan.status == PlanStatus.PAUSED || plan.status == PlanStatus.EXHAUSTED) &&
+                    deadlineOpen && plan.remainingQuota != 0 -> ActionRow(
+                    title = "恢复计划",
+                    description = "从恢复时间计算下一次触发",
+                    enabled = state.canEdit && !state.busy,
+                    onClick = onResume,
+                )
+            }
+            if (plan.status.runnable && plan.executor.kind == ExecutorKind.SERVER) {
+                ActionRow(
+                    title = "手动运行一轮",
+                    description = "由服务器执行",
+                    enabled = state.canEdit && !state.busy,
+                    onClick = onRun,
+                )
+            }
+            if (plan.untilAt != null) {
+                ActionRow(
+                    title = "延长截止时间",
+                    description = "设置新的停止时间",
+                    enabled = state.canEdit && !state.busy,
+                    onClick = onExtendDeadline,
+                )
+            }
             // 执行方是另一台设备时才出现：本机没有设备持有证明，只能把请求排进队列。
             val requestExecutor = availability(PlanAction.REQUEST_EXECUTOR_RUN)
             if (plan.executor.kind == ExecutorKind.DEVICE &&
@@ -464,13 +526,15 @@ private fun ActionsSection(
                     onClick = onRequestExecutorRun,
                 )
             }
-            ActionRow(
-                title = "追加额度",
-                description = "在历史累计量上增加次数，可一并恢复计划",
-                enabled = availability(PlanAction.ADD_QUOTA).allowed && !state.busy,
-                hint = availability(PlanAction.ADD_QUOTA).reason,
-                onClick = onAddQuota,
-            )
+            if (plan.countLimit != null) {
+                ActionRow(
+                    title = "追加额度",
+                    description = "在现有上限上增加次数",
+                    enabled = availability(PlanAction.ADD_QUOTA).allowed && !state.busy,
+                    hint = availability(PlanAction.ADD_QUOTA).reason,
+                    onClick = onAddQuota,
+                )
+            }
             val transferRequest = availability(PlanAction.TRANSFER_REQUEST)
             val transferConfirm = availability(PlanAction.TRANSFER_CONFIRM)
             val transferAbort = availability(PlanAction.TRANSFER_ABORT)
@@ -574,7 +638,7 @@ private fun ActionRow(
     title: String,
     description: String,
     enabled: Boolean,
-    hint: String?,
+    hint: String? = null,
     onClick: () -> Unit,
     danger: Boolean = false,
 ) {

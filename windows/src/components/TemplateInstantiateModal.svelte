@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { AlertTriangle, Layers, Loader2, X } from 'lucide-svelte';
+  import { AlertTriangle, CheckSquare, GitBranch, Layers, Loader2, X } from 'lucide-svelte';
+  import TemplateEditor from './TemplateEditor.svelte';
   import { ipc, isTauri } from '../lib/ipc';
   import { store } from '../lib/store.svelte';
   import { taskListOptions } from '../lib/task-options';
   import {
-    skippableNodeOptions,
     templateErrorMessage,
-    templateOverrides,
+    templatePreviewRows,
     templateRootTitle,
     templateSummaryLabel,
     validateTemplateForm
@@ -35,12 +35,20 @@
   let title = $state('');
   let priority = $state<Priority | ''>('');
   let skipIds = $state<string[]>([]);
+  let disabledIds = $state<string[]>([]);
+  let enabledIds = $state<string[]>([]);
+  let notes = $state('');
   let activate = $state(true);
+  let editor = $state<{ source: TemplateSummary | null; copy: boolean } | null>(null);
+  const canEditTemplates = $derived(isTauri && store.isSignedIn &&
+    store.members.some((member) => member.id === store.currentUserId && member.role !== 'viewer'));
 
   const listOptions = $derived(taskListOptions(store.lists));
   const selected = $derived(templates.find((item) => item.id === selectedId) ?? null);
   const rootTitle = $derived(selected ? templateRootTitle(selected.definition) : '');
-  const nodeOptions = $derived(selected ? skippableNodeOptions(selected.definition) : []);
+  const rows = $derived(templatePreviewRows(selected?.definition, skipIds, disabledIds, activate, enabledIds));
+  const included = $derived(rows.filter((row) => !row.omitted));
+  const taskCount = $derived(included.filter((row) => row.kind === 'task').length);
 
   // 只在打开时读一次模板列表：用非响应式的开关防止 effect 自身赋值造成的重入。
   let opened = false;
@@ -87,14 +95,27 @@
     selectedId = value;
     title = '';
     skipIds = [];
+    disabledIds = [];
+    enabledIds = [];
+    priority = '';
+    notes = '';
+    activate = true;
   }
 
   function toggleSkip(nodeId: string, checked: boolean): void {
     skipIds = checked ? [...skipIds, nodeId] : skipIds.filter((id) => id !== nodeId);
   }
 
+  function toggleDisabled(nodeId: string, checked: boolean): void {
+    disabledIds = checked ? [...disabledIds, nodeId] : disabledIds.filter((id) => id !== nodeId);
+  }
+
+  function toggleEnabled(nodeId: string, checked: boolean): void {
+    enabledIds = checked ? [...enabledIds, nodeId] : enabledIds.filter((id) => id !== nodeId);
+  }
+
   function close(): void {
-    if (submitting) return;
+    if (submitting || editor) return;
     onClose();
   }
 
@@ -122,7 +143,10 @@
         title,
         // 留空表示沿用模板：传 null 而不是空串，覆盖项里就不会出现空标题。
         priority: priority || null,
+        notes: notes.trim() || null,
         skipNodeIds: skipIds,
+        deactivateNodeIds: disabledIds.filter((id) => included.some((row) => row.id === id)),
+        activateNodeIds: enabledIds.filter((id) => included.some((row) => row.id === id)),
         activate
       });
       await store.refresh();
@@ -132,16 +156,11 @@
       onClose();
     } catch (error) {
       errorText = templateErrorMessage(error);
-      store.showToast(errorText, 'error');
     } finally {
       submitting = false;
     }
   }
 
-  /** 覆盖项预览：让用户看到这次实例化真正会发出去的覆盖参数。 */
-  const overridesPreview = $derived(
-    templateOverrides({ templateId: selectedId, listId, title, priority, skipNodeIds: skipIds, activate })
-  );
 </script>
 
 <div
@@ -149,25 +168,57 @@
   role="presentation"
   onclick={(event) => event.target === event.currentTarget && close()}
 >
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="template-title">
+  <div class="modal" class:editing={!!editor} role="dialog" aria-modal="true" aria-labelledby="template-title">
     <div class="modal-head">
       <div class="modal-title">
         <span class="modal-icon"><Layers size="14" /></span>
-        <h3 id="template-title">从模板新建</h3>
+        <h3 id="template-title">{editor ? (editor.source && !editor.copy ? '编辑模板' : '新建模板') : '从模板新建'}</h3>
       </div>
-      <button class="icon-button" aria-label="关闭" onclick={close}><X size="15" /></button>
+      <button class="icon-button" aria-label="关闭" onclick={close} disabled={!!editor || submitting}><X size="15" /></button>
     </div>
 
     <div class="modal-body">
+      {#if editor}
+        <TemplateEditor workspaceId={store.activeWorkspaceId} source={editor.source} copy={editor.copy}
+          onCancel={() => { editor = null; void load(); }}
+          onSaved={(id) => {
+            editor = null;
+            selectedId = id;
+            title = '';
+            priority = '';
+            notes = '';
+            skipIds = [];
+            enabledIds = [];
+            disabledIds = [];
+            activate = true;
+            store.showToast('已保存模板');
+            void load();
+          }} />
+      {:else}
+      {#if canEditTemplates}
+        <div class="template-actions">
+          <button class="btn" onclick={() => (editor = { source: null, copy: false })}>新建模板</button>
+          {#if selected}
+            <button class="btn" onclick={() => (editor = { source: selected, copy: false })}>编辑模板</button>
+            <button class="btn" onclick={() => (editor = { source: selected, copy: true })}>复制模板</button>
+          {/if}
+        </div>
+      {/if}
       {#if loading}
-        <div class="notice"><Loader2 size={13} /> 正在读取模板…</div>
+        <div class="notice" role="status"><Loader2 size={13} /> 正在读取模板…</div>
       {/if}
 
       {#if errorText}
-        <div class="notice error"><AlertTriangle size={13} /> {errorText}</div>
+        <div class="notice error" role="alert"><AlertTriangle size={13} /> {errorText}</div>
+      {/if}
+
+      {#if !loading && !templates.length && isTauri && store.isSignedIn}
+        {#if !errorText}<div class="notice">此工作区还没有任务模板。</div>{/if}
+        <button class="btn" onclick={load}>重新读取</button>
       {/if}
 
       {#if templates.length > 0}
+      <fieldset disabled={submitting}>
         <label class="form-row">
           <span class="form-label">模板</span>
           <select class="field-select" value={selectedId} onchange={selectTemplate} aria-label="模板">
@@ -207,45 +258,77 @@
           </label>
         </div>
 
-        <label class="form-row inline-row">
-          <input type="checkbox" bind:checked={activate} />
-          <span>生成时直接启用分支（取消勾选则整棵树的完整子任务先关闭）</span>
+        <label class="form-row">
+          <span class="form-label">备注</span>
+          <textarea class="field-input" rows={2} maxlength={20000}
+            placeholder="留空沿用模板备注" bind:value={notes}></textarea>
         </label>
 
-        {#if nodeOptions.length > 0}
-          <div class="form-row">
-            <span class="form-label">本次不生成的节点（连同其子树）</span>
-            <div class="node-list">
-              {#each nodeOptions as node (node.id)}
-                <label class="node-row" title={node.title}>
-                  <input
-                    type="checkbox"
-                    checked={skipIds.includes(node.id)}
-                    onchange={(event) => toggleSkip(node.id, (event.currentTarget as HTMLInputElement).checked)}
-                  />
-                  <span class="node-title">{'\u3000'.repeat(Math.max(0, node.depth - 1))}{node.title}</span>
-                </label>
-              {/each}
-            </div>
-          </div>
-        {/if}
-
-        <div class="preview mono">
-          覆盖项：{JSON.stringify(overridesPreview)}
+        <div class="preview-heading">
+          <strong>任务树预览</strong>
+          <span>{taskCount} 项任务 · {included.length - taskCount} 个步骤</span>
         </div>
+        <div class="node-list">
+          {#each rows as row (row.id)}
+            <div class="node-row" class:is-omitted={row.omitted}
+              style="--node-depth:{Math.min(row.depth, 4)}">
+              <div class="node-heading">
+                {#if row.kind === 'task'}<GitBranch size={14} />{:else}<CheckSquare size={14} />{/if}
+                <span class="node-title">{row.depth === 0 && title.trim() ? title.trim() : row.title}</span>
+                {#if row.omitted}
+                  <span class="node-state">{row.parentOmitted ? '随上级省略' : '不生成'}</span>
+                {:else if row.kind === 'task' && row.ownInactive}
+                  <span class="node-state">生成后关闭</span>
+                {:else if row.parentInactive}
+                  <span class="node-state">随上级暂停</span>
+                {/if}
+              </div>
+              {#if row.depth > 0 && !row.parentOmitted}
+                <div class="node-options">
+                  <label>
+                    <input type="checkbox" checked={!row.omitted}
+                      aria-label={`生成「${row.title}」`}
+                      onchange={(event) => toggleSkip(row.id, !event.currentTarget.checked)} /> 生成
+                  </label>
+                  {#if row.kind === 'task' && row.enabled && !row.omitted && activate}
+                    <label>
+                      <input type="checkbox" checked={disabledIds.includes(row.id)}
+                        aria-label={`先关闭「${row.title}」`}
+                        onchange={(event) => toggleDisabled(row.id, event.currentTarget.checked)} /> 先关闭
+                    </label>
+                  {:else if row.kind === 'task' && !row.omitted && activate}
+                    <label>
+                      <input type="checkbox" checked={enabledIds.includes(row.id)}
+                        aria-label={`启用「${row.title}」`}
+                        onchange={(event) => toggleEnabled(row.id, event.currentTarget.checked)} /> 启用
+                    </label>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+        <label class="form-row inline-row">
+          <input type="checkbox" bind:checked={activate} />
+          <span>应用分支启停设置</span>
+        </label>
+      </fieldset>
+      {/if}
       {/if}
     </div>
 
+    {#if !editor}
     <div class="modal-foot">
       <button class="btn" onclick={close} disabled={submitting}>取消</button>
       <button
         class="btn btn-primary"
         onclick={submit}
-        disabled={submitting || loading || !selectedId || !listId}
+        disabled={submitting || loading || !selectedId || !listId || taskCount === 0}
       >
-        {#if submitting}<Loader2 size={13} /> 正在生成…{:else}<Layers size={13} /> 新建任务树{/if}
+        {#if submitting}<Loader2 size={13} /> 正在生成…{:else}<Layers size={13} /> 生成任务{/if}
       </button>
     </div>
+    {/if}
   </div>
 </div>
 
@@ -273,6 +356,13 @@
     background: var(--color-card);
     box-shadow: var(--shadow-xl);
     overflow: hidden;
+  }
+
+  .modal.editing { width: 760px; }
+  .template-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
   }
 
   .modal-head {
@@ -359,20 +449,6 @@
     border-radius: var(--radius-sm);
   }
 
-  .node-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--text-sm);
-    color: var(--color-text-2);
-  }
-
-  .node-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .notice {
     display: flex;
     align-items: center;
@@ -389,13 +465,37 @@
     color: var(--color-danger);
   }
 
-  .preview {
-    font-size: var(--text-sm);
-    color: var(--color-text-3);
-    word-break: break-all;
+  fieldset {
+    display: grid;
+    gap: var(--space-3);
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
   }
 
-  .mono {
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  textarea.field-input { height: auto; resize: vertical; }
+  .preview-heading, .node-heading, .node-options, .node-options label {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
   }
+
+  .preview-heading { justify-content: space-between; }
+  .preview-heading span, .node-state, .node-options {
+    font-size: var(--text-sm);
+    color: var(--color-text-2);
+  }
+
+  .node-row {
+    display: grid;
+    gap: var(--space-1);
+    padding-block: var(--space-2);
+    padding-left: calc(var(--space-2) * var(--node-depth));
+  }
+
+  .node-title { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+  .node-state { flex-shrink: 0; }
+  .node-options { padding-left: var(--space-4); }
+  .is-omitted .node-title { text-decoration: line-through; color: var(--color-text-2); }
 </style>

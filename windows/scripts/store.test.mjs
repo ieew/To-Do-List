@@ -252,3 +252,25 @@ test('moveBranchChild：浏览器演示模式按目标下标等距重写父内�
   assert.equal(store.taskById('c1').branch_order, 2);
   assert.equal(store.taskById('c2').branch_order, 3);
 });
+
+test('任务详情视图偏好按账号和工作区隔离，不修改全局默认', () => {
+  const account = store.currentUserId;
+  const workspace = store.activeWorkspaceId;
+  try {
+    store.currentUserId = 'view-preferences-owner';
+    store.activeWorkspaceId = 'view-preferences-first';
+    store.tasks = [task({ id: 'tree', branch_view_default: 'list' })];
+    store.rememberBranchView(null, 'list');
+    store.rememberBranchView('tree', 'graph');
+    assert.equal(store.branchViewFor('tree'), 'graph');
+    assert.equal(store.branchView, 'list');
+    store.activeWorkspaceId = 'view-preferences-other';
+    assert.equal(store.branchViewFor('tree'), 'list');
+    store.activeWorkspaceId = 'view-preferences-first';
+    store.currentUserId = 'view-preferences-viewer';
+    assert.equal(store.branchViewFor('tree'), 'list');
+  } finally {
+    store.currentUserId = account;
+    store.activeWorkspaceId = workspace;
+  }
+});

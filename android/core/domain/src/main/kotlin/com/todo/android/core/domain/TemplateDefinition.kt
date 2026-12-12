@@ -47,6 +47,7 @@ object TemplateDefinitionParser {
                 kind = raw.string("kind") ?: "task",
                 title = raw.string("title") ?: raw.string("text").orEmpty(),
                 order = index,
+                branchEnabled = raw["branch_enabled"] != JsonPrimitive(false),
             )
         }
         if (parsed.isEmpty()) return emptyList()
@@ -73,6 +74,7 @@ object TemplateDefinitionParser {
                     kind = raw.kind,
                     title = raw.title,
                     depth = depth[raw.nodeId] ?: 0,
+                    branchEnabled = raw.branchEnabled,
                 )
             }
             .sortedWith(compareBy({ depth[it.nodeId] ?: 0 }, { parsed.getValue(it.nodeId).order }))
@@ -107,6 +109,7 @@ object TemplateDefinitionParser {
         val kind: String,
         val title: String,
         val order: Int,
+        val branchEnabled: Boolean,
     )
 
     /** 只接受字符串字面量：数字/布尔/对象在 `title` 位置上是无效定义。 */

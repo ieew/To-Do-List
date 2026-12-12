@@ -373,11 +373,20 @@ fun TasksScreen(
         TemplateInstantiateSheet(
             state = templateState,
             lists = state.projection.taskLists,
+            canEdit = state.projection.members.any {
+                it.userId == state.projection.currentUserId && it.role in setOf("owner", "editor")
+            },
+            members = state.projection.members,
+            tags = state.projection.tags.filter { it.kind == "tag" },
+            onOpenEditor = templateViewModel::openEditor,
+            onCloseEditor = templateViewModel::closeEditor,
+            onSaveEditor = templateViewModel::saveEditor,
             onSelect = templateViewModel::select,
             onTitle = templateViewModel::setTitle,
             onPriority = templateViewModel::setPriority,
             onList = templateViewModel::setList,
             onToggleSkip = templateViewModel::toggleSkip,
+            onToggleActivation = templateViewModel::toggleActivation,
             onSubmit = templateViewModel::submit,
             onReload = templateViewModel::reload,
             onDismiss = {

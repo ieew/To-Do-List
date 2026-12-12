@@ -263,6 +263,12 @@ pub async fn template_list(state: State<'_, AppState>) -> Result<Value, String> 
     }))
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn template_save(state: State<'_, AppState>, body: Value) -> Result<Value, String> {
+    templates::save(&state, &body).await
+}
+
 /// 从模板新建一棵任务树：服务端原子写入后本地拉取一次，返回主任务 ID。
 #[tauri::command]
 #[specta::specta]
@@ -276,6 +282,7 @@ pub async fn template_instantiate(
     priority: Option<String>,
     skip_node_ids: Vec<String>,
     deactivate_node_ids: Vec<String>,
+    activate_node_ids: Vec<String>,
     activate: bool,
 ) -> Result<Value, String> {
     let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
@@ -286,6 +293,7 @@ pub async fn template_instantiate(
     input.priority = priority;
     input.skip_node_ids = skip_node_ids;
     input.deactivate_node_ids = deactivate_node_ids;
+    input.activate_node_ids = activate_node_ids;
     input.activate = activate;
     let result = templates::instantiate(&state, &input).await?;
     // 拉取成功后本机投影已包含新树（含 descendant 计数），统一广播一次。

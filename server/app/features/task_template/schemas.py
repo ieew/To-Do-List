@@ -30,6 +30,7 @@ class InstanceOverrides(_StrictModel):
     skip_node_ids: list[str] = Field(default_factory=list, max_length=200)
     # 本次关闭的分支（仍会生成，可之后启用）。
     deactivate_node_ids: list[str] = Field(default_factory=list, max_length=200)
+    activate_node_ids: list[str] = Field(default_factory=list, max_length=200)
 
 
 class TemplateInstantiateRequest(_StrictModel):

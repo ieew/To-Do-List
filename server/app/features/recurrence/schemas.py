@@ -30,6 +30,14 @@ class PlanCreateRequest(_StrictModel):
     command_id: str = Field(min_length=1, max_length=128)
 
 
+class SchedulePreviewRequest(_StrictModel):
+    workspace_id: str = Field(min_length=1, max_length=64)
+    cron: str = Field(min_length=1, max_length=128)
+    timezone: str = Field(min_length=1, max_length=64)
+    until_at: str | None = Field(default=None, max_length=64)
+    count_limit: int | None = Field(default=None, ge=0)
+
+
 class PlanUpdateRequest(_StrictModel):
     workspace_id: str = Field(min_length=1, max_length=64)
     expected_revision: int = Field(ge=1)
@@ -90,4 +98,5 @@ __all__ = [
     "PlanRunRequest",
     "PlanStatusRequest",
     "PlanUpdateRequest",
+    "SchedulePreviewRequest",
 ]

@@ -44,6 +44,25 @@ pub async fn recurrence_plan_list(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn recurrence_schedule_preview(
+    state: State<'_, AppState>,
+    body: Value,
+) -> Result<Value, String> {
+    flow::schedule_preview(&state, body).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn recurrence_plan_save(
+    state: State<'_, AppState>,
+    plan_id: Option<String>,
+    body: Value,
+) -> Result<Value, String> {
+    flow::plan_save(&state, plan_id.as_deref(), body).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn recurrence_plan_runs(
     state: State<'_, AppState>,
     workspace_id: String,

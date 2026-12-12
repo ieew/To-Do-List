@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CheckSquare, Sparkles, X } from 'lucide-svelte';
+  import { Sparkles, X } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
   import type { Priority, Task } from '../lib/types';
   import { cloneTask } from '../lib/utils';
@@ -11,15 +11,14 @@
   let draft = $state<Task | null>(null);
   let lastKey = '';
   let confirmDelete = $state(false);
-  let newSubtask = $state('');
-  let subInput = $state<HTMLInputElement | null>(null);
+  let deleting = $state(false);
+  const childCount = $derived(draft ? store.childTaskCount(draft.id) : 0);
 
   $effect(() => {
     const key = `${store.selectedTaskId ?? ''}:${store.drawerOpen ? 'open' : 'closed'}`;
     if (key === lastKey) return;
     lastKey = key;
     confirmDelete = false;
-    newSubtask = '';
     const task = store.taskById(store.selectedTaskId);
     draft = task && store.drawerOpen ? cloneTask(task) : null;
   });
@@ -27,8 +26,6 @@
   const historyOps = $derived(
     store.selectedTaskId ? store.history.filter((op) => op.taskId === store.selectedTaskId) : []
   );
-
-  const doneSubtasks = $derived(draft ? draft.subtasks.filter((s) => s.done).length : 0);
 
   const unusedTags = $derived(
     draft ? store.userTags.filter((tag) => !draft?.tagIds.includes(tag.id)) : []
@@ -50,47 +47,20 @@
     confirmDelete = false;
   }
 
-  function requestDelete(): void {
-    if (!draft) return;
-    if (!confirmDelete) {
-      confirmDelete = true;
-      return;
+  async function deleteFromDetails(mode?: 'promote' | 'cascade'): Promise<void> {
+    if (!draft || deleting) return;
+    deleting = true;
+    try {
+      if (mode) await store.deleteTaskBranch(draft.id, mode);
+      else await store.deleteTask(draft.id);
+    } finally {
+      deleting = false;
     }
-    store.deleteTask(draft.id);
   }
 
   function toggleDraftStatus(): void {
     if (!draft) return;
     draft.status = draft.status === 'done' ? 'todo' : 'done';
-  }
-
-  function toggleSubtask(subtaskId: string): void {
-    if (!draft) return;
-    store.toggleSubtask(draft.id, subtaskId);
-    const subtask = draft.subtasks.find((s) => s.id === subtaskId);
-    if (subtask) subtask.done = !subtask.done;
-  }
-
-  /** 子任务树命令执行后重新克隆草稿：父归属、步骤提升、删除分支都会改动投影。 */
-  function refreshDraft(): void {
-    const task = store.taskById(store.selectedTaskId);
-    draft = task && store.drawerOpen ? cloneTask(task) : null;
-  }
-
-  async function addSubtask(): Promise<void> {
-    if (!draft) return;
-    const created = await store.addSubtask(draft.id, newSubtask);
-    if (created) {
-      draft.subtasks.push({ ...created });
-      newSubtask = '';
-      subInput?.focus();
-    }
-  }
-
-  function removeSubtask(subtaskId: string): void {
-    if (!draft) return;
-    store.removeSubtask(draft.id, subtaskId);
-    draft.subtasks = draft.subtasks.filter((s) => s.id !== subtaskId);
   }
 
   function setStart(iso: string | null): void {
@@ -311,48 +281,8 @@
 
         </div>
 
-        <div class="detail-section">
-          <div class="detail-section-title">
-            <span>子任务 · {doneSubtasks}/{draft.subtasks.length}</span>
-            <button class="add-btn" onclick={() => subInput?.focus()}>＋ 添加</button>
-          </div>
-          <div class="subtask-list">
-            {#each draft.subtasks as subtask (subtask.id)}
-              <div class="subtask" class:is-done={subtask.done}>
-                <button
-                  class="mini-check"
-                  class:is-checked={subtask.done}
-                  role="checkbox"
-                  aria-checked={subtask.done}
-                  aria-label={subtask.text}
-                  onclick={() => toggleSubtask(subtask.id)}
-                ></button>
-                <span class="subtask-text">{subtask.text}</span>
-                <button class="subtask-remove" aria-label="删除子任务" onclick={() => removeSubtask(subtask.id)}>
-                  <X size="10" />
-                </button>
-              </div>
-            {/each}
-            <div class="subtask-add-row">
-              <CheckSquare size="13" class="subtask-add-icon" />
-              <input
-                class="subtask-add-input"
-                placeholder="添加子任务，回车确认"
-                bind:value={newSubtask}
-                bind:this={subInput}
-                onkeydown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    addSubtask();
-                  }
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
         {#key draft.id}
-          <TaskTreePanel task={draft} onrefresh={refreshDraft} />
+          <TaskTreePanel task={draft} />
         {/key}
 
         <div class="detail-section">
@@ -365,13 +295,25 @@
         {/key}
 
         <div class="detail-actions">
-          <button class="btn btn-danger" onclick={requestDelete}>
-            {confirmDelete ? '确认删除' : '删除'}
+          <button class="btn btn-danger" onclick={() => (confirmDelete = !confirmDelete)} disabled={deleting}>
+            {confirmDelete ? '取消删除' : '删除'}
           </button>
-          <button class="btn btn-primary" onclick={save}>保存</button>
+          <button class="btn btn-primary" onclick={save} disabled={deleting}>保存</button>
         </div>
         {#if confirmDelete}
-          <div class="delete-hint">再次点击「确认删除」将从当前工作区移除该任务。</div>
+          <div class="delete-hint">
+            {#if childCount > 0}
+              <p>「{draft.title}」有 {childCount} 个直属任务。请选择如何处理下级任务。</p>
+              <button class="btn" onclick={() => deleteFromDetails('promote')} disabled={deleting}>
+                仅删除当前任务，保留下级
+              </button>
+              <button class="btn btn-danger" onclick={() => deleteFromDetails('cascade')} disabled={deleting}>
+                删除整个分支
+              </button>
+            {:else}
+              <button class="btn btn-danger" onclick={() => deleteFromDetails()} disabled={deleting}>确认删除任务</button>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
@@ -661,120 +603,6 @@
     color: var(--color-text-3);
   }
 
-  .add-btn {
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--color-primary);
-    font-size: var(--text-sm);
-    font-weight: var(--weight-medium);
-    text-transform: none;
-    letter-spacing: 0;
-  }
-
-  .subtask-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .subtask {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 5px 6px;
-    border-radius: 6px;
-    font-size: var(--text-base);
-    color: var(--color-text);
-  }
-
-  .subtask:hover {
-    background: var(--color-border-2);
-  }
-
-  .subtask.is-done .mini-check {
-    border-color: var(--color-success);
-    background: var(--color-success);
-  }
-
-  .subtask.is-done .mini-check::after {
-    content: '';
-    width: 3px;
-    height: 6px;
-    border: solid #fff;
-    border-width: 0 1.5px 1.5px 0;
-    transform: rotate(45deg) translate(-0.5px, -0.5px);
-  }
-
-  .subtask-text {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .subtask.is-done .subtask-text {
-    color: var(--color-text-3);
-    text-decoration: line-through;
-  }
-
-  .subtask-remove {
-    flex-shrink: 0;
-    width: 18px;
-    height: 18px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--color-text-3);
-    opacity: 0;
-  }
-
-  .subtask:hover .subtask-remove {
-    opacity: 1;
-  }
-
-  .subtask-remove:hover {
-    background: #fef2f2;
-    color: var(--color-danger);
-  }
-
-  .subtask-add-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 4px 6px;
-    border: 1px dashed transparent;
-    border-radius: 6px;
-  }
-
-  .subtask-add-row:focus-within {
-    border-color: var(--color-border);
-    background: var(--color-card);
-  }
-
-  .subtask-add-icon {
-    color: var(--color-text-3);
-    flex-shrink: 0;
-  }
-
-  .subtask-add-input {
-    flex: 1;
-    min-width: 0;
-    border: none;
-    outline: none;
-    background: transparent;
-    color: var(--color-text);
-    font-size: var(--text-base);
-  }
-
-  .subtask-add-input::placeholder {
-    color: var(--color-text-3);
-  }
-
   .notes-input {
     min-height: 64px;
     font-size: var(--text-base);
@@ -794,6 +622,8 @@
   }
 
   .delete-hint {
+    display: grid;
+    gap: var(--space-2);
     margin-top: -6px;
     padding: 6px 8px;
     border-radius: 6px;
@@ -811,7 +641,4 @@
     background: rgba(239, 68, 68, 0.12);
   }
 
-  :global(html[data-theme='dark']) .subtask-remove:hover {
-    background: rgba(239, 68, 68, 0.12);
-  }
 </style>

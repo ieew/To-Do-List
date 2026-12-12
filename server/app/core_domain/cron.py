@@ -40,6 +40,10 @@ class CronSpec:
         return self.days_of_week is not None
 
 
+def _is_integer(value: str) -> bool:
+    return value.isascii() and value.isdecimal()
+
+
 def _parse_field(raw: str, *, low: int, high: int, name: str) -> tuple[int, ...] | None:
     """解析单个字段；返回 None 表示 `*`（不受限）。"""
     raw = raw.strip()
@@ -55,7 +59,7 @@ def _parse_field(raw: str, *, low: int, high: int, name: str) -> tuple[int, ...]
         step = 1
         if "/" in part:
             base, _, step_raw = part.partition("/")
-            if not step_raw.isdigit() or int(step_raw) <= 0:
+            if not _is_integer(step_raw) or int(step_raw) <= 0:
                 raise CronError(f"{name} 字段的步进必须是正整数")
             step = int(step_raw)
             part = base
@@ -63,11 +67,11 @@ def _parse_field(raw: str, *, low: int, high: int, name: str) -> tuple[int, ...]
             start, end = low, high
         elif "-" in part:
             start_raw, _, end_raw = part.partition("-")
-            if not (start_raw.isdigit() and end_raw.isdigit()):
+            if not (_is_integer(start_raw) and _is_integer(end_raw)):
                 raise CronError(f"{name} 字段的范围必须是整数")
             start, end = int(start_raw), int(end_raw)
         else:
-            if not part.isdigit():
+            if not _is_integer(part):
                 raise CronError(f"{name} 字段必须是整数、星号、枚举、范围或步进")
             start = end = int(part)
         if start > end:

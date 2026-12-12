@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { ArrowUpRight, Ban, GitBranch, Trash2, Unlink } from 'lucide-svelte';
+  import { ArrowUpRight, Ban, ChevronDown, ChevronRight, GitBranch, Plus, Trash2, Unlink } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
+  import { ipc, isTauri } from '../lib/ipc';
+  import { taskTemplateDefinition, templateErrorMessage } from '../lib/templates';
   import {
     ancestorPath,
     branchProgress,
@@ -14,20 +16,32 @@
    * 详情抽屉里的「子任务树」区域。
    *
    * 只读 `store` 的投影数据，所有写入走 store → IPC 命令（写本地 op → 投影 → 异步 push），
-   * 组件本身不碰数据库与网络。父级传入草稿任务，命令执行后回调 `onrefresh`
-   * 让抽屉重新克隆草稿，避免界面继续显示旧的步骤/子任务列表。
+   * 组件本身不碰数据库与网络。树的交互只读取最新投影，保留详情中还未保存的表单。
    */
   interface Props {
     task: Task;
-    /** 命令完成后的回调：抽屉据此刷新草稿副本。 */
-    onrefresh: () => void;
   }
 
-  let { task, onrefresh }: Props = $props();
+  let { task }: Props = $props();
 
   let newChildTitle = $state('');
   let newStepText = $state('');
-  let confirmDelete = $state(false);
+  let expandedIds = $state<string[]>([]);
+  let addingChild = $state(false);
+  let addingStep = $state(false);
+  let advanced = $state(false);
+
+  let templateName = $state<string | null>(null);
+  let templateDates = $state<'unset' | 'relative'>('unset');
+  let templateBusy = $state(false);
+  let templateError = $state('');
+  let templateAttempt: { key: string; id: string } | null = null;
+
+  function toggleExpanded(id: string): void {
+    expandedIds = expandedIds.includes(id)
+      ? expandedIds.filter((value) => value !== id)
+      : [...expandedIds, id];
+  }
 
   /** 投影里的最新值：抽屉里改的是草稿，进度与开关要以投影为准。 */
   const live = $derived(store.taskById(task.id) ?? task);
@@ -42,9 +56,12 @@
       .join(' › ')
   );
   const candidates = $derived(parentCandidates(store.tasks, task.id));
+  const childCandidates = $derived(store.tasks.filter((item) =>
+    item.id !== task.id && item.parent_id !== task.id && !parentPath.some((ancestor) => ancestor.id === item.id)
+  ));
   const ownEnabled = $derived(live.branch_enabled !== false);
   const effectiveEnabled = $derived(live.effective_enabled !== false);
-  const childCount = $derived(store.childTaskCount(task.id));
+  const fullChildren = $derived(rows.some((row) => row.kind === 'task'));
   /** 视图：上次使用（本机）> 任务默认 > 全局默认。 */
   const view = $derived(store.branchViewFor(task.id));
 
@@ -54,12 +71,10 @@
 
   async function toggleBranch(enabled: boolean): Promise<void> {
     await store.setBranchEnabled(task.id, enabled);
-    onrefresh();
   }
 
   async function unbindParent(): Promise<void> {
     await store.setTaskParent(task.id, null);
-    onrefresh();
   }
 
   async function bindParent(event: Event): Promise<void> {
@@ -68,75 +83,97 @@
     select.value = '';
     if (!parentId) return;
     await store.setTaskParent(task.id, parentId);
-    onrefresh();
+  }
+
+  async function attachChild(event: Event): Promise<void> {
+    const select = event.currentTarget as HTMLSelectElement;
+    const childId = select.value;
+    select.value = '';
+    if (childId) await store.setTaskParent(childId, task.id);
   }
 
   async function promoteStep(row: BranchChild): Promise<void> {
     if (!row.subtask) return;
     await store.promoteChecklistStep(row.ownerId, row.id, row.text);
-    onrefresh();
   }
 
   async function toggleStep(row: BranchChild): Promise<void> {
     await store.toggleSubtask(row.ownerId, row.id);
-    onrefresh();
   }
 
   async function removeStep(row: BranchChild): Promise<void> {
     await store.removeSubtask(row.ownerId, row.id);
-    onrefresh();
   }
 
   async function toggleChild(row: BranchChild): Promise<void> {
     if (!row.task) return;
     await store.toggleTask(row.id);
-    onrefresh();
   }
 
   async function toggleChildBranch(row: BranchChild): Promise<void> {
     if (!row.task) return;
     await store.setBranchEnabled(row.id, row.task.branch_enabled === false);
-    onrefresh();
   }
 
   async function unbindChild(row: BranchChild): Promise<void> {
     await store.setTaskParent(row.id, null);
-    onrefresh();
   }
 
   async function createChildTask(): Promise<void> {
     const title = newChildTitle.trim();
-    if (!title) return;
-    const created = await store.createTask({
-      title,
-      listId: live.listId,
-      categoryIds: [...live.categoryIds],
-      startAt: new Date().toISOString(),
-      // 创建即挂载：父子归属与位置随创建同一次写入，不再「先建任务、后绑定」。
-      parentTaskId: task.id
-    });
-    if (!created) return;
-    newChildTitle = '';
-    onrefresh();
+    if (!title || addingChild) return;
+    addingChild = true;
+    try {
+      const created = await store.createTask({
+        title,
+        listId: live.listId,
+        categoryIds: [...live.categoryIds],
+        startAt: new Date().toISOString(),
+        parentTaskId: task.id
+      });
+      if (created) newChildTitle = '';
+    } finally {
+      addingChild = false;
+    }
   }
 
   async function createStep(): Promise<void> {
     const text = newStepText.trim();
-    if (!text) return;
-    await store.addSubtask(task.id, text);
-    newStepText = '';
-    onrefresh();
-  }
-
-  async function deleteBranch(mode: 'promote' | 'cascade'): Promise<void> {
-    const ok = await store.deleteTaskBranch(task.id, mode);
-    confirmDelete = false;
-    if (ok) onrefresh();
+    if (!text || addingStep) return;
+    addingStep = true;
+    try {
+      if (await store.addSubtask(task.id, text)) newStepText = '';
+    } finally {
+      addingStep = false;
+    }
   }
 
   async function markDefaultView(): Promise<void> {
-    await store.setTaskViewDefault(task.id, view);
-    onrefresh();
+    await store.setTaskViewDefault(task.id, live.branch_view_default === view ? null : view);
+  }
+
+  async function saveTemplate(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (templateBusy || !templateName?.trim()) return;
+    const body = {
+      workspace_id: store.activeWorkspaceId,
+      name: templateName.trim(),
+      definition: taskTemplateDefinition(live, store.tasks, templateDates)
+    };
+    const key = JSON.stringify(body);
+    if (templateAttempt?.key !== key) templateAttempt = { key, id: crypto.randomUUID() };
+    templateBusy = true;
+    templateError = '';
+    try {
+      await ipc.templateSave({ ...body, command_id: templateAttempt.id });
+      store.showToast('已保存为模板');
+      templateName = null;
+      templateAttempt = null;
+    } catch (error) {
+      templateError = templateErrorMessage(error);
+    } finally {
+      templateBusy = false;
+    }
   }
 
   /**
@@ -147,7 +184,6 @@
    */
   async function moveRow(parentId: string, childId: string, targetIndex: number): Promise<void> {
     await store.moveBranchChild(parentId, childId, targetIndex);
-    onrefresh();
   }
 
   /** 正在拖拽的子项；跨父拖拽一律忽略（跨父移动走「所属任务」下拉）。 */
@@ -194,6 +230,7 @@
 
 {#snippet tree(items: BranchChild[], depth: number)}
   {#each items as row, index (row.kind + ':' + row.id)}
+    {@const childRows = row.kind === 'task' ? store.branchChildrenOf(row.id) : []}
     <div
       class="tree-row"
       class:is-step={row.kind === 'step'}
@@ -201,10 +238,9 @@
       class:is-done={row.done}
       class:is-dragging={dragging?.childId === row.id}
       class:is-drop-target={dropTarget === row.id}
-      style="--tree-depth:{depth}"
-      role="treeitem"
-      aria-selected="false"
-      tabindex="0"
+      style="--tree-depth:{Math.min(depth, 4)}"
+      role="group"
+      aria-label={row.text}
       draggable="true"
       title="拖动可调整同级顺序；聚焦后按 Alt+↑/↓ 也可调整"
       ondragstart={(event) => startDrag(event, row)}
@@ -217,15 +253,20 @@
         dragging = null;
         dropTarget = null;
       }}
-      onkeydown={(event) => rowKeydown(event, row, index, items.length)}
     >
-      {#if depth > 0}
-        <span class="tree-branch" aria-hidden="true">└</span>
+      {#if childRows.length}
+        <button class="tree-action tree-expand" aria-expanded={expandedIds.includes(row.id)}
+          aria-label={expandedIds.includes(row.id) ? `折叠「${row.text}」` : `展开「${row.text}」`}
+          onclick={() => toggleExpanded(row.id)}>
+          {#if expandedIds.includes(row.id)}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+        </button>
       {/if}
       <button
         class="mini-check"
         class:is-checked={row.done}
         role="checkbox"
+        aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+        onkeydown={(event) => rowKeydown(event, row, index, items.length)}
         aria-checked={row.done}
         aria-label={row.done ? `标记「${row.text}」为未完成` : `完成「${row.text}」`}
         onclick={() => (row.kind === 'step' ? toggleStep(row) : toggleChild(row))}
@@ -233,12 +274,10 @@
 
       {#if row.kind === 'step'}
         <span class="tree-text">{row.text}</span>
-        <span class="tree-kind">清单步骤</span>
-        <button class="tree-action" title="提升为完整子任务" onclick={() => promoteStep(row)}>
+        <button class="tree-action" title="转为完整子任务" aria-label={`将「${row.text}」转为完整子任务`} onclick={() => promoteStep(row)}>
           <ArrowUpRight size="12" />
-          提升
         </button>
-        <button class="tree-action" title="删除该清单步骤" onclick={() => removeStep(row)}>
+        <button class="tree-action" title="删除清单步骤" aria-label={`删除步骤「${row.text}」`} onclick={() => removeStep(row)}>
           <Trash2 size="12" />
         </button>
       {:else}
@@ -246,11 +285,10 @@
           {row.text}
         </button>
         {#if row.task}
-          <span class="tree-progress" title="启用的直接子项进度">
-            {row.task.progress_done ?? 0}/{row.task.progress_total ?? 0}
-          </span>
-          {#if row.task.branch_enabled === false}
-            <span class="tree-flag">已关闭</span>
+          {#if row.disabled}
+            <span class="tree-flag">{row.task.branch_enabled === false ? '已关闭' : '上级关闭'}</span>
+          {:else if row.task.progress_total}
+            <span class="tree-progress" title="直接子项进度">{row.task.progress_done}/{row.task.progress_total}</span>
           {/if}
           <button
             class="tree-action"
@@ -267,291 +305,215 @@
       {/if}
     </div>
 
-    {#if view === 'graph' && row.kind === 'task' && store.branchChildrenOf(row.id).length > 0}
-      {@render tree(store.branchChildrenOf(row.id), depth + 1)}
+    {#if childRows.length && expandedIds.includes(row.id)}
+      {@render tree(childRows, depth + 1)}
     {/if}
   {/each}
 {/snippet}
 
+{#snippet graph(node: Task, root = false)}
+  {@const children = store.branchChildrenOf(node.id)}
+  {@const steps = children.filter((row) => row.kind === 'step')}
+  {@const tasks = children.flatMap((row) => row.task ? [row.task] : [])}
+  <li>
+    <button class="graph-node" class:is-root={root} onclick={() => !root && store.openTask(node.id)}
+      aria-current={root ? 'true' : undefined} disabled={root}>
+      <span>{node.title}</span>
+      <small>
+        {node.effective_enabled === false ? (node.branch_enabled === false ? '已关闭' : '上级关闭') : node.status === 'done' ? '已完成' : '待办'}
+        {#if node.progress_total} · {node.progress_done}/{node.progress_total}{/if}
+        {#if steps.length} · 步骤 {steps.filter((step) => step.done).length}/{steps.length}{/if}
+      </small>
+    </button>
+    {#if tasks.length}
+      <ul class="graph-children">
+        {#each tasks as child (child.id)}
+          {@render graph(child)}
+        {/each}
+      </ul>
+    {/if}
+  </li>
+{/snippet}
+
 <div class="tree-panel">
   <div class="tree-head">
-    <span class="tree-title">子任务树 · {progress.done}/{progress.total}</span>
-    <div class="tree-head-actions">
-      <button
-        class="tree-toggle"
-        class:is-active={view === 'list'}
-        title="列表视图"
-        onclick={() => switchView('list')}
-      >
-        列表
-      </button>
-      <button
-        class="tree-toggle"
-        class:is-active={view === 'graph'}
-        title="图形视图：缩进 + 连线展示层级"
-        onclick={() => switchView('graph')}
-      >
-        图形
-      </button>
-      <button
-        class="tree-default"
-        title="把当前视图设为该任务的默认视图（其它成员打开时也用它）"
-        onclick={markDefaultView}
-      >
-        设为默认
-      </button>
+    <span class="tree-title">{fullChildren ? '任务树' : '清单步骤'}</span>
+    {#if fullChildren || view === 'graph'}
+      <div class="tree-head-actions" aria-label="任务树视图">
+        <button class="tree-toggle" class:is-active={view === 'list'} aria-pressed={view === 'list'}
+          onclick={() => switchView('list')}>列表</button>
+        <button class="tree-toggle" class:is-active={view === 'graph'} aria-pressed={view === 'graph'}
+          onclick={() => switchView('graph')}>流程图</button>
+      </div>
+    {/if}
+  </div>
+
+  {#if progress.total > 0}
+    <div class="tree-head">
+      <span class="tree-label">直接子项 {progress.done}/{progress.total} 已完成</span>
+      <progress max={progress.total} value={progress.done} aria-label="直接子项进度"></progress>
     </div>
-  </div>
+  {:else if rows.length}
+    <span class="tree-label">无启用子项</span>
+  {/if}
 
-  <div class="tree-progressbar" role="progressbar" aria-valuenow={progress.pct} aria-valuemin={0} aria-valuemax={100} aria-label="分支进度">
-    <span style="width:{progress.pct}%"></span>
-  </div>
-
-  <div class="tree-parent">
-    <span class="tree-label">所属任务</span>
-    {#if parentPath.length > 0}
-      <span class="tree-parent-path" title={parentPathText}>{parentPathText}</span>
-      <button class="tree-action" title="解除归属，任务与原清单、日期、历史都保留" onclick={unbindParent}>
-        <Unlink size="12" />
-        解除
-      </button>
-    {:else}
-      <span class="tree-parent-path is-root">顶层任务</span>
-    {/if}
-    <select class="tree-select" value="" onchange={bindParent} aria-label="选择所属任务">
-      <option value="">挂到已有任务…</option>
-      {#each candidates as candidate (candidate.id)}
-        <option value={candidate.id}>{candidate.title}</option>
-      {/each}
-    </select>
-  </div>
-
-  <label class="tree-switch">
-    <input
-      type="checkbox"
-      checked={ownEnabled}
-      aria-label="启用该分支"
-      onchange={(event) => toggleBranch(event.currentTarget.checked)}
-    />
-    启用该分支
-    {#if !effectiveEnabled}
-      <span class="tree-flag" title="自身或祖先被关闭：退出活动待办、进度统计与提醒">
-        <Ban size="11" />
-        当前不生效
-      </span>
-    {/if}
-  </label>
-
-  {#if rows.length === 0}
-    <p class="tree-empty">还没有子项。可以加一个清单步骤，或新建完整子任务；两种子项可以混排。</p>
-  {:else}
-    <div class="tree-list" class:is-graph={view === 'graph'}>
+  {#if view === 'graph'}
+    <div class="graph-scroll" aria-label="任务归属流程图" role="region">
+      <ul class="graph-root">{@render graph(live, true)}</ul>
+    </div>
+  {:else if rows.length}
+    <div class="tree-list">
       {@render tree(rows, 0)}
     </div>
   {/if}
 
-  <div class="tree-add">
-    <input
-      class="tree-input"
-      placeholder="新建完整子任务，回车确认"
-      bind:value={newChildTitle}
-      onkeydown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          createChildTask();
-        }
-      }}
-    />
-    <button class="tree-add-btn" onclick={createChildTask}>＋ 完整子任务</button>
-  </div>
-  <div class="tree-add">
-    <input
-      class="tree-input"
-      placeholder="新建清单步骤，回车确认"
-      bind:value={newStepText}
-      onkeydown={(event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
-          createStep();
-        }
-      }}
-    />
-    <button class="tree-add-btn" onclick={createStep}>＋ 清单步骤</button>
-  </div>
+  <form class="tree-add" onsubmit={(event) => { event.preventDefault(); void createStep(); }}>
+    <input class="tree-input" placeholder="添加清单步骤" aria-label="添加清单步骤"
+      maxlength={2000} bind:value={newStepText} />
+    <button class="tree-add-btn" aria-label="保存清单步骤" disabled={!newStepText.trim() || addingStep}>
+      <Plus size={14} />
+    </button>
+  </form>
 
-  <div class="tree-delete">
-    {#if !confirmDelete}
-      <button class="tree-delete-btn" onclick={() => (confirmDelete = true)}>
-        <Trash2 size="12" />
-        删除分支…
-      </button>
-    {:else}
-      <div class="tree-confirm">
-        <span class="tree-confirm-title">
-          删除「{live.title}」？直属完整子任务 {childCount} 个。
-        </span>
-        <button class="tree-confirm-btn" onclick={() => deleteBranch('promote')}>
-          只删当前任务，提升直属子任务
+  <button class="tree-toggle advanced" aria-expanded={advanced}
+    onclick={() => (advanced = !advanced)}>
+    {#if advanced}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+    任务归属与分支设置
+  </button>
+  {#if advanced || parentPath.length || !effectiveEnabled}
+    <div class="tree-parent">
+      <label class="tree-label" for="task-parent">所属任务</label>
+      <select id="task-parent" class="tree-select" value="" onchange={bindParent} title={parentPathText}>
+        <option value="">{parentPathText || '顶层任务'}</option>
+        {#each candidates.filter((candidate) => candidate.id !== live.parent_id) as candidate (candidate.id)}
+          <option value={candidate.id}>{candidate.title}</option>
+        {/each}
+      </select>
+      {#if parentPath.length}
+        <button class="tree-action" title="解除归属" aria-label="解除归属" onclick={unbindParent}>
+          <Unlink size={14} />
         </button>
-        <button class="tree-confirm-btn is-danger" onclick={() => deleteBranch('cascade')}>
-          删除整个分支
-        </button>
-        <button class="tree-confirm-btn is-plain" onclick={() => (confirmDelete = false)}>取消</button>
-      </div>
+      {/if}
+    </div>
+    {#if !effectiveEnabled}
+      <span class="tree-flag"><Ban size={12} /> {ownEnabled ? '因上级关闭而暂停' : '此分支已关闭'}</span>
     {/if}
-  </div>
+  {/if}
+  {#if advanced}
+    <label class="tree-switch">
+      <input type="checkbox" checked={ownEnabled} onchange={(event) => toggleBranch(event.currentTarget.checked)} />
+      启用分支
+    </label>
+    <form class="tree-add" onsubmit={(event) => { event.preventDefault(); void createChildTask(); }}>
+      <input class="tree-input" placeholder="新建完整子任务" aria-label="新建完整子任务"
+        maxlength={500} bind:value={newChildTitle} />
+      <button class="tree-add-btn" disabled={!newChildTitle.trim() || addingChild}>添加</button>
+    </form>
+    {#if childCandidates.length}
+      <select class="tree-select" value="" onchange={attachChild} aria-label="加入已有待办">
+        <option value="">加入已有待办…</option>
+        {#each childCandidates as candidate (candidate.id)}
+          <option value={candidate.id}>{candidate.title}</option>
+        {/each}
+      </select>
+    {/if}
+    {#if isTauri && store.isSignedIn && store.members.find((member) => member.id === store.currentUserId)?.role !== 'viewer'}
+      {#if templateName === null}
+        <button class="tree-toggle advanced" onclick={() => {
+          templateError = '';
+          templateName = live.title.slice(0, 60);
+        }}>保存为模板</button>
+      {:else}
+        <form class="template-save" onsubmit={saveTemplate}>
+          <label>
+            模板名称
+            <input class="tree-input" maxlength={60} required bind:value={templateName} disabled={templateBusy} />
+          </label>
+          <label>
+            日期
+            <select class="tree-select" bind:value={templateDates} disabled={templateBusy}>
+              <option value="unset">清除原日期</option>
+              <option value="relative">保存距主任务开始的偏移</option>
+            </select>
+          </label>
+          {#if templateError}<span class="tree-flag" role="alert">{templateError}</span>{/if}
+          <div class="tree-head-actions">
+            <button type="button" class="tree-toggle" onclick={() => (templateName = null)} disabled={templateBusy}>取消</button>
+            <button type="submit" class="tree-toggle" disabled={templateBusy || !templateName.trim()}>保存模板</button>
+          </div>
+        </form>
+      {/if}
+      <button class="tree-toggle advanced" onclick={() => {
+        store.recurrenceMountId = task.id;
+        store.closeDrawer();
+        store.view = 'recurrence';
+      }}>为此分支添加重演计划</button>
+    {/if}
+    {#if fullChildren}
+      <button class="tree-toggle advanced" onclick={markDefaultView}>
+        {live.branch_view_default === view ? '清除任务默认视图' : '将当前视图设为默认'}
+      </button>
+    {/if}
+  {/if}
 </div>
 
 <style>
+  .tree-panel, .tree-list {
+    display: grid;
+    gap: var(--space-2);
+  }
+
   .tree-panel {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    padding: var(--space-3) 0 0;
-    border-top: 1px solid var(--color-border-2);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--color-border);
   }
 
-  .tree-head {
+  .tree-head, .tree-head-actions, .tree-parent, .tree-switch, .tree-add, .tree-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--space-2);
   }
 
-  .tree-title {
-    font-size: var(--text-sm);
-    font-weight: var(--weight-medium);
+  .tree-head { justify-content: space-between; }
+  .tree-title { font-weight: var(--weight-semibold); }
+  .tree-label, .tree-switch, .tree-progress { color: var(--color-text-2); font-size: var(--text-sm); }
+  progress { min-width: 0; flex: 1; accent-color: var(--color-primary); }
+
+  .tree-toggle, .tree-action, .tree-add-btn {
+    background: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
     color: var(--color-text-2);
-  }
-
-  .tree-head-actions {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 4px;
-  }
-
-  .tree-toggle,
-  .tree-default {
-    height: 22px;
-    padding: 0 8px;
-    border: 1px solid var(--color-border-2);
-    border-radius: 5px;
-    background: transparent;
-    color: var(--color-text-3);
+    justify-content: center;
+    gap: var(--space-1);
+    min-height: var(--space-6);
+    padding: var(--space-1) var(--space-2);
     font-size: var(--text-sm);
   }
 
   .tree-toggle.is-active {
-    border-color: var(--color-primary);
     color: var(--color-primary);
+    border-color: var(--color-primary);
   }
 
-  .tree-default:hover,
-  .tree-toggle:hover {
-    color: var(--color-text-2);
-    border-color: var(--color-border);
-  }
-
-  .tree-progressbar {
-    height: 4px;
-    border-radius: 999px;
-    background: var(--color-border-2);
-    overflow: hidden;
-  }
-
-  .tree-progressbar span {
-    display: block;
-    height: 100%;
-    background: var(--color-primary);
-    transition: width var(--duration-fast) var(--ease-out);
-  }
-
-  .tree-parent {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    flex-wrap: wrap;
-    font-size: var(--text-sm);
-  }
-
-  .tree-label {
-    color: var(--color-text-3);
-    flex-shrink: 0;
-  }
-
-  .tree-parent-path {
-    max-width: 46%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--color-text-2);
-  }
-
-  .tree-parent-path.is-root {
-    color: var(--color-text-3);
-  }
-
-  .tree-select {
-    height: 24px;
-    max-width: 40%;
-    border: 1px solid var(--color-border-2);
-    border-radius: 5px;
-    background: transparent;
-    color: var(--color-text-2);
-    font-size: var(--text-sm);
-  }
-
-  .tree-switch {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--text-sm);
-    color: var(--color-text-2);
-  }
-
-  .tree-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  /* 图形视图：靠缩进 + 连线表达父子归属，不引入新依赖。 */
-  .tree-list.is-graph .tree-row {
-    border-left: 1px dashed var(--color-border);
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  }
-
+  .advanced { justify-self: start; }
+  .tree-action { padding-inline: var(--space-1); flex-shrink: 0; }
+  .tree-expand, .tree-action:not(:hover):not(:focus-visible) { border-color: transparent; }
   .tree-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px var(--space-2);
-    padding-left: calc(var(--space-2) + var(--tree-depth, 0) * 14px);
+    min-height: var(--space-8);
+    margin-left: calc(var(--tree-depth) * var(--space-2));
+    padding: var(--space-1) var(--space-2);
     border-radius: var(--radius-sm);
-    font-size: var(--text-base);
-  }
-
-  .tree-row:hover {
     background: var(--color-bg);
   }
-
-  .tree-row.is-step .tree-text {
-    color: var(--color-text-2);
-  }
-
-  .tree-row.is-done .tree-text {
-    text-decoration: line-through;
-    color: var(--color-text-3);
-  }
-
-  .tree-row.is-disabled {
-    opacity: 0.6;
-  }
-
-  .tree-branch {
-    color: var(--color-border);
-    font-size: var(--text-sm);
-  }
+  .tree-row.is-dragging { opacity: .5; }
+  .tree-row.is-drop-target { outline: 1px dashed var(--color-primary); }
+  .tree-row.is-disabled .tree-text { color: var(--color-text-2); }
+  .tree-row.is-done .tree-text { text-decoration: line-through; }
+  .tree-row.is-step .tree-text { font-size: var(--text-base); }
+  .tree-row:focus-visible { outline: 1px solid var(--color-primary); }
 
   .tree-text {
     flex: 1;
@@ -559,182 +521,74 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    border: none;
+    border: 0;
     background: transparent;
-    color: inherit;
+    color: var(--color-text);
     font: inherit;
     text-align: left;
   }
 
-  .tree-text.is-link {
-    cursor: pointer;
-  }
+  .tree-text.is-link:hover { color: var(--color-primary); }
+  .tree-flag { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-warning-fg); font-size: var(--text-sm); }
 
-  .tree-text.is-link:hover {
-    color: var(--color-primary);
-  }
-
-  .tree-kind,
-  .tree-progress,
-  .tree-flag {
-    flex-shrink: 0;
-    font-size: var(--text-sm);
-    color: var(--color-text-3);
-  }
-
-  .tree-flag {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    color: var(--color-warn, #b45309);
-  }
-
-  .tree-action {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 2px 6px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--color-text-3);
-    font-size: var(--text-sm);
-    opacity: 0;
-    transition: opacity var(--duration-fast) var(--ease-out);
-  }
-
-  .tree-row:hover .tree-action,
-  .tree-action:focus-visible {
-    opacity: 1;
-  }
-
-  .tree-action:hover {
-    background: var(--color-border-2);
-    color: var(--color-text-2);
-  }
-
-  /* 排序用拖拽表达：抽屉只有 320px 宽，行内再塞按钮会把标题压得看不见。 */
-  .tree-row.is-dragging {
-    opacity: 0.45;
-  }
-
-  .tree-row.is-drop-target {
-    outline: 1px dashed var(--color-primary);
-    outline-offset: -1px;
-  }
-
-  .tree-row:focus-visible {
-    outline: 1px solid var(--color-primary);
-    outline-offset: -1px;
-  }
-
-  .tree-empty {
-    margin: 0;
-    padding: var(--space-2) 0;
-    color: var(--color-text-3);
-    font-size: var(--text-sm);
-  }
-
-  .tree-add {
-    display: flex;
-    align-items: center;
+  .template-save, .template-save label {
+    display: grid;
     gap: var(--space-2);
   }
-
-  .tree-input {
-    flex: 1;
-    min-width: 0;
-    height: 26px;
-    padding: 0 var(--space-2);
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: var(--color-border-2);
-    color: var(--color-text);
-    font-size: var(--text-sm);
-  }
-
-  .tree-input:focus {
-    outline: none;
-    border-color: var(--color-primary);
-    background: var(--color-card);
-  }
-
-  .tree-add-btn {
-    flex-shrink: 0;
-    height: 26px;
-    padding: 0 8px;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-text-3);
-    font-size: var(--text-sm);
-  }
-
-  .tree-add-btn:hover {
-    background: var(--color-border-2);
-    color: var(--color-text-2);
-  }
-
-  .tree-delete {
-    display: flex;
-    justify-content: flex-start;
-  }
-
-  .tree-delete-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 4px 8px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--color-text-3);
-    font-size: var(--text-sm);
-  }
-
-  .tree-delete-btn:hover {
-    color: var(--color-danger, #dc2626);
-    background: var(--color-border-2);
-  }
-
-  .tree-confirm {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    width: 100%;
+  .template-save {
     padding: var(--space-2);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-sm);
-    background: var(--color-bg);
   }
 
-  .tree-confirm-title {
-    font-size: var(--text-sm);
-    color: var(--color-text-2);
-  }
-
-  .tree-confirm-btn {
-    text-align: left;
-    padding: 5px 8px;
-    border: 1px solid var(--color-border-2);
-    border-radius: 5px;
+  .tree-select, .tree-input {
+    flex: 1;
+    min-width: 0;
+    padding: var(--space-1) var(--space-2);
+    min-height: var(--space-8);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
     background: var(--color-card);
-    color: var(--color-text-2);
-    font-size: var(--text-sm);
+    color: var(--color-text);
+    font: inherit;
   }
 
-  .tree-confirm-btn:hover {
-    border-color: var(--color-border);
+  .graph-scroll { max-height: 320px; overflow: auto; }
+  .graph-root, .graph-children { list-style: none; margin: 0; padding: 0; }
+  .graph-root { width: max-content; min-width: 100%; }
+  .graph-children { margin-left: var(--space-3); padding-left: var(--space-4); }
+  .graph-children > li { position: relative; padding-top: var(--space-2); }
+  .graph-children > li::before {
+    content: '';
+    position: absolute;
+    left: calc(-1 * var(--space-4));
+    top: 0;
+    bottom: 0;
+    border-left: 1px solid var(--color-border);
+  }
+  .graph-children > li:last-child::before { height: var(--space-6); }
+  .graph-children > li::after {
+    content: '';
+    position: absolute;
+    left: calc(-1 * var(--space-4));
+    top: var(--space-6);
+    width: var(--space-4);
+    border-top: 1px solid var(--color-border);
   }
 
-  .tree-confirm-btn.is-danger {
-    color: var(--color-danger, #dc2626);
-    border-color: var(--color-danger, #dc2626);
+  .graph-node {
+    display: grid;
+    text-align: left;
+    gap: var(--space-1);
+    max-width: 210px;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-card);
+    color: var(--color-text);
+    overflow-wrap: anywhere;
   }
 
-  .tree-confirm-btn.is-plain {
-    border-color: transparent;
-    color: var(--color-text-3);
-  }
+  .graph-node.is-root { border-color: var(--color-primary); opacity: 1; }
+  .graph-node small { font-size: var(--text-sm); color: var(--color-text-2); }
 </style>
