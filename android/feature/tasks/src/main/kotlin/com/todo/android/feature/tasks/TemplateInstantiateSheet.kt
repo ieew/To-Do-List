@@ -1,0 +1,353 @@
+package com.todo.android.feature.tasks
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.todo.android.core.designsystem.TodoTheme
+import com.todo.android.core.designsystem.Tokens
+import com.todo.android.core.domain.TaskPriority
+import com.todo.android.core.domain.TemplateDefinitionParser
+import com.todo.android.core.domain.TemplateNode
+import com.todo.android.core.domain.TodoList
+import com.todo.android.core.sync.TemplateSummary
+
+/**
+ * 「从模板新建」底部弹层（协议 19.4）。
+ *
+ * 两步走：先选模板（名称 / 修订 / 节点摘要），再在同一个弹层里填覆盖项
+ * （标题、优先级、清单、跳过哪些节点），最后提交实例化。
+ *
+ * 所有判定都在 [TemplateInstantiateViewModel] 与领域层里，这里只负责渲染。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TemplateInstantiateSheet(
+    state: TemplateInstantiateViewModel.UiState,
+    lists: List<TodoList>,
+    onSelect: (TemplateSummary?) -> Unit,
+    onTitle: (String) -> Unit,
+    onPriority: (String) -> Unit,
+    onList: (String) -> Unit,
+    onToggleSkip: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onReload: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.card,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 620.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("从模板新建", style = Tokens.Type.pageTitle, color = colors.text)
+                Spacer(Modifier.weight(1f))
+                if (state.selected != null) {
+                    Text(
+                        text = "返回模板列表",
+                        style = Tokens.Type.chip,
+                        color = colors.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Tokens.Radius.sm))
+                            .clickable { onSelect(null) }
+                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (state.selected == null) {
+                    "选择一个模板，服务端会在一个事务里生成整棵树。"
+                } else {
+                    "模板内容固定，这里只调整这一次生成的标题、优先级、清单与节点取舍。"
+                },
+                style = Tokens.Type.meta,
+                color = colors.text3,
+            )
+            Spacer(Modifier.height(12.dp))
+
+            when {
+                state.loading -> {
+                    Text("正在加载模板…", style = Tokens.Type.body, color = colors.text3)
+                }
+
+                state.selected == null && state.templates.isEmpty() -> {
+                    Text(
+                        text = state.error ?: "这个工作区还没有模板",
+                        style = Tokens.Type.body,
+                        color = colors.text3,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "重新加载",
+                        style = Tokens.Type.chip,
+                        color = colors.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(Tokens.Radius.sm))
+                            .clickable(onClick = onReload)
+                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                    )
+                }
+
+                state.selected == null -> {
+                    state.templates.forEach { template ->
+                        TemplateRow(template = template, onClick = { onSelect(template) })
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+
+                else -> {
+                    OverrideForm(
+                        state = state,
+                        lists = lists,
+                        onTitle = onTitle,
+                        onPriority = onPriority,
+                        onList = onList,
+                        onToggleSkip = onToggleSkip,
+                        onSubmit = onSubmit,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemplateRow(template: TemplateSummary, onClick: () -> Unit) {
+    val colors = TodoTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Tokens.Radius.md))
+            .background(colors.bg)
+            .border(1.dp, colors.border2, RoundedCornerShape(Tokens.Radius.md))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = template.name,
+                style = Tokens.Type.section,
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("修订 ${template.revision}", style = Tokens.Type.meta, color = colors.text3)
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = if (template.nodes.isEmpty()) {
+                "定义无法在本地解析，仍可直接实例化"
+            } else {
+                TemplateDefinitionParser.nodeSummary(template.nodes)
+            },
+            style = Tokens.Type.meta,
+            color = colors.text3,
+        )
+    }
+}
+
+@Composable
+private fun OverrideForm(
+    state: TemplateInstantiateViewModel.UiState,
+    lists: List<TodoList>,
+    onTitle: (String) -> Unit,
+    onPriority: (String) -> Unit,
+    onList: (String) -> Unit,
+    onToggleSkip: (String) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    val template = state.selected ?: return
+    Text(
+        text = template.name,
+        style = Tokens.Type.section,
+        color = colors.text,
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = state.title,
+        onValueChange = onTitle,
+        label = { Text("标题（默认沿用模板名）") },
+        singleLine = true,
+        textStyle = Tokens.Type.body.copy(color = colors.text),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(12.dp))
+
+    Text("优先级", style = Tokens.Type.section, color = colors.text)
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TaskPriority.entries.forEach { priority ->
+            val selected = state.priority == priority.code
+            Text(
+                text = priority.label,
+                style = Tokens.Type.chip,
+                color = if (selected) colors.onPrimary else colors.text2,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Tokens.Radius.sm))
+                    .background(if (selected) colors.primary else colors.bg)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) colors.primary else colors.border2,
+                        shape = RoundedCornerShape(Tokens.Radius.sm),
+                    )
+                    .clickable { onPriority(priority.code) }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+
+    Text("清单", style = Tokens.Type.section, color = colors.text)
+    Spacer(Modifier.height(6.dp))
+    if (lists.isEmpty()) {
+        Text("没有可用清单，请先在待办页创建", style = Tokens.Type.meta, color = colors.danger)
+    } else {
+        lists.forEach { todoList ->
+            val selected = todoList.id == state.listId
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onList(todoList.id) }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(RoundedCornerShape(Tokens.Radius.sm))
+                        .background(if (selected) colors.primary else colors.bg)
+                        .border(
+                            1.dp,
+                            if (selected) colors.primary else colors.border2,
+                            RoundedCornerShape(Tokens.Radius.sm),
+                        ),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = todoList.name,
+                    style = Tokens.Type.body,
+                    color = if (selected) colors.primary else colors.text,
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+
+    Text("本次不包含的节点", style = Tokens.Type.section, color = colors.text)
+    Spacer(Modifier.height(2.dp))
+    Text(
+        "勾选后连同它的下级一起跳过；不勾选表示全部生成。",
+        style = Tokens.Type.meta,
+        color = colors.text3,
+    )
+    Spacer(Modifier.height(4.dp))
+    if (state.skippable.isEmpty()) {
+        Text(
+            "该模板没有可跳过的节点（只有根节点，或定义无法在本地解析）",
+            style = Tokens.Type.meta,
+            color = colors.text3,
+        )
+    } else {
+        val expanded = state.expandedSkip
+        state.skippable.forEach { node ->
+            NodeRow(
+                node = node,
+                checked = node.nodeId in expanded,
+                // 父节点已勾选时，子节点跟着显示为已勾选且不可单独取消。
+                disabled = node.parentNodeId?.let { it in expanded } == true,
+                onToggle = { onToggleSkip(node.nodeId) },
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+
+    Text(
+        text = "将生成 ${state.remainingCount} 个节点（模板共 ${state.nodes.size} 个）",
+        style = Tokens.Type.meta,
+        color = colors.text3,
+    )
+    Spacer(Modifier.height(10.dp))
+    val canSubmit = !state.busy && state.listId != null && state.remainingCount > 0
+    Text(
+        text = if (state.busy) "正在创建…" else "创建任务",
+        style = Tokens.Type.section,
+        color = if (canSubmit) colors.onPrimary else colors.text3,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Tokens.Radius.md))
+            .background(if (canSubmit) colors.primary else colors.bg)
+            .clickable(enabled = canSubmit, onClick = onSubmit)
+            .padding(vertical = 12.dp),
+    )
+}
+
+@Composable
+private fun NodeRow(
+    node: TemplateNode,
+    checked: Boolean,
+    disabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = TodoTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !disabled, onClick = onToggle)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 用左侧留白表达层级（最多三级缩进），避免依赖嵌套列表。
+        Spacer(Modifier.width((node.depth.coerceIn(0, 3) * 14).dp))
+        Checkbox(
+            checked = checked,
+            // 整行都可点，勾选框只做显示，避免一次点击切换两次。
+            onCheckedChange = null,
+            enabled = !disabled,
+        )
+        Text(
+            text = TemplateDefinitionParser.labelOf(node),
+            style = Tokens.Type.body,
+            color = if (disabled) colors.text3 else colors.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

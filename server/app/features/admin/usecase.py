@@ -42,6 +42,7 @@ async def overview(services: Services, user_id: str) -> dict[str, Any]:
     await require_admin(services, user_id)
     at = now_ms()
     async with services.read.acquire() as conn:
+
         async def one(sql: str, params: tuple = ()) -> int:
             cursor = await conn.execute(sql, params)
             row = await cursor.fetchone()
@@ -123,8 +124,7 @@ async def list_users(
     async with services.read.acquire() as conn:
         if query.strip():
             where = (
-                " WHERE u.username LIKE ? OR u.display_name LIKE ? "
-                "OR COALESCE(u.email, '') LIKE ?"
+                " WHERE u.username LIKE ? OR u.display_name LIKE ? OR COALESCE(u.email, '') LIKE ?"
             )
             params: tuple = (pattern, pattern, pattern)
         else:
@@ -199,9 +199,7 @@ def _invite_out(row: aiosqlite.Row, at: int) -> dict[str, Any]:
     expires_at = row["expires_at"]
     expires = int(expires_at) if expires_at is not None else None
     active = (
-        row["used_at"] is None
-        and row["revoked_at"] is None
-        and (expires is None or expires > at)
+        row["used_at"] is None and row["revoked_at"] is None and (expires is None or expires > at)
     )
     return {
         "code_id": row["code_id"],

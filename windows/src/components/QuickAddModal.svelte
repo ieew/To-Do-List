@@ -4,6 +4,7 @@
   import { stickyWindowDrag } from '../lib/sticky-drag';
   import { store } from '../lib/store.svelte';
   import { taskCategorySelection } from '../lib/task-options';
+  import { creationParentOptions } from '../lib/task-tree';
   import type { Priority } from '../lib/types';
   import { defaultDueAt, defaultStartAt } from '../lib/utils';
   import { saveTaskAttachments, type LocalTaskAttachment } from '../lib/task-attachments';
@@ -17,6 +18,8 @@
 
   let { onClose, transparentBackdrop = false }: Props = $props();
   let title = $state('');
+  /** 新建时直接挂到哪个复杂任务下；空串表示顶层任务。 */
+  let parentTaskId = $state('');
   let notes = $state('');
   let listId = $state('');
   let categories = $state<string[]>([]);
@@ -38,6 +41,7 @@
     lastOpen = store.quickAddOpen;
     if (store.quickAddOpen) {
       title = '';
+      parentTaskId = '';
       attachments = [];
       createdId = null;
       notes = '';
@@ -107,6 +111,7 @@
           startAt: start,
           dueAt: due,
           remindAt: remind,
+          parentTaskId: parentTaskId || null,
           source: 'human'
         });
         if (!task) return;
@@ -138,6 +143,9 @@
   const unusedCategories = $derived(
     store.categoryTags.filter((category) => !categories.includes(category.id))
   );
+
+  /** 新建入口的父任务候选：列出全部存活任务，用缩进表示层级。 */
+  const parentOptions = $derived(creationParentOptions(store.tasks));
 
   function addCategory(event: Event): void {
     const select = event.currentTarget as HTMLSelectElement;
@@ -200,6 +208,16 @@
             bind:value={title}
             bind:this={titleInput}
           />
+        </label>
+
+        <label class="form-row">
+          <span class="form-label">所属任务</span>
+          <select class="field-select" bind:value={parentTaskId} aria-label="所属任务">
+            <option value="">顶层任务</option>
+            {#each parentOptions as option (option.id)}
+              <option value={option.id}>{option.label}</option>
+            {/each}
+          </select>
         </label>
 
         <div class="form-grid">

@@ -54,6 +54,8 @@ import com.todo.android.feature.calendar.CalendarScreen
 import com.todo.android.feature.detail.HistoryScreen
 import com.todo.android.feature.detail.TaskDetailScreen
 import com.todo.android.feature.members.MembersScreen
+import com.todo.android.feature.recurrence.RecurrencePlanDetailScreen
+import com.todo.android.feature.recurrence.RecurrencePlansScreen
 import com.todo.android.feature.settings.SettingsScreen
 import com.todo.android.feature.stats.StatsScreen
 import com.todo.android.feature.tasks.TasksScreen
@@ -169,11 +171,24 @@ fun TodoApp(
                                 SettingsScreen(
                                     onBack = { viewModel.back() },
                                     onOpenMembers = viewModel::openMembers,
+                                    onOpenRecurrence = viewModel::openRecurrence,
                                 )
                             }
 
                             is Screen.Members -> MembersScreen(
                                 workspaceId = current.workspaceId,
+                                onBack = { viewModel.back() },
+                            )
+
+                            is Screen.Recurrence -> RecurrencePlansScreen(
+                                workspaceId = current.workspaceId,
+                                onBack = { viewModel.back() },
+                                onOpenPlan = viewModel::openRecurrencePlan,
+                            )
+
+                            is Screen.RecurrencePlan -> RecurrencePlanDetailScreen(
+                                workspaceId = current.workspaceId,
+                                planId = current.planId,
                                 onBack = { viewModel.back() },
                             )
 
@@ -187,6 +202,8 @@ fun TodoApp(
                                 initialTagId = current.initialTagId,
                                 onBack = { viewModel.back() },
                                 onOpenHistory = viewModel::openHistory,
+                                // 子任务树里的节点跳到同一条任务详情，读同一份投影与命令。
+                                onOpenTask = viewModel::openDetail,
                             )
 
                             is Screen.History -> HistoryScreen(

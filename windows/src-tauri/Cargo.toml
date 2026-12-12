@@ -47,6 +47,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
+# 设备持有证明：重演计划绑定的客户端设备要用 Ed25519 对服务端挑战签名。
+# 只在这里引入一次，服务端验签实现独立（纯 Python），两端互不共享实现。
+# 锁 =2.1.1：2.2 起要求 Rust 1.81，高于本项目声明的 rust-version 1.77.2。
+ed25519-dalek = { version = "=2.1.1", default-features = false, features = ["std", "zeroize", "fast"] }
+# 种子只从系统 CSPRNG 取（Windows 上走 BCryptGenRandom），失败就报错，不用弱随机兜底。
+getrandom = "0.3"
 chrono = { version = "0.4", features = ["clock"] }
 keyring = { version = "3", features = ["windows-native"] }
 thiserror = "2"

@@ -166,9 +166,12 @@ async def test_delete_solo_account_wipes_data_and_releases_username(
     assert await _count_ops(client, workspace_id) == 0
     assert await _scalar(client, "SELECT COUNT(*) FROM users WHERE user_id = ?", (user_id,)) == 0
     # 令牌表随账号一起清理，不留可重放的钥匙。
-    assert await _scalar(
-        client, "SELECT COUNT(*) FROM account_delete_tokens WHERE user_id = ?", (user_id,)
-    ) == 0
+    assert (
+        await _scalar(
+            client, "SELECT COUNT(*) FROM account_delete_tokens WHERE user_id = ?", (user_id,)
+        )
+        == 0
+    )
 
     # 用户名与邮箱立即释放，可以重新注册同一个名字（且拿到新的 user_id）。
     again = await register_user(client, username="alice")

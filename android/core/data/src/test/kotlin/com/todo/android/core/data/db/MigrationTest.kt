@@ -36,7 +36,11 @@ class MigrationTest {
         TodoDatabase::class.java,
     )
 
-    private val allMigrations = arrayOf(TodoDatabase.MIGRATION_1_2, TodoDatabase.MIGRATION_2_3)
+    private val allMigrations = arrayOf(
+        TodoDatabase.MIGRATION_1_2,
+        TodoDatabase.MIGRATION_2_3,
+        TodoDatabase.MIGRATION_3_4,
+    )
 
     @Test
     fun `1 to latest runs all migrations`() {
@@ -85,6 +89,28 @@ class MigrationTest {
      * 这条才是真正守住「实体 / 迁移 SQL / 导出 schema 三者一致」的测试：
      * 前两条测试在两边同时写错时都会通过，只有这条会失败。
      */
+    @Test
+    fun `3 to latest creates recurrence checkpoint table`() {
+        helper.createDatabase(dbName, 3).close()
+
+        helper.runMigrationsAndValidate(dbName, TodoDatabase.VERSION, true, *allMigrations)
+            .use { db ->
+                // 不显式给默认列时应该由数据库默认值补齐，否则老库升级后插入会失败。
+                db.execSQL(
+                    "INSERT INTO recurrence_checkpoint (workspace_id, plan_id) VALUES ('ws-1', 'plan-1')",
+                )
+                db.query(
+                    "SELECT executor_epoch, failures, updated_at_ms FROM recurrence_checkpoint " +
+                        "WHERE workspace_id = 'ws-1' AND plan_id = 'plan-1'",
+                ).use { c ->
+                    assertTrue(c.moveToFirst())
+                    assertEquals("executor_epoch 默认值应为 0", 0, c.getInt(0))
+                    assertEquals("failures 默认值应为 0", 0, c.getInt(1))
+                    assertEquals("updated_at_ms 默认值应为 0", 0L, c.getLong(2))
+                }
+            }
+    }
+
     @Test
     fun `migrated columns match entity declarations including defaults`() {
         helper.createDatabase(dbName, 1).close()

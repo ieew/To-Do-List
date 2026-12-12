@@ -5,9 +5,43 @@ from __future__ import annotations
 import aiosqlite
 
 from app.core_domain.errors import AppError
+from app.db import groups as groups_repo
 from app.db import ops as ops_repo
 from app.features.auth.reauth_support import encode, one, permission_epoch, record_baseline
 from app.features.sync_pull.port import ServicesPort as Services
+
+# 单组硬上限：复合命令本身有更小的上限（模板 2000 op、删除分支 500 op），
+# 这里只防实现异常导致的超大组。硬上限内一律补齐，否则客户端永远装不上这一组。
+GROUP_HARD_CAP = 10_000
+
+
+async def _extend_to_group_boundary(conn, rows: list) -> list:
+    """页尾落在原子组中间时补齐整组，避免客户端看到半组结果。"""
+    if not rows:
+        return rows
+    last_seq = int(rows[-1]["seq"])
+    cursor = await conn.execute(
+        """
+        SELECT end_seq FROM atomic_group
+        WHERE start_seq <= ? AND end_seq > ?
+        ORDER BY end_seq LIMIT 1
+        """,
+        (last_seq, last_seq),
+    )
+    row = await cursor.fetchone()
+    await cursor.close()
+    if row is None:
+        return rows
+    end_seq = int(row["end_seq"])
+    if end_seq - last_seq > GROUP_HARD_CAP:
+        raise AppError("atomic_group_too_large")
+    cursor = await conn.execute(
+        "SELECT * FROM op_log WHERE seq > ? AND seq <= ? ORDER BY seq",
+        (last_seq, end_seq),
+    )
+    extra = await cursor.fetchall()
+    await cursor.close()
+    return [*rows, *extra]
 
 
 async def pull(
@@ -19,6 +53,7 @@ async def pull(
     limit: int,
 ) -> dict:
     async def load(conn):
+        accessible: list[str] | None = None
         if workspace_id is not None:
             await _require_membership(conn, workspace_id, user_id)
             rows = await _fetch_page(conn, workspace_id, since_seq, limit)
@@ -26,9 +61,11 @@ async def pull(
             accessible = await _accessible_workspaces(conn, user_id)
             rows = await _fetch_page_multi(conn, accessible, since_seq, limit)
 
+        rows = await _extend_to_group_boundary(conn, rows)
         last_seq = int(rows[-1]["seq"]) if rows else since_seq
+        # 补齐整组后一页可能多于 limit，因此 has_more 一律按「实际最后序号」重算。
         has_more = False
-        if len(rows) == limit and rows:
+        if rows:
             has_more = await _has_more(conn, workspace_id, last_seq)
             if has_more is False and workspace_id is None:
                 has_more = await _has_more_any(conn, user_id, last_seq)
@@ -39,18 +76,32 @@ async def pull(
             scope = await permission_epoch(conn, user_id)
             previous = await one(
                 conn,
-                'SELECT permission_epoch FROM reauth_pull_baselines WHERE user_id = ? AND seq = ?',
+                "SELECT permission_epoch FROM reauth_pull_baselines WHERE user_id = ? AND seq = ?",
                 (user_id, since_seq),
             )
             if since_seq == 0 or (previous and previous[0] == encode(scope)):
                 await record_baseline(conn, user_id, last_seq, scope)
-        return rows, last_seq, has_more, server_seq, server_hlc
+        visible = (
+            accessible
+            if accessible is not None
+            else ([workspace_id] if workspace_id is not None else None)
+        )
+        groups = (
+            await groups_repo.groups_between(
+                conn, workspace_ids=visible, since_seq=since_seq, until_seq=last_seq
+            )
+            if rows
+            else []
+        )
+        return rows, last_seq, has_more, server_seq, server_hlc, groups
 
     if workspace_id is None:
-        rows, last_seq, has_more, server_seq, server_hlc = await services.writer.submit(load)
+        rows, last_seq, has_more, server_seq, server_hlc, groups = await services.writer.submit(
+            load
+        )
     else:
         async with services.read.acquire() as conn:
-            rows, last_seq, has_more, server_seq, server_hlc = await load(conn)
+            rows, last_seq, has_more, server_seq, server_hlc, groups = await load(conn)
 
     return {
         "ops": [ops_repo.row_to_op(row).to_wire() for row in rows],
@@ -58,6 +109,8 @@ async def pull(
         "has_more": has_more,
         "server_seq": server_seq,
         "server_hlc": server_hlc.to_wire(),
+        # 原子组边界：本页涉及到的组。v1 客户端可忽略，v2 客户端据此整组安装。
+        "groups": groups,
     }
 
 

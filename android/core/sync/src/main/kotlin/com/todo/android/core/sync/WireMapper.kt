@@ -2,9 +2,11 @@ package com.todo.android.core.sync
 
 import com.todo.android.core.domain.Hlc
 import com.todo.android.core.domain.Op
+import com.todo.android.core.data.repository.PulledOpGroup
 import com.todo.android.core.network.wire.WireHlc
 import com.todo.android.core.network.wire.WireOpIn
 import com.todo.android.core.network.wire.WireOpOut
+import com.todo.android.core.network.wire.WirePullGroup
 import com.todo.android.core.network.wire.WireSourceMeta
 
 /**
@@ -49,4 +51,17 @@ object WireMapper {
     }
 
     fun toDomain(wire: WireHlc): Hlc = Hlc(wire.physicalMs, wire.counter, wire.nodeId)
+
+    /**
+     * 组边界原样映射，不做「看起来不合法就丢掉」的裁剪：
+     * 丢掉一个组会让它的 op 被逐条安装，等于放弃整组语义；异常区间交给安装计划判定为不完整。
+     */
+    fun toGroup(wire: WirePullGroup): PulledOpGroup = PulledOpGroup(
+        groupId = wire.groupId,
+        workspaceId = wire.workspaceId,
+        kind = wire.kind,
+        startSeq = wire.startSeq,
+        endSeq = wire.endSeq,
+        opCount = wire.opCount,
+    )
 }

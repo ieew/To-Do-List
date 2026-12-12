@@ -99,3 +99,48 @@ def decode_access_token(secret: str, token: str) -> str:
     if not isinstance(subject, str) or not subject:
         raise AppError("invalid_access_token")
     return subject
+
+
+def create_device_proof(
+    secret: str,
+    user_id: str,
+    device_id: str,
+    *,
+    ttl_minutes: int,
+    now_ms: int,
+) -> tuple[str, int]:
+    """签发短期设备持有证明：证明「该账号的这台设备刚刚完成过私钥签名」。"""
+    expires_at = now_ms + ttl_minutes * 60 * 1000
+    payload: dict[str, Any] = {
+        "sub": user_id,
+        "did": device_id,
+        "typ": "device_proof",
+        "iat": now_ms // 1000,
+        "exp": expires_at // 1000,
+        "jti": secrets.token_hex(8),
+    }
+    return jwt.encode(payload, secret, algorithm="HS256"), expires_at
+
+
+def decode_device_proof(secret: str, token: str) -> tuple[str, str]:
+    """校验设备证明，返回 `(user_id, device_id)`。"""
+    try:
+        payload = jwt.decode(
+            token,
+            secret,
+            algorithms=["HS256"],
+            options={"require": ["exp", "sub", "did"]},
+        )
+    except jwt.ExpiredSignatureError as exc:
+        raise AppError("token_expired") from exc
+    except jwt.InvalidTokenError as exc:
+        raise AppError("invalid_access_token") from exc
+    if payload.get("typ") != "device_proof":
+        raise AppError("invalid_access_token")
+    subject = payload.get("sub")
+    device_id = payload.get("did")
+    if not isinstance(subject, str) or not subject:
+        raise AppError("invalid_access_token")
+    if not isinstance(device_id, str) or not device_id:
+        raise AppError("invalid_access_token")
+    return subject, device_id

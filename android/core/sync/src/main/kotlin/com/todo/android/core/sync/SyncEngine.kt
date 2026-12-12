@@ -1,8 +1,8 @@
 package com.todo.android.core.sync
 
 import com.todo.android.core.data.repository.OpRepository
-import com.todo.android.core.data.repository.PulledOp
 import com.todo.android.core.data.settings.SettingsStore
+import com.todo.android.core.domain.DomainError
 import com.todo.android.core.domain.Fields
 import com.todo.android.core.domain.Op
 import com.todo.android.core.network.ApiResult
@@ -79,6 +79,9 @@ class SyncEngine @Inject constructor(
             syncOnce()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (e: DomainError) {
+            // 可识别的领域错误保留英文 code：数据不完整与网络异常要能区分，界面与日志都靠 code。
+            publish(SyncStatus.RETRYING, null, error = "${e.code}: ${e.message}")
         } catch (e: Throwable) {
             publish(
                 SyncStatus.OFFLINE,
@@ -260,21 +263,21 @@ class SyncEngine @Inject constructor(
     private suspend fun pullAll(): Step {
         var page = 0
         var authRetried = false
+        // 组边界与重拉节奏由它统一处理：不完整组整组不落库，游标停在组起点之前。
+        val installer = AtomicGroupPullInstaller(repository)
         while (page < MAX_PULL_PAGES) {
             val cursor = repository.syncCursor()
             when (val result = apiCall(json) { syncApi.pull(sinceSeq = cursor, limit = PULL_LIMIT) }) {
                 is ApiResult.Success -> {
-                    val response = result.value
-                    val pulled = response.ops.mapNotNull { wire ->
-                        WireMapper.toDomain(wire)?.let { PulledOp(it, wire.seq ?: response.nextSeq) }
+                    when (installer.install(result.value)) {
+                        // 组不完整：游标已停在组起点前，用 since_seq 重拉这一页；
+                        // 重拉上限到了会抛领域错误，由 runOnce 结束本轮同步（不落半组）。
+                        is PullOutcome.Repull -> continue
+                        is PullOutcome.Installed -> {
+                            page++
+                            if (!result.value.hasMore) return Step.Continue
+                        }
                     }
-                    repository.applyPulled(
-                        ops = pulled,
-                        nextSeq = response.nextSeq,
-                        serverHlc = response.serverHlc?.let(WireMapper::toDomain),
-                    )
-                    page++
-                    if (!response.hasMore) return Step.Continue
                 }
 
                 is ApiResult.Failure -> {

@@ -16,24 +16,30 @@ from dataclasses import dataclass
 _KEY_CONTEXT = b"dsh-mqtt-ticket-v1"
 _VERSION = 1
 
+
 @dataclass(frozen=True, slots=True)
 class TicketClaims:
     user_id: str
     device_id: str
     expires_at: int
 
+
 def _signing_key(secret: str) -> bytes:
     return hmac.new(secret.encode("utf-8"), _KEY_CONTEXT, hashlib.sha256).digest()
 
+
 def _b64encode(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
 
 def _b64decode(text: str) -> bytes:
     padding = "=" * (-len(text) % 4)
     return base64.urlsafe_b64decode(text + padding)
 
+
 def _signature(secret: str, body: str) -> str:
     return hmac.new(_signing_key(secret), body.encode("ascii"), hashlib.sha256).hexdigest()
+
 
 def mint_ticket(
     secret: str,
@@ -52,6 +58,7 @@ def mint_ticket(
     ).encode("utf-8")
     body = _b64encode(payload)
     return f"{body}.{_signature(secret, body)}", expires_at
+
 
 def verify_ticket(
     secret: str,

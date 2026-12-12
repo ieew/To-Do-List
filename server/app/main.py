@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1 import router as v1_router
+from app.api.v2 import v2_router
 from app.config import ServerSettings
 from app.core_domain.errors import AppError, error_payload
 from app.db.read_pool import ReadPool
@@ -20,6 +22,7 @@ from app.db.writer import WriterWorker
 from app.features.panel.page import mount_static as mount_panel_static
 from app.features.panel.page import router as panel_page_router
 from app.features.panel.ws import router as panel_ws_router
+from app.features.recurrence import usecase as recurrence_usecase
 from app.infra.clock import now_ms
 from app.infra.locking import ProcessLock
 from app.infra.rate_limit import SlidingWindowLimiter
@@ -126,6 +129,18 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
                 logger.info("兜底分类迁移完成：%s 个工作区", migrated)
         except Exception:  # noqa: BLE001 - 迁移失败不应拖垮启动
             logger.exception("兜底分类迁移失败")
+        # 重演调度器：只认服务器执行的计划；停机时先停调度（随 background 取消）。
+        if server_settings.recurrence_scheduler_enabled:
+            scheduler_task = asyncio.create_task(
+                recurrence_usecase.run_scheduler(
+                    services, interval_s=server_settings.recurrence_interval_s
+                )
+            )
+            services.background.add(scheduler_task)
+            scheduler_task.add_done_callback(services.background.discard)
+            logger.info(
+                "重演调度器已启动：每 %.1f 秒扫描一次", server_settings.recurrence_interval_s
+            )
         logger.info("服务端已启动：db=%s", server_settings.db_path)
         try:
             yield
@@ -210,6 +225,7 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
         return JSONResponse(status_code=500, content={"error": error_payload("internal_error")})
 
     app.include_router(v1_router)
+    app.include_router(v2_router)
     # Web 面板（/）：静态页面 + 旧入口跳转
     app.include_router(panel_page_router)
     mount_panel_static(app)

@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -380,6 +380,110 @@ pub fn insert_pulled_ops(conn: &Connection, items: &[PulledOp]) -> Result<usize>
     Ok(inserted)
 }
 
+/// 原子组边界：一次复合命令写入的连续 `seq` 区间。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PulledGroup {
+    pub group_id: String,
+    pub workspace_id: String,
+    pub kind: String,
+    pub start_seq: i64,
+    pub end_seq: i64,
+    pub op_count: usize,
+}
+
+/// 一页 pull 的安装结果。
+#[derive(Clone, Debug, Default)]
+pub struct PageInstall {
+    /// 实际新写入的 op 数；已存在的 op 不计。
+    pub inserted: usize,
+    /// 本页可安全推进到的游标；遇不完整组时停在组起点之前。
+    pub cursor: i64,
+    /// 本页涉及的组数量（用于日志）。
+    pub groups: usize,
+    /// 本页遇到的第一个不完整组；有值时未写入该组任何 op、游标未越过它。
+    pub pending: Option<PulledGroup>,
+}
+
+/// 整组安装一页 pull：组内 op 与普通 op 在同一个本地事务里写入，再推进游标。
+///
+/// 规则：
+/// - 本页包含某组完整的 `[start_seq, end_seq]` 时，这些 op 与普通 op 一起落库；
+/// - 某组不完整（旧服务端未补齐、或被单页上限截断）时，本页只安装该组之前的 op，
+///   游标停在组起点之前，调用方用 `since_seq` 重拉；
+/// - 游标已落在组内部（旧版本留下的半组）时不阻塞：此时无法回退游标，只能放行并告警。
+///
+/// 调用方按 `pending` 决定是否重拉；本函数不做网络请求。
+pub fn install_pulled_page(
+    conn: &Connection,
+    mut items: Vec<PulledOp>,
+    groups: &[PulledGroup],
+    since_seq: i64,
+    next_seq: i64,
+) -> Result<PageInstall> {
+    // 服务端已按 seq 升序下发，这里排序只是防御，保证落库顺序稳定。
+    items.sort_by_key(|item| item.seq);
+    let covered: HashSet<i64> = items.iter().map(|item| item.seq).collect();
+
+    let mut ordered: Vec<&PulledGroup> = groups.iter().collect();
+    ordered.sort_by_key(|group| (group.start_seq, group.end_seq));
+
+    let mut pending: Option<PulledGroup> = None;
+    let mut counted = 0usize;
+    for group in ordered {
+        if group.end_seq <= since_seq {
+            // 完全在游标之前：已经整组安装过。
+            continue;
+        }
+        counted += 1;
+        if group.start_seq <= since_seq {
+            // 游标落在组内：旧版本可能只装了半组，无法回退游标，只能放行。
+            eprintln!(
+                "原子组跨越本地游标，按已越过处理：group_id={} seq={}..={} cursor={}",
+                group.group_id, group.start_seq, group.end_seq, since_seq
+            );
+            continue;
+        }
+        let expected = group.end_seq - group.start_seq + 1;
+        // 先比区间长度再逐条检查，避免异常大的区间拖慢页面安装。
+        let complete = expected <= items.len() as i64
+            && (group.start_seq..=group.end_seq).all(|seq| covered.contains(&seq));
+        if !complete {
+            pending = Some(group.clone());
+            break;
+        }
+    }
+
+    if let Some(group) = &pending {
+        // 不完整组之后的 op 一律不装：游标不能越过该组。
+        items.retain(|item| item.seq < group.start_seq);
+    }
+
+    let last_installed = items.last().map(|item| item.seq).unwrap_or(since_seq);
+    let next_cursor = if pending.is_some() {
+        since_seq.max(last_installed)
+    } else {
+        next_seq.max(last_installed)
+    };
+
+    // 没有任何可安装 op 且本地游标已在目标位置时不必写库（不完整组会走到这里）。
+    let inserted = if items.is_empty() && next_cursor == cursor(conn) {
+        0
+    } else {
+        with_transaction(conn, |tx| {
+            let inserted = insert_pulled_ops(tx, &items)?;
+            set_cursor(tx, next_cursor)?;
+            Ok(inserted)
+        })?
+    };
+
+    Ok(PageInstall {
+        inserted,
+        cursor: next_cursor,
+        groups: counted,
+        pending,
+    })
+}
+
 /// 待推送队列：仅本地生成且尚未被服务端确认的 op。
 pub fn pending_ops(conn: &Connection, limit: usize) -> Result<Vec<Op>> {
     let mut stmt = conn.prepare(
@@ -741,6 +845,23 @@ pub fn clear_task_local(conn: &Connection, task_id: &str) -> Result<()> {
     conn.execute("DELETE FROM task_local WHERE task_id = ?1", params![task_id])?;
     conn.execute(
         "DELETE FROM reminder_deferred WHERE task_id = ?1",
+        params![task_id],
+    )?;
+    Ok(())
+}
+
+/// 分支被关闭时取消该任务已安排的本地提醒。
+///
+/// 只清「待投递」状态：免打扰延迟记录与稍后提醒的目标时刻。已触发记录
+/// （`last_fired_at`）与任务自身的提醒时间保留，恢复分支后按补发窗口与
+/// 去重账本继续，既不重复提醒也不丢历史。
+pub fn cancel_branch_reminders(conn: &Connection, task_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM reminder_deferred WHERE task_id = ?1",
+        params![task_id],
+    )?;
+    conn.execute(
+        "UPDATE task_local SET snooze_until = NULL WHERE task_id = ?1",
         params![task_id],
     )?;
     Ok(())
@@ -1314,6 +1435,247 @@ mod tests {
         seed_membership(conn, &device, "u-me", workspace, "u-me", "owner").expect("成员");
         seed_workspace_presets(conn, &device, "u-me", workspace, workspace).expect("预设");
         workspace.to_string()
+    }
+
+    // ---- 原子组整组安装 ----
+
+    fn pulled_open(id: &str, seq: i64) -> PulledOp {
+        PulledOp {
+            op: Op {
+                op_id: id.to_string(),
+                workspace_id: "ws-test".to_string(),
+                entity_type: "task".to_string(),
+                entity_id: "task-1".to_string(),
+                actor_id: "u-me".to_string(),
+                device_id: "dev-test".to_string(),
+                operation: "set".to_string(),
+                field: "title".to_string(),
+                value: json!(id),
+                physical_ms: 1_700_000_000_000,
+                counter: 0,
+                node_id: "dev-test".to_string(),
+                source: "human".to_string(),
+                model: None,
+            },
+            seq,
+            received_at: Some(1_700_000_000_000),
+        }
+    }
+
+    fn test_group(id: &str, start_seq: i64, end_seq: i64, op_count: usize) -> PulledGroup {
+        PulledGroup {
+            group_id: id.to_string(),
+            workspace_id: "ws-test".to_string(),
+            kind: "task_tree".to_string(),
+            start_seq,
+            end_seq,
+            op_count,
+        }
+    }
+
+    fn log_op_count(conn: &Connection) -> usize {
+        conn.query_row("SELECT COUNT(*) FROM op_log", [], |row| row.get::<_, i64>(0))
+            .map(|count| count as usize)
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn atomic_group_page_installs_group_as_a_whole() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        let page = install_pulled_page(
+            &conn,
+            vec![
+                pulled_open("op-41", 41),
+                pulled_open("op-42", 42),
+                pulled_open("op-43", 43),
+            ],
+            &[test_group("g-1", 41, 43, 3)],
+            40,
+            43,
+        )
+        .expect("安装失败");
+
+        assert_eq!(page.inserted, 3);
+        assert_eq!(page.cursor, 43);
+        assert_eq!(page.groups, 1);
+        assert!(page.pending.is_none());
+        assert_eq!(cursor(&conn), 43);
+        assert_eq!(log_op_count(&conn), 3);
+    }
+
+    #[test]
+    fn incomplete_group_is_not_written_and_cursor_stays() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        set_cursor(&conn, 40).expect("设置游标失败");
+        // 组 41..43 缺 seq 42：整组都不许落库，游标也不能越过 41。
+        let page = install_pulled_page(
+            &conn,
+            vec![pulled_open("op-41", 41), pulled_open("op-43", 43)],
+            &[test_group("g-1", 41, 43, 3)],
+            40,
+            43,
+        )
+        .expect("安装失败");
+
+        assert_eq!(page.inserted, 0);
+        assert_eq!(page.cursor, 40);
+        assert_eq!(cursor(&conn), 40);
+        assert_eq!(log_op_count(&conn), 0);
+        let pending = page.pending.expect("应报告不完整组");
+        assert_eq!(pending.group_id, "g-1");
+        assert_eq!(pending.start_seq, 41);
+        assert_eq!(pending.end_seq, 43);
+    }
+
+    #[test]
+    fn incomplete_group_keeps_plain_ops_before_it() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        // 组之前的普通 op 可以安装，游标停在组起点之前。
+        let page = install_pulled_page(
+            &conn,
+            vec![
+                pulled_open("op-40", 40),
+                pulled_open("op-41", 41),
+                pulled_open("op-43", 43),
+            ],
+            &[test_group("g-1", 41, 43, 3)],
+            39,
+            43,
+        )
+        .expect("安装失败");
+
+        assert_eq!(page.inserted, 1);
+        assert_eq!(page.cursor, 40);
+        assert_eq!(cursor(&conn), 40);
+        assert_eq!(log_op_count(&conn), 1);
+        assert!(page.pending.is_some());
+    }
+
+    #[test]
+    fn group_cut_by_page_end_is_treated_as_incomplete() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        set_cursor(&conn, 40).expect("设置游标失败");
+        // 页在组中间结束（next_seq=42，组到 43）：防御旧服务端或限额截断。
+        let page = install_pulled_page(
+            &conn,
+            vec![pulled_open("op-41", 41), pulled_open("op-42", 42)],
+            &[test_group("g-1", 41, 43, 3)],
+            40,
+            42,
+        )
+        .expect("安装失败");
+
+        assert_eq!(page.inserted, 0);
+        assert_eq!(cursor(&conn), 40);
+        assert!(page.pending.is_some());
+    }
+
+    #[test]
+    fn replayed_page_is_idempotent() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        let items = || {
+            vec![
+                pulled_open("op-41", 41),
+                pulled_open("op-42", 42),
+                pulled_open("op-43", 43),
+            ]
+        };
+        let groups = [test_group("g-1", 41, 43, 3)];
+
+        let first = install_pulled_page(&conn, items(), &groups, 40, 43).expect("首次安装失败");
+        let second = install_pulled_page(&conn, items(), &groups, 40, 43).expect("重放安装失败");
+
+        assert_eq!(first.inserted, 3);
+        assert_eq!(second.inserted, 0);
+        assert_eq!(second.cursor, 43);
+        assert_eq!(cursor(&conn), 43);
+        assert_eq!(log_op_count(&conn), 3);
+    }
+
+    #[test]
+    fn mixed_page_installs_group_and_plain_ops_together() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        // 普通 op 在组前后：同事务安装，游标一次推进到页尾。
+        let page = install_pulled_page(
+            &conn,
+            vec![
+                pulled_open("op-10", 10),
+                pulled_open("op-11", 11),
+                pulled_open("op-12", 12),
+                pulled_open("op-13", 13),
+            ],
+            &[test_group("g-1", 11, 12, 2)],
+            9,
+            13,
+        )
+        .expect("安装失败");
+
+        assert_eq!(page.inserted, 4);
+        assert_eq!(page.cursor, 13);
+        assert_eq!(cursor(&conn), 13);
+        assert_eq!(log_op_count(&conn), 4);
+        assert!(page.pending.is_none());
+    }
+
+    #[test]
+    fn failed_install_rolls_back_whole_page() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        // 让 seq 13 的插入失败：整页（含组内 op 与游标）必须回滚。
+        conn.execute_batch(
+            "CREATE TRIGGER fail_seq_13 BEFORE INSERT ON op_log
+             WHEN NEW.server_seq = 13
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .expect("建触发器失败");
+
+        let result = install_pulled_page(
+            &conn,
+            vec![
+                pulled_open("op-10", 10),
+                pulled_open("op-11", 11),
+                pulled_open("op-12", 12),
+                pulled_open("op-13", 13),
+            ],
+            &[test_group("g-1", 11, 12, 2)],
+            9,
+            13,
+        );
+
+        assert!(result.is_err());
+        assert_eq!(log_op_count(&conn), 0);
+        assert_eq!(cursor(&conn), 0);
+    }
+
+    #[test]
+    fn legacy_page_without_groups_matches_previous_behaviour() {
+        let conn = Connection::open_in_memory().expect("打开内存库失败");
+        migrate(&conn).expect("建表失败");
+        // 旧服务端不返回 groups：所有 op 逐条安装，游标推进到 next_seq。
+        let page = install_pulled_page(
+            &conn,
+            vec![
+                pulled_open("op-1", 1),
+                pulled_open("op-2", 2),
+                pulled_open("op-3", 3),
+            ],
+            &[],
+            0,
+            3,
+        )
+        .expect("安装失败");
+
+        assert_eq!(page.inserted, 3);
+        assert_eq!(page.groups, 0);
+        assert_eq!(page.cursor, 3);
+        assert_eq!(cursor(&conn), 3);
+        assert!(page.pending.is_none());
     }
 
     #[test]

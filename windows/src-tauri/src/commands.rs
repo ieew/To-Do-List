@@ -14,6 +14,7 @@ use crate::sync::{
     engine,
     session::{self, AccountRecord, Tokens},
 };
+use crate::templates;
 use crate::AppState;
 use anyhow::{anyhow, Result as AnyResult};
 use rusqlite::Connection;
@@ -238,6 +239,60 @@ pub fn create_task(
     emit_projection(&workspace_id);
     Ok(task_id)
 }
+
+/* ------------------------------- 模板 ------------------------------- */
+
+/// 列出当前工作区的任务模板（服务端为准，按修订号倒序）。
+#[tauri::command]
+#[specta::specta]
+pub async fn template_list(state: State<'_, AppState>) -> Result<Value, String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    let rows = templates::list(&state, &workspace_id).await?;
+    Ok(json!({
+        "workspaceId": workspace_id,
+        "templates": rows
+            .iter()
+            .map(|row| json!({
+                "id": row.id,
+                "name": row.name,
+                "revision": row.revision,
+                "nodeCount": row.node_count,
+                "definition": row.definition,
+            }))
+            .collect::<Vec<_>>(),
+    }))
+}
+
+/// 从模板新建一棵任务树：服务端原子写入后本地拉取一次，返回主任务 ID。
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn template_instantiate(
+    state: State<'_, AppState>,
+    template_id: String,
+    list_id: String,
+    title: Option<String>,
+    notes: Option<String>,
+    priority: Option<String>,
+    skip_node_ids: Vec<String>,
+    deactivate_node_ids: Vec<String>,
+    activate: bool,
+) -> Result<Value, String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    let mut input =
+        templates::InstantiateInput::with_defaults(workspace_id.clone(), template_id, list_id);
+    input.title = title;
+    input.notes = notes;
+    input.priority = priority;
+    input.skip_node_ids = skip_node_ids;
+    input.deactivate_node_ids = deactivate_node_ids;
+    input.activate = activate;
+    let result = templates::instantiate(&state, &input).await?;
+    // 拉取成功后本机投影已包含新树（含 descendant 计数），统一广播一次。
+    emit_projection(&workspace_id);
+    Ok(result)
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn update_task_field(
@@ -327,6 +382,133 @@ pub fn remove_subtask(
     emit_projection(&workspace_id);
     Ok(())
 }
+/* ----------------------------- 复杂任务树 ----------------------------- */
+
+/// 设置或解除父归属：只写 `parent_task_id`，其余业务字段与历史保留。
+#[tauri::command]
+#[specta::specta]
+pub fn set_task_parent(
+    _app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    parent_task_id: Option<String>,
+) -> Result<(), String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    with_db_tx(&state, |conn| {
+        tasks::set_task_parent(
+            conn,
+            &workspace_id,
+            &task_id,
+            parent_task_id.as_deref(),
+        )
+    })?;
+    emit_projection(&workspace_id);
+    Ok(())
+}
+
+/// 切换分支开关（`branch_enabled`）。有效启用状态由投影按祖先链计算。
+#[tauri::command]
+#[specta::specta]
+pub fn set_branch_enabled(
+    _app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    with_db_tx(&state, |conn| {
+        tasks::set_branch_enabled(conn, &workspace_id, &task_id, enabled)
+    })?;
+    emit_projection(&workspace_id);
+    Ok(())
+}
+
+/// 调整父详情里直接子项的顺序（完整子任务与清单步骤混排）。
+///
+/// `target_index` 是调整后的最终下标；Rust 侧取相邻两项中间值，
+/// 精度不足时对该父节点的直接子项批量等距重写。返回被移动项的新位置值。
+#[tauri::command]
+#[specta::specta]
+pub fn move_branch_child(
+    _app: AppHandle,
+    state: State<'_, AppState>,
+    parent_task_id: String,
+    child_id: String,
+    target_index: u32,
+) -> Result<f64, String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    let order = with_db_tx(&state, |conn| {
+        tasks::move_branch_child(
+            conn,
+            &workspace_id,
+            &parent_task_id,
+            &child_id,
+            target_index as usize,
+        )
+    })?;
+    emit_projection(&workspace_id);
+    Ok(order)
+}
+
+/// 把清单步骤提升为完整子任务：新建任务并移除原步骤，整组写入在同一事务内。
+#[tauri::command]
+#[specta::specta]
+pub fn promote_checklist_step(
+    _app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    subtask_id: String,
+    expected_text: Option<String>,
+) -> Result<String, String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    let promoted = with_db_tx(&state, |conn| {
+        tasks::promote_checklist_step(
+            conn,
+            &workspace_id,
+            &task_id,
+            &subtask_id,
+            expected_text.as_deref(),
+        )
+    })?;
+    emit_projection(&workspace_id);
+    Ok(promoted)
+}
+
+/// 删除任务分支：`promote` 只删当前任务并提升直属子任务，`cascade` 删整棵子树。
+#[tauri::command]
+#[specta::specta]
+pub fn delete_task_branch(
+    _app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    mode: String,
+    expected_child_ids: Vec<String>,
+) -> Result<u32, String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    let removed = with_db_tx(&state, |conn| {
+        tasks::delete_task_branch(conn, &workspace_id, &task_id, &mode, &expected_child_ids)
+    })?;
+    emit_projection(&workspace_id);
+    Ok(removed)
+}
+
+/// 设置任务默认视图（`branch_view_default`）；传 null 清除默认。
+#[tauri::command]
+#[specta::specta]
+pub fn set_task_view_default(
+    _app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    view: Option<String>,
+) -> Result<(), String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    with_db_tx(&state, |conn| {
+        tasks::set_task_view_default(conn, &workspace_id, &task_id, view.as_deref())
+    })?;
+    emit_projection(&workspace_id);
+    Ok(())
+}
+
 /* ------------------------------- 历史 ------------------------------- */
 
 #[tauri::command]
@@ -1081,6 +1263,8 @@ pub async fn auth_logout(state: State<'_, AppState>) -> Result<(), String> {
     // 保留本地数据与 sync_account：同账户再次登录时不会重复清库。
     state.sync.set_signed_in(false);
     state.dsh.reset();
+    // 设备持有证明绑定账号，退出登录后必须作废。
+    state.recurrence.clear();
     sync::emit_state(&state);
     Ok(())
 }

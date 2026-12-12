@@ -31,9 +31,7 @@ def now_ms() -> int:
 async def fetch_index(client: AsyncClient, task_id: str) -> dict | None:
     services = client.app.state.services  # type: ignore[attr-defined]
     async with services.read.acquire() as conn:
-        cursor = await conn.execute(
-            "SELECT * FROM dsh_remind_index WHERE task_id = ?", (task_id,)
-        )
+        cursor = await conn.execute("SELECT * FROM dsh_remind_index WHERE task_id = ?", (task_id,))
         row = await cursor.fetchone()
         await cursor.close()
     return dict(row) if row else None

@@ -2,7 +2,7 @@
 
 use super::client::{Api, ApiError};
 use super::session::{self, Session, Tokens};
-use super::wire::WireError;
+use super::wire::{WireError, WireGroup};
 use super::{SyncNoticeDto, SyncStatus};
 use crate::core_domain::Op;
 use crate::storage::{self, PulledOp};
@@ -324,6 +324,8 @@ async fn pull_all(
     let notices = Vec::new();
     let mut pages = 0usize;
     let mut auth_retried = false;
+    // 上次因不完整组重拉过的组起点：同一个起点再次出现说明补齐失败。
+    let mut retried_group: Option<i64> = None;
 
     loop {
         let cursor = {
@@ -356,15 +358,12 @@ async fn pull_all(
             })
             .collect();
 
+        let item_count = items.len();
         let next_seq = response.next_seq;
-        let inserted = {
+        let groups = pulled_groups(&response.groups);
+        let page = {
             let conn = state.db.lock().map_err(|_| db_error())?;
-            storage::with_transaction(&conn, |tx| {
-                let inserted = storage::insert_pulled_ops(tx, &items)?;
-                storage::set_cursor(tx, next_seq)?;
-                Ok(inserted)
-            })
-            .map_err(local)?
+            storage::install_pulled_page(&conn, items, &groups, cursor, next_seq).map_err(local)?
         };
 
         observe(
@@ -373,9 +372,28 @@ async fn pull_all(
             response.server_hlc.counter,
         );
 
-        pulled += items.len();
-        changed |= inserted > 0;
+        pulled += item_count;
+        changed |= page.inserted > 0;
         pages += 1;
+
+        if let Some(group) = page.pending {
+            // 只记组标识与 seq 区间，不落任务正文。
+            eprintln!(
+                "原子组未完整下发，暂停落库并重拉：group_id={} seq={}..={} cursor={}",
+                group.group_id, group.start_seq, group.end_seq, page.cursor
+            );
+            let exhausted = group_retry_exhausted(retried_group, group.start_seq, pages);
+            if exhausted {
+                return Err(ApiError::atomic_group_incomplete(
+                    &group.group_id,
+                    group.start_seq,
+                    group.end_seq,
+                ));
+            }
+            retried_group = Some(group.start_seq);
+            continue;
+        }
+        retried_group = None;
 
         if !response.has_more || pages >= PULL_MAX_PAGES {
             break;
@@ -383,6 +401,82 @@ async fn pull_all(
     }
 
     Ok((pulled, changed, notices))
+}
+
+/// 把 wire 组边界转成存储层结构；区间非法时丢弃（防御服务端缺陷）。
+fn pulled_groups(wires: &[WireGroup]) -> Vec<storage::PulledGroup> {
+    wires
+        .iter()
+        .filter_map(|wire| {
+            if wire.end_seq < wire.start_seq || wire.start_seq <= 0 {
+                eprintln!(
+                    "忽略非法原子组边界：group_id={} seq={}..={}",
+                    wire.group_id, wire.start_seq, wire.end_seq
+                );
+                return None;
+            }
+            Some(storage::PulledGroup {
+                group_id: wire.group_id.clone(),
+                workspace_id: wire.workspace_id.clone(),
+                kind: wire.kind.clone(),
+                start_seq: wire.start_seq,
+                end_seq: wire.end_seq,
+                op_count: wire.op_count,
+            })
+        })
+        .collect()
+}
+
+/// 同一组的起点第二次出现（重拉后仍不完整）或本轮页预算耗尽时停止重拉。
+fn group_retry_exhausted(retried: Option<i64>, start_seq: i64, pages: usize) -> bool {
+    retried == Some(start_seq) || pages >= PULL_MAX_PAGES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire_group(group_id: &str, start_seq: i64, end_seq: i64, op_count: usize) -> WireGroup {
+        WireGroup {
+            group_id: group_id.into(),
+            workspace_id: "ws-1".into(),
+            kind: "task_tree".into(),
+            start_seq,
+            end_seq,
+            op_count,
+        }
+    }
+
+    #[test]
+    fn group_retry_stops_after_second_incomplete_page() {
+        // 第一次不完整：允许重拉。
+        assert!(!group_retry_exhausted(None, 41, 1));
+        // 同一组起点再次出现：重拉后仍不完整，必须停止本轮同步。
+        assert!(group_retry_exhausted(Some(41), 41, 2));
+        // 页预算耗尽：停止，避免无限重拉。
+        assert!(group_retry_exhausted(None, 41, PULL_MAX_PAGES));
+    }
+
+    #[test]
+    fn group_boundaries_map_to_storage_and_reject_inverted_ranges() {
+        let groups = pulled_groups(&[
+            wire_group("g-1", 41, 48, 8),
+            wire_group("bad-inverted", 50, 49, 2),
+            wire_group("bad-zero", 0, 3, 3),
+        ]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].group_id, "g-1");
+        assert_eq!(groups[0].start_seq, 41);
+        assert_eq!(groups[0].end_seq, 48);
+        assert_eq!(groups[0].op_count, 8);
+        assert_eq!(groups[0].workspace_id, "ws-1");
+    }
+
+    #[test]
+    fn legacy_pull_without_groups_yields_no_group_plan() {
+        // 旧服务端不返回 groups：转换结果为空，安装走原逐条路径。
+        assert!(pulled_groups(&[]).is_empty());
+    }
 }
 
 fn device_id(state: &AppState) -> Result<String, ApiError> {

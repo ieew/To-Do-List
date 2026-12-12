@@ -28,6 +28,8 @@ def settings(tmp_path: Path) -> ServerSettings:
         log_level="warning",
         # 默认不起内嵌 MQTT broker：普通用例不需要，也别占端口。
         dsh_mqtt_enabled=False,
+        # 调度器在用例里显式调用 scheduler_tick，避免后台循环与用例竞争。
+        recurrence_scheduler_enabled=False,
     )
 
 

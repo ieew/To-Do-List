@@ -6,10 +6,12 @@ pub mod core_domain;
 pub mod dsh;
 pub mod events;
 pub mod logging;
+pub mod recurrence;
 pub mod reminder;
 pub mod services;
 pub mod storage;
 pub mod sync;
+pub mod templates;
 #[cfg(any(feature = "desktop", test))]
 mod task_local_file;
 #[cfg(feature = "desktop")]
@@ -54,6 +56,8 @@ pub struct AppState {
     pub quitting: AtomicBool,
     /// dsh 推送/剪贴板通道的运行时状态与唤醒信号。
     pub dsh: dsh::DshState,
+    /// 重演计划的设备持有证明缓存（仅内存，不落盘）。
+    pub recurrence: recurrence::RecurrenceState,
 }
 
 impl AppState {
@@ -110,12 +114,20 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::rename_workspace,
         commands::delete_workspace,
         commands::create_task,
+        commands::template_list,
+        commands::template_instantiate,
         commands::update_task_field,
         commands::delete_task,
         commands::reorder_task,
         commands::add_subtask,
         commands::toggle_subtask,
         commands::remove_subtask,
+        commands::set_task_parent,
+        commands::move_branch_child,
+        commands::set_branch_enabled,
+        commands::promote_checklist_step,
+        commands::delete_task_branch,
+        commands::set_task_view_default,
         commands::get_history,
         commands::undo_op,
         commands::undo_ops,
@@ -160,6 +172,20 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::ai_key_status,
         commands::set_ai_key,
         commands::clear_ai_key,
+        recurrence::commands::recurrence_device_info,
+        recurrence::commands::ensure_device_key,
+        recurrence::commands::prove_device,
+        recurrence::commands::recurrence_plan_list,
+        recurrence::commands::recurrence_plan_runs,
+        recurrence::commands::recurrence_plan_status,
+        recurrence::commands::recurrence_plan_quota,
+        recurrence::commands::recurrence_plan_executor,
+        recurrence::commands::recurrence_plan_run,
+        recurrence::commands::recurrence_plan_delete,
+        recurrence::commands::recurrence_device_run,
+        recurrence::commands::recurrence_candidate_status,
+        recurrence::commands::recurrence_plan_requests,
+        recurrence::commands::recurrence_plan_request_cancel,
         ai::ai_build_prompt,
         ai::ai_generate_tasks,
         ai::ai_parse_plan,
@@ -305,10 +331,30 @@ pub fn run() {
                             .unwrap_or(false);
                         if visible {
                             windows::focus_main(&handle);
-                            events::emit(events::KernelEvent::OpenTask {
-                                task_id: activation.task_id,
-                                workspace_id: activation.workspace_id,
-                            });
+                            // 点击的通知可能对应刚被关闭（或被其它设备关闭）的分支：
+                            // 派发前用最新投影再确认，只拉回窗口，不把用户带进关闭分支。
+                            let still_active = activation
+                                .task_id
+                                .as_deref()
+                                .map(|task_id| {
+                                    reminder::reminder_still_visible(
+                                        &handle,
+                                        task_id,
+                                        activation.workspace_id.as_deref(),
+                                    )
+                                })
+                                .unwrap_or(true);
+                            if still_active {
+                                events::emit(events::KernelEvent::OpenTask {
+                                    task_id: activation.task_id,
+                                    workspace_id: activation.workspace_id,
+                                });
+                            } else {
+                                logging::info(
+                                    "notifier",
+                                    "通知对应任务所在分支已关闭，忽略本次定位".to_string(),
+                                );
+                            }
                             return;
                         }
                     }
@@ -368,6 +414,7 @@ pub fn run() {
                 sticky_contexts: Mutex::new(HashMap::new()),
                 data_dir: data_dir.clone(),
                 dsh: dsh::DshState::new(),
+                recurrence: recurrence::RecurrenceState::new(),
                 sync: sync_state,
                 reminder_wake: tokio::sync::Notify::new(),
                 projection_cache: Mutex::new(HashMap::new()),
@@ -436,6 +483,8 @@ pub fn run() {
             sync::worker::start(app.handle().clone());
             reminder::start(app.handle().clone());
             dsh::worker::start(app.handle().clone());
+            // 设备执行的本地定时调度：按服务端算好的 next_due_ms 自动提交到期计划。
+            recurrence::scheduler::start(app.handle().clone());
 
             // 仅调试构建：设置 TODO_VERIFY_WINDOWS=1 时自动创建便利贴窗口，
             // 把实际 WebviewWindow label 写入临时文件后退出，用于验证双窗口。

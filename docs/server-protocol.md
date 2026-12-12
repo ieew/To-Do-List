@@ -382,6 +382,16 @@ JSON 键名从 `camelCase` 改为 `snake_case`；值不做任何改写。
 - 一次 `pull` 可能返回多于 `limit` 条（同一工作区收尾补齐），客户端不得假设精确条数。
 - 非成员访问指定工作区 → `403 workspace_access_revoked`；工作区不存在 → `404 workspace_not_found`。
 - 权限变更 op（`membership.*`）与业务 op 走同一管道、同一游标交付；客户端据本地投影刷新成员列表。
+- `groups`（可选数组）：本页涉及的**原子组**边界。一次复合命令（步骤提升、删除分支、模板实例化、重演轮次）写入的 op 在 `op_log` 里是连续 `seq` 区间，组内 op 必须整组安装：
+
+  ```json
+  "groups": [
+    { "group_id": "promote-step:cmd-1", "workspace_id": "ws-1", "kind": "task_tree",
+      "start_seq": 41, "end_seq": 48, "op_count": 8 }
+  ]
+  ```
+
+  旧客户端可忽略该字段（服务端仍逐条返回）；v2 客户端应在同一本地事务里安装整组、再推进游标。服务端在页尾落在组中间时会**自动补齐整组**（单组硬上限 10000 条，超出返回 `409 atomic_group_too_large`），并按实际最后序号重算 `has_more`，因此一次响应可能明显多于 `limit`。
 
 ### 5.3 同步时序
 
@@ -415,10 +425,14 @@ sequenceDiagram
 | `workspace` | `__created` `name` `__deleted` | `set` |
 | `list` | `__created` `workspace_id` `name` `color` `order` `__deleted` | `set` |
 | `tag` | `__created` `workspace_id` `name` `bg` `fg` `show_in_sidebar` `__deleted` | `set` |
-| `task` | `__created` `__deleted` `title` `notes` `start_at` `due_at` `remind_at` `priority` `status` `list_id` `order` `__undo_of` | `set` |
+| `task` | `__created` `__deleted` `title` `notes` `start_at` `due_at` `remind_at` `priority` `status` `list_id` `order` `__undo_of` `parent_task_id` `branch_enabled` `branch_order` `branch_view_default` `assignee_id` `recurrence_run_id` | `set` |
 | `task` | `__tag`（值 = `tag_id`） | `add` / `remove` |
 | `task` | `__subtask`（值 = `subtask_id`） | `add` / `remove` |
 | `task` | `__subtask:<subtask_id>:text` / `:done` / `:order` | `set` |
+| `task_template` | `__created` `__deleted` `workspace_id` `name` `definition` `revision` | `set` |
+| `recurrence_plan` | `__created` `__deleted` `workspace_id` `name` `source_kind` `source_id` `list_id` `mount_task_id` `trigger` `cron` `timezone` `count_limit` `until_at` `skip_if_running` `definition` `executor_kind` `executor_id` `revision` | `set` |
+| `recurrence_control` | `workspace_id` `status` `status_reason` `executor_kind` `executor_id` `executor_epoch` `config_revision` `next_due_ms` `count_used` `__deleted` | `set` |
+| `recurrence_run` | `__created` `plan_id` `trigger_kind` `trigger_key` `scheduled_at_ms` `source_revision` `root_task_id` `status` `submitted_at` | `set` |
 | `membership` | `__role` `__removed` | `set` |
 | `user` | `name` `initial` `color` `email` | `set` |
 
@@ -442,6 +456,15 @@ sequenceDiagram
 | `__tag` / `__subtask` 元素值 | 字符串 ≤64；未知标签/子任务不拒绝，投影自然过滤 |
 | `__subtask:<id>:text` | 字符串 0–2000 字符 |
 | `__undo_of` | 字符串 ≤64（目标 `op_id`，仅审计撤销关系） |
+| `parent_task_id` | 同工作区任务 ID 或 `null`；跨工作区、自引用、成环即时拒绝 |
+| `branch_enabled` | 布尔，缺省 `true`（旧数据不补写 op） |
+| `branch_order` / `branch_view_default` | 有限数字 / `list`、`graph` 或 `null` |
+| `assignee_id` / `recurrence_run_id` | 1–64 字符 ID 或 `null`；`recurrence_run_id` 只允许执行命令写入 |
+| `task_template.definition` | JSON 对象（模板定义，≤64000 字符）；`revision` 为递增修订号 |
+| `recurrence_plan.cron` / `timezone` | 五段式 Cron 字符串 / IANA 时区名 |
+| `recurrence_plan.count_limit` / `until_at` | 正整数或 `null` / RFC 3339 或 `null` |
+| `recurrence_plan.source_kind` / `trigger` / `executor_kind` | `template`、`snapshot`、`inline` / `manual`、`cron` / `server`、`device` |
+| `recurrence_control.status` | `active` / `pause_requested` / `paused` / `exhausted` / `blocked` / `transferring` |
 | `membership.__role` | `owner` / `editor` / `viewer` |
 | `user.initial` | 1–2 字符 |
 | `user.email` | ≤254 字符；可空字符串 |
@@ -454,6 +477,8 @@ sequenceDiagram
 - `membership`：`entity_id` 必须是 `<workspace_id>:<user_id>`；首条 op 必须是 `__role`。
 - `list` / `tag` / `task`：首次出现必须绑定到 op 的 `workspace_id`，且首条 op 必须是 `__created`；此后同一实体不得出现在其他工作区（`rejected / entity_workspace_mismatch`）。
 - `user`：全局实体，不做工作区绑定；`user.<id>.*` 的 op 随投递它的 `workspace_id` 交付，重复内容由 LWW 收敛。
+- `task_template` / `recurrence_plan`：首次出现必须绑定到 op 的 `workspace_id`，首条 op 必须是 `__created`。
+- `recurrence_control` / `recurrence_run`：**保留实体**，普通 push、重登恢复与导入一律 `rejected / reserved_field`；只能由服务端执行命令生成（`source = system`、`node_id = srv`），随普通 pull 下发给客户端。
 
 ## 七、工作区与成员接口
 
@@ -768,6 +793,14 @@ sequenceDiagram
 7. **Wire 映射**：按 3.3 表在同步层完成 `camelCase ↔ snake_case` 与 HLC 嵌套/扁平转换，领域层与 IPC 类型不变。
 8. **工作区级事件**：拉取到 `workspace.__deleted` / `membership` 变更后，广播 `projection-updated` 且 `workspaceId = null`（与 `windows-frontend-spec.md` 第四节一致）。
 9. **清单 / 标签与成员**：清单/标签 CRUD 以普通 op 推送；成员邀请/改角色/移除在已登录时改走 `/v1/workspace/*` REST，成功后立即 pull 一次。
+
+10. **重演计划与设备执行**（`windows/src-tauri/src/recurrence/`，见第 19.5–19.7 节）：
+   - **本机密钥**：Ed25519 密钥对由 Rust 侧生成，种子只写入 `<数据目录>\device_key.json`（Unix 0600；Windows 继承 `%APPDATA%` 用户目录 ACL），不进数据库、不进 op 日志、不参与备份或同步，任何日志都不输出私钥材料；
+   - **设备身份**：沿用 dsh 推送通道的 `dsh_device` 元数据（`POST /v1/dsh/devices/register` 得到的 `device_id`），首次需要时调用 `POST /v1/devices/key` 登记公钥；换账号或服务端换发 `device_id` 时重新生成密钥并作废旧持有证明；
+   - **持有证明**：`challenge` → 本地对 `"{device_id}:{nonce}"` 签名 → `prove`，`proof_token` 只缓存在内存（10 分钟有效，提前 30 秒视为过期），提交轮次时放在 `X-Device-Proof` 头；
+   - **权威来源**：计划状态、额度、执行方与轮次全部读 `/v1/recurrence/*` HTTP（**不是** op 投影），客户端不缓存也不推断执行权；
+   - **交接**：`request` 后计划为 `transferring` 且停止调度，只有 `confirm` 才切换执行方并递增 `executor_epoch`，`abort` 放弃；只有工作区 owner 能操作，其他成员得到 `forbidden`；
+   - **错误展示**：服务端 `code` 在前端翻译为中文提示，同时保留英文 code（如 `plan_exhausted`、`plan_paused`、`plan_executor_unavailable`、`transfer_in_progress`）便于排查。
 
 ## 十五、dsh 推送通道（`/v1/dsh/*`，已实现）
 
@@ -1274,3 +1307,183 @@ Content-Type: application/json
 
 设计取舍：Web 端只做在线读写，不做本地投影缓存——浏览器里没有第二份合并真相，
 离线时只读最后一次拿到的数据。
+
+## 十九、复杂任务、模板与重演计划命令（已实现）
+
+本章是 `docs/complex-tasks-design.md` 与 `docs/complex-tasks-implementation-guide.md` 的服务端实现契约。所有写命令都在 Writer 的单事务内把标准 op 追加进 `op_log`，客户端只需正常 pull 就能拿到结果，不需要额外数据通道。
+
+### 19.1 任务树投影字段
+
+工作区投影（`GET /v1/projections/{workspace_id}`）的每个任务新增以下只读字段，契约见 `shared/protocol/task_tree.schema.json`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `parent_task_id` | 原始父引用（字段级 LWW 胜出值），可为 `null` |
+| `parent_id` | 投影后的有效父任务；无效边时为 `null` |
+| `parent_status` | `null` / `ok` / `self` / `missing` / `tombstoned` / `cross_workspace` / `cycle` |
+| `branch_enabled` / `effective_enabled` | 自身开关（缺省 `true`）/ 与全部祖先合成的有效状态 |
+| `branch_order` / `branch_view_default` | 父详情中的位置 / 任务级默认视图 `list`、`graph` 或 `null` |
+| `assignee_id` / `recurrence_run_id` | 负责人 / 来源轮次（只读，普通编辑不可改写） |
+| `progress_done` / `progress_total` | 启用的直接子项进度：完整子任务按 `status=done`，清单步骤按 `done`；关闭项不计分母 |
+
+环裁决规则：对组合后的候选图反复找环，每个环丢弃父字段写入键 `(physical_ms, counter, node_id, op_id)` 最小的边（平局以子任务 ID 收尾），被丢边的子任务 `parent_status = cycle`。三端以 `shared/testvectors/tree_structure.json`、`tree_cycle.json` 为一致性基准。
+
+### 19.2 `POST /v1/tasks/{task_id}/promote-step`
+
+把一个清单步骤原子提升为完整子任务。
+
+```json
+{ "workspace_id": "ws-1", "step_id": "step-1", "command_id": "cmd-uuid" }
+```
+
+行为：新建任务（文字、完成状态、`order`、`parent_task_id` 继承自原步骤），并从父任务移除 `__subtask` 元素。`command_id` 派生新任务 ID，重试同一命令返回同一任务（`created = false`）。步骤不存在 → `404 step_not_found`。
+
+### 19.3 `POST /v1/tasks/{task_id}/delete-branch`
+
+按两个选项删除任务分支。
+
+```json
+{
+  "workspace_id": "ws-1",
+  "mode": "promote",
+  "command_id": "cmd-uuid",
+  "expected_child_ids": ["task-a", "task-b"]
+}
+```
+
+- `mode = promote`：只墓碑当前任务，直属完整子任务 `parent_task_id` 置 `null` 提升一级。
+- `mode = cascade`：墓碑当前任务与整棵子树（单次上限 500 节点，超限 `400 tree_too_large`）。
+- `expected_child_ids`：客户端提交时的预期直属子任务集合；与服务器当前树不一致 → `409 tree_conflict`。
+
+### 19.4 模板
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /v1/templates?workspace_id=` | 列出模板（含 `definition` 与 `revision`） |
+| `POST /v1/templates` | 新建或覆盖模板；结构编辑带 `expected_revision`，过期 → `409 revision_conflict` |
+| `POST /v1/templates/{template_id}/instantiate` | 原子实例化为任务树，返回 `root_task_id`；`command_id` 幂等；`reference_ms` 为相对日期基准；`activate=false` 整棵关闭 |
+
+模板定义（`definition`）格式：
+
+```json
+{
+  "schema_version": 1,
+  "root_id": "n0",
+  "nodes": [
+    { "node_id": "n0", "parent_node_id": null, "kind": "task", "title": "设备维护",
+      "branch_enabled": true, "fields": { "due_at": { "kind": "relative", "offset_seconds": 172800 } } },
+    { "node_id": "n1", "parent_node_id": "n0", "kind": "checklist", "text": "断电", "done": false, "order": 1 }
+  ]
+}
+```
+
+校验：单根、无环、父存在、深度 ≤20、节点 ≤200、定义 ≤64KB。时间三种写法 `{"kind":"unset"}` / `{"kind":"absolute","value":RFC3339}` / `{"kind":"relative","offset_seconds":N}`。任务节点允许的 `fields` 为 `notes`、`priority`、`start_at`、`due_at`、`remind_at`、`assignee_id`、`order`、`branch_order`。
+
+### 19.5 重演计划
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /v1/recurrence/plans?workspace_id=` | 计划列表，含状态、原因、执行方、剩余额度、下次触发与已跑轮次 |
+| `POST /v1/recurrence/plans` | 创建计划（`source_kind` = `template` / `snapshot` / `inline`） |
+| `PATCH /v1/recurrence/plans/{plan_id}` | 按 `expected_revision` 更新配置 |
+| `POST /v1/recurrence/plans/{plan_id}/status` | `{"action":"pause"}` 或 `{"action":"resume"}`；恢复只向前调度，本身不生成任务 |
+| `POST /v1/recurrence/plans/{plan_id}/quota` | `{"extra":3,"resume":true}` 在历史累计量上追加额度 |
+| `DELETE /v1/recurrence/plans/{plan_id}?workspace_id=` | 删除计划定义与控制记录 |
+| `POST /v1/recurrence/plans/{plan_id}/run` | 手动触发一轮；`request_id` 幂等，重复提交返回原轮次 |
+| `GET /v1/recurrence/plans/{plan_id}/runs?workspace_id=` | 历次轮次（新的在前） |
+
+调度约定：五段式 Cron + IANA 时区，按本地时间求候选并持久化 UTC；夏令时跳过的本地分钟不生成，重复的本地分钟只取第一次；恢复点严格排他，跨过的定时点跳过且不补建；额度与截止同时设置时先达到者生效；成功生成整轮才计一次额度（`count_used`）。挂载分支关闭或目标删除时计划进入 `blocked`；执行方为 `device` 时当前服务端拒绝生成（`409 plan_executor_unavailable`）。
+
+计划状态、额度、下次触发与执行版本会以 `recurrence_control` op 进入同步日志；该实体是保留实体，普通 push 写入一律 `reserved_field`，执行权不能通过 LWW 夺取。
+
+### 19.6 设备身份与执行方交接
+
+| 路由 | 说明 |
+| --- | --- |
+| `POST /v1/devices/key` | 登记或轮换设备公钥（Ed25519，64 位十六进制）；设备须属于当前账号且未吊销 |
+| `POST /v1/devices/challenge` | 取一次性挑战 `{nonce, expires_at_ms}`，5 分钟有效；要求已登记公钥 |
+| `POST /v1/devices/prove` | 提交对 `"{device_id}:{nonce}"` 的 Ed25519 签名，返回 `proof_token`（10 分钟，`typ=device_proof`） |
+| `POST /v1/recurrence/plans/{plan_id}/executor` | 执行方交接：`action` = `request` / `confirm` / `abort`，仅工作区 owner |
+
+交接语义：`request` 把计划置为 `transferring` 并停掉调度（等待交接确认），`confirm` 才把执行方切到目标主体并把 `executor_epoch` 加一，`abort` 放弃交接。原执行方未确认前不会自动切换；只有 `confirm` 之后新主体才获得生成资格。
+
+服务端只保存公钥，不持有可伪造的密钥：Ed25519 验签实现为纯 Python（`app/infra/ed25519.py`，对 RFC 8032 官方向量验证）。
+
+### 19.7 设备提交轮次
+
+```
+POST /v1/recurrence/plans/{plan_id}/runs
+Authorization: Bearer <access_token>
+X-Device-Proof: <proof_token>
+{ "workspace_id": "...", "trigger_kind": "cron", "trigger_key": "sched:1700000000000" }
+```
+
+服务端先验设备持有证明（`subject` 必须等于 access token 的用户，`device_id` 必须等于计划当前执行方），再按与服务器执行相同的校验与整轮生成流程提交；同一 `trigger_key` 重试返回原轮次。执行方为 `server` 的计划不接受设备提交，反之服务器也拒绝为 `device` 计划生成。
+
+定时提交的 `trigger_key` 必须是 `sched:{当前 next_due_ms}`，服务端会比对调度水位，防止用旧触发点提前消耗额度；手动提交用 `manual:{request_id}`。
+
+**离线候选**：请求可额外携带设备在本地展开好的任务树与 ID 映射：
+
+```json
+{
+  "workspace_id": "ws-1",
+  "trigger_kind": "manual",
+  "trigger_key": "manual:req-1",
+  "candidates": { "schema_version": 1, "root_id": "n0", "nodes": [ ... ] },
+  "candidate_revision": 3,
+  "id_map": { "n0": "local-task-a", "n1": "local-step-a" }
+}
+```
+
+服务端会：用同一套 `validate_definition` 校验候选结构；模板来源时校验 `candidate_revision` 与当前模板修订一致（不一致 → `409 revision_conflict`，要求重新生成）；校验 `id_map` 的值合法、互不重复、未占用（否则 `409 candidate_conflict`）；采纳候选 ID 生成整棵树，因此重试仍然幂等。
+
+### 19.8 工作区能力协商
+
+```
+GET /v1/workspace/capabilities?workspace_id=...
+```
+
+```json
+{
+  "workspace_id": "ws-1",
+  "protocol": "1.0",
+  "min_client_protocol": "1.0",
+  "features": {
+    "task_tree": true,
+    "task_template": true,
+    "recurrence_plan": true,
+    "recurrence_device_execution": true,
+    "tree_deletion_modes": true
+  },
+  "enforces_client_protocol": false
+}
+```
+
+调用者必须是工作区成员（非成员 `403 workspace_access_revoked`）。默认 `enforces_client_protocol = false`：服务端不因客户端版本拒绝写入，旧客户端读到增强字段应按「未知字段忽略」处理。
+
+工作区 owner 可以打开严格模式：
+
+```
+PATCH /v1/workspace/capabilities
+{ "workspace_id": "ws-1", "feature_key": "task_tree", "enabled": true, "strict": true }
+```
+
+严格模式下能力协商返回 `min_client_protocol = "1.1"` 且 `enforces_client_protocol = true`；此后 `POST /v1/sync/push` 要求请求头 `X-Protocol-Version` 不低于 1.1，否则整请求 `426 client_upgrade_required`（缺该头按 1.0 处理）。未打开严格模式的工作区维持原行为。
+
+### 19.9 v2 同步入口
+
+`POST /v2/sync/push` 与 `GET /v2/sync/pull` 行为与 v1 等价，但 v2 客户端**必须**声明 `X-Protocol-Version`（缺省返回 `400 invalid_request`）。v2 pull 一定包含 `groups` 字段（可能为空数组），配合服务端的「页尾补齐整组」，客户端可整组安装后再推进游标。v1 继续保留逐条语义，供旧客户端使用。
+
+严格模式（`workspace_feature.strict`）下，两个入口都要求协议版本不低于 1.1，否则 `426 client_upgrade_required`。
+
+### 19.10 相关错误码
+
+| `code` | 含义 |
+| --- | --- |
+| `invalid_parent` / `parent_cycle` | 父任务无效或形成环 |
+| `reserved_field` / `reserved_source` | 保留字段或系统来源的普通写入被拒 |
+| `task_not_found` / `step_not_found` / `tree_conflict` / `tree_too_large` | 任务树命令的拒绝 |
+| `template_not_found` / `invalid_template` / `template_too_large` / `revision_conflict` | 模板相关 |
+| `invalid_cron` / `plan_*` | 重演计划相关 |
+| `invalid_public_key` / `device_key_missing` / `challenge_*` / `invalid_signature` | 设备身份与持有证明 |
+| `transfer_in_progress` / `transfer_not_pending` | 执行方交接状态 |

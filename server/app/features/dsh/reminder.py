@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import time
 from collections import defaultdict
@@ -36,6 +37,7 @@ logger = logging.getLogger("todo.dsh")
 
 _TASK_FIELDS = ("remind_at", "__deleted", "status", "title")
 
+
 @dataclass(frozen=True, slots=True)
 class Reminder:
     workspace_id: str
@@ -43,6 +45,7 @@ class Reminder:
     remind_at_ms: int
     remind_at_raw: str
     title: str
+
 
 def parse_rfc3339(value: Any) -> int | None:
     """RFC 3339 → 毫秒；解析不了返回 None（脏值不提醒，也不报错）。"""
@@ -59,6 +62,7 @@ def parse_rfc3339(value: Any) -> int | None:
         moment = moment.replace(tzinfo=UTC)
     return int(moment.timestamp() * 1000)
 
+
 def hlc_key(physical_ms: int, counter: int, node_id: str, op_id: str) -> str:
     """HLC 全序的字符串编码（字典序 = 全序），与 op_log 的 LWW 规则完全一致。
 
@@ -67,7 +71,9 @@ def hlc_key(physical_ms: int, counter: int, node_id: str, op_id: str) -> str:
     """
     return f"{int(physical_ms):013d}:{int(counter):06d}:{node_id}:{op_id}"
 
+
 _INDEX_FIELDS = ("remind_at", "title", "status", "__deleted")
+
 
 async def apply_op_index(conn: aiosqlite.Connection, op: Any) -> None:
     """把一条已接受的 task op 写进提醒索引（§4.1）。
@@ -138,6 +144,7 @@ async def apply_op_index(conn: aiosqlite.Connection, op: Any) -> None:
             """,
             (ws, tid, deleted, key),
         )
+
 
 async def backfill_index(services: Services) -> int:
     """首次启动时从 `op_log` 回填一次（索引非空就跳过，所以重启是幂等的）。
@@ -234,6 +241,7 @@ async def backfill_index(services: Services) -> int:
     logger.info("提醒索引回填完成：%s 个 task", count)
     return int(count)
 
+
 async def workspace_members(
     conn: aiosqlite.Connection, workspace_ids: list[str]
 ) -> dict[str, list[str]]:
@@ -253,6 +261,90 @@ async def workspace_members(
     for row in rows:
         out[str(row["workspace_id"])].append(str(row["user_id"]))
     return out
+
+
+async def _load_branch_state(
+    conn: aiosqlite.Connection, workspace_ids: list[str]
+) -> tuple[dict[tuple[str, str], str | None], dict[tuple[str, str], bool], set[tuple[str, str]]]:
+    """加载若干工作区任务的最新父引用与分支开关，用于判断有效启用状态。
+
+    只取增量索引需要的最新单元格：与投影使用同一套字段级 LWW 全序。
+    """
+    if not workspace_ids:
+        return {}, {}, set()
+    placeholders = ",".join("?" for _ in workspace_ids)
+    cursor = await conn.execute(
+        f"""
+        SELECT workspace_id, entity_id, field, value_json FROM (
+          SELECT workspace_id, entity_id, field, value_json,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY workspace_id, entity_id, field
+                   ORDER BY physical_ms DESC, counter DESC, node_id DESC, op_id DESC
+                 ) AS rn
+          FROM op_log
+          WHERE workspace_id IN ({placeholders}) AND entity_type = 'task'
+            AND field IN ('parent_task_id', 'branch_enabled', '__deleted')
+        ) WHERE rn = 1
+        """,  # noqa: S608 - 占位符由常量拼接产生，值仍走参数绑定
+        workspace_ids,
+    )
+    rows = await cursor.fetchall()
+    cursor = await conn.execute(
+        f"""
+        SELECT DISTINCT workspace_id, entity_id FROM op_log
+        WHERE workspace_id IN ({placeholders}) AND entity_type = 'task'
+        """,  # noqa: S608 - 同上，占位符是常量
+        workspace_ids,
+    )
+    known_rows = await cursor.fetchall()
+    await cursor.close()
+
+    parent_of: dict[tuple[str, str], str | None] = {}
+    enabled_of: dict[tuple[str, str], bool] = {}
+    alive: set[tuple[str, str]] = set()
+    deleted: set[tuple[str, str]] = set()
+    for row in rows:
+        key = (str(row["workspace_id"]), str(row["entity_id"]))
+        try:
+            value = json.loads(row["value_json"])
+        except (TypeError, ValueError):
+            continue
+        if row["field"] == "parent_task_id":
+            parent_of[key] = value if isinstance(value, str) and value else None
+        elif row["field"] == "branch_enabled":
+            enabled_of[key] = value is True
+        elif row["field"] == "__deleted" and value is True:
+            deleted.add(key)
+    # 所有出现过的任务都算存活；只有显式墓碑过的才剔除。
+    for row in known_rows:
+        alive.add((str(row["workspace_id"]), str(row["entity_id"])))
+    alive -= deleted
+    return parent_of, enabled_of, alive
+
+
+def _effectively_enabled(
+    key: tuple[str, str],
+    parent_of: dict[tuple[str, str], str | None],
+    enabled_of: dict[tuple[str, str], bool],
+    alive: set[tuple[str, str]],
+) -> bool:
+    """沿父链上溯：任一祖先（含自身）分支关闭、或父链断开，则该任务不参与提醒。"""
+    seen: set[tuple[str, str]] = set()
+    current: tuple[str, str] | None = key
+    while current is not None:
+        if current in seen:
+            return True  # 并发边成环：投影会拆环，这里保守视为可用
+        seen.add(current)
+        if current not in alive:
+            return False
+        if not enabled_of.get(current, True):
+            return False
+        parent_id = parent_of.get(current)
+        if parent_id is None:
+            return True
+        current = (current[0], parent_id)
+    return True
+
 
 async def due_reminders(services: Services, *, now: int) -> list[Reminder]:
     settings = services.settings
@@ -275,10 +367,16 @@ async def due_reminders(services: Services, *, now: int) -> list[Reminder]:
             {"lead": lead_ms, "now": now, "window": window_ms},
         )
         rows = await cursor.fetchall()
+        workspace_ids = sorted({str(row["workspace_id"]) for row in rows})
+        parent_of, enabled_of, alive = await _load_branch_state(conn, workspace_ids)
         await cursor.close()
 
     due: list[Reminder] = []
     for row in rows:
+        key = (str(row["workspace_id"]), str(row["task_id"]))
+        # 关闭分支期间不提醒；恢复后按现有补发窗口与去重账本处理。
+        if not _effectively_enabled(key, parent_of, enabled_of, alive):
+            continue
         due.append(
             Reminder(
                 workspace_id=str(row["workspace_id"]),
@@ -290,11 +388,13 @@ async def due_reminders(services: Services, *, now: int) -> list[Reminder]:
         )
     return due
 
+
 def reminder_msg_id(reminder: Reminder) -> str:
     digest = hashlib.sha256(
         f"{reminder.workspace_id}|{reminder.task_id}|{reminder.remind_at_ms}".encode()
     ).hexdigest()[:24]
     return f"remind-{digest}"
+
 
 async def _mark_fired(services: Services, reminder: Reminder, user_id: str, now: int) -> bool:
     """记一条触发记录；已经记过返回 False。"""
@@ -320,6 +420,38 @@ async def _mark_fired(services: Services, reminder: Reminder, user_id: str, now:
 
     return bool(await services.writer.submit(txn))
 
+
+async def _still_deliverable(services: Services, reminder: Reminder) -> bool:
+    """投递前再确认：任务仍存活、未完成、提醒时间未变、且有效启用。
+
+    完成候选查询与真正推送之间可能刚好关闭分支或改期，这里用最新状态兜底。
+    """
+    async with services.read.acquire() as conn:
+        cursor = await conn.execute(
+            """
+            SELECT deleted, status, remind_ms, remind_at
+            FROM dsh_remind_index WHERE workspace_id = ? AND task_id = ?
+            """,
+            (reminder.workspace_id, reminder.task_id),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            await cursor.close()
+            return False
+        deleted = int(row["deleted"]) != 0
+        status = row["status"]
+        remind_ms = row["remind_ms"]
+        await cursor.close()
+        if deleted or status == "done":
+            return False
+        if remind_ms is None or int(remind_ms) != reminder.remind_at_ms:
+            return False
+        parent_of, enabled_of, alive = await _load_branch_state(conn, [reminder.workspace_id])
+    return _effectively_enabled(
+        (reminder.workspace_id, reminder.task_id), parent_of, enabled_of, alive
+    )
+
+
 async def sweep(services: Services, *, now: int | None = None) -> int:
     """扫一遍到点提醒，返回本次新推送的条数（按用户计）。"""
     settings = services.settings
@@ -337,6 +469,8 @@ async def sweep(services: Services, *, now: int | None = None) -> int:
 
     fired = 0
     for reminder in due:
+        if not await _still_deliverable(services, reminder):
+            continue
         for user_id in members.get(reminder.workspace_id, []):
             payload = PushRequest(
                 kind="notify",

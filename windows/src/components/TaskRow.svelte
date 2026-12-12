@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Bell, CheckSquare, Clock3, Sparkles } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
+  import { ancestorPath, isBranchEnabled } from '../lib/task-tree';
   import type { Task } from '../lib/types';
   import {
     formatDueShort,
@@ -18,14 +19,19 @@
     ontoggle: (task: Task) => void;
     oncontext: (event: MouseEvent, task: Task) => void;
     onreorder: (draggedId: string, targetId: string) => void;
+    /** 图形视图的层级缩进：0 为顶层，逐级 +1。 */
+    depth?: number;
   }
 
-  let { task, active, onopen, ontoggle, oncontext, onreorder }: Props = $props();
+  let { task, active, onopen, ontoggle, oncontext, onreorder, depth = 0 }: Props = $props();
 
   let dragging = $state(false);
   let dragOver = $state(false);
 
   const doneSubtasks = $derived(task.subtasks.filter((s) => s.done).length);
+  /** 所属路径：启用的子任务进入原视图时仍要能看出它挂在哪条分支下。 */
+  const parentPath = $derived(ancestorPath(store.tasks, task.id).map((item) => item.title).reverse());
+  const branchEnabled = $derived(isBranchEnabled(task));
   const urgent = $derived(isUrgent(task));
   const overdue = $derived(isOverdue(task));
   const notStarted = $derived(
@@ -102,7 +108,9 @@
 <div
   class="task-row"
   class:is-done={task.status === 'done'}
+  class:is-disabled-branch={!branchEnabled}
   class:is-active={active}
+  style="--row-depth:{depth}"
   class:is-dragging={dragging}
   class:is-drag-over={dragOver}
   role="button"
@@ -139,6 +147,16 @@
     </div>
 
     <div class="task-meta">
+      {#if parentPath.length}
+        <span class="meta-item is-parent-path" title="所属任务路径（连线表示父子归属）">
+          {parentPath.join(' › ')}
+        </span>
+      {/if}
+      {#if !branchEnabled}
+        <span class="meta-item is-disabled-branch" title="所在分支已关闭，暂时退出活动待办、进度与提醒">
+          已关闭分支
+        </span>
+      {/if}
       <span class="meta-item" title="优先级">
         <span class="priority-dot {task.priority}"></span>
         {priorityLabel(task.priority)}
@@ -200,6 +218,20 @@
       opacity var(--duration-fast) var(--ease-out);
   }
 
+  /* 图形视图的层级缩进：缩进量由父组件通过 --row-depth 给出。 */
+  .task-row {
+    padding-left: calc(var(--space-3) + var(--row-depth, 0) * 16px);
+  }
+
+  .task-row.is-disabled-branch {
+    opacity: 0.62;
+  }
+
+  .task-row.is-disabled-branch .title-text {
+    text-decoration: line-through;
+    text-decoration-color: var(--color-border);
+  }
+
   .task-row:hover {
     background: var(--color-bg);
     border-color: var(--color-border-2);
@@ -247,6 +279,18 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .is-parent-path {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.85;
+  }
+
+  .is-disabled-branch {
+    color: var(--color-warn, #b45309);
   }
 
   .task-meta {

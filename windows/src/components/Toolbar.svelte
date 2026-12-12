@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Search, Plus, X } from 'lucide-svelte';
+  import { Layers, Search, Plus, X } from 'lucide-svelte';
+  import { isTauri } from '../lib/ipc';
   import { store } from '../lib/store.svelte';
 </script>
 
@@ -21,6 +22,45 @@
     <span>新建</span>
   </button>
 
+  {#if isTauri}
+    <button class="btn" title="从模板新建一棵任务树" onclick={() => (store.templateModalOpen = true)}>
+      <Layers size="15" />
+      <span>从模板新建</span>
+    </button>
+  {/if}
+
+  {#if store.view === 'today'}
+    <div class="segmented branch-toggle" role="tablist" aria-label="分支视图（列表 / 图形）">
+      <button
+        class:is-active={store.branchView === 'list'}
+        role="tab"
+        aria-selected={store.branchView === 'list'}
+        title="列表视图：扁平列出任务"
+        onclick={() => store.rememberBranchView(store.selectedTaskId, 'list')}
+      >
+        列表
+      </button>
+      <button
+        class:is-active={store.branchView === 'graph'}
+        role="tab"
+        aria-selected={store.branchView === 'graph'}
+        title="图形视图：按父子归属缩进 + 连线"
+        onclick={() => store.rememberBranchView(store.selectedTaskId, 'graph')}
+      >
+        图形
+      </button>
+    </div>
+    {#if store.showDisabledBranches}
+      <button class="branch-flag is-on" title="收起被关闭分支里的任务" onclick={() => (store.showDisabledBranches = false)}>
+        已显示关闭
+      </button>
+    {:else if store.hiddenBranchTaskCount > 0}
+      <button class="branch-flag" title="关闭的分支默认不进活动列表" onclick={() => (store.showDisabledBranches = true)}>
+        显示已关闭 {store.hiddenBranchTaskCount}
+      </button>
+    {/if}
+  {/if}
+
   <div class="segmented view-toggle" role="tablist" aria-label="视图切换">
     <button class:is-active={store.view === 'today'} role="tab" aria-selected={store.view === 'today'} onclick={() => (store.view = 'today')}>
       今天
@@ -30,6 +70,15 @@
     </button>
     <button class:is-active={store.view === 'stats'} role="tab" aria-selected={store.view === 'stats'} onclick={() => (store.view = 'stats')}>
       统计
+    </button>
+    <button
+      class:is-active={store.view === 'recurrence'}
+      role="tab"
+      aria-selected={store.view === 'recurrence'}
+      title="重演计划：管理计划、额度与执行方"
+      onclick={() => (store.view = 'recurrence')}
+    >
+      重演
     </button>
   </div>
 </div>
@@ -114,8 +163,31 @@
     color: #fff;
   }
 
-  .view-toggle {
+  .view-toggle,
+  .branch-toggle {
     flex-shrink: 0;
+  }
+
+  .branch-flag {
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .branch-flag:hover {
+    border-color: var(--color-text-3);
+    color: var(--color-text-2);
+  }
+
+  .branch-flag.is-on {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
   }
 
   @media (max-width: 1040px) {

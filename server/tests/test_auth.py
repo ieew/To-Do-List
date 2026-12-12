@@ -113,9 +113,10 @@ async def test_windows_refresh_retry_survives_restart(settings, monkeypatch) -> 
     clock = usecase.now_ms()
     monkeypatch.setattr(usecase, "now_ms", lambda: clock)
     first_app = create_app(settings)
-    async with first_app.router.lifespan_context(first_app), AsyncClient(
-        transport=ASGITransport(app=first_app), base_url="http://test"
-    ) as client:
+    async with (
+        first_app.router.lifespan_context(first_app),
+        AsyncClient(transport=ASGITransport(app=first_app), base_url="http://test") as client,
+    ):
         await register_user(client)
         login = await client.post(
             "/v1/auth/login",
@@ -137,9 +138,10 @@ async def test_windows_refresh_retry_survives_restart(settings, monkeypatch) -> 
     # 模拟首次续期已持久化，但客户端没收到响应；重启并越过原凭据到期时间。
     clock += day_ms
     restarted = create_app(settings)
-    async with restarted.router.lifespan_context(restarted), AsyncClient(
-        transport=ASGITransport(app=restarted), base_url="http://test"
-    ) as client:
+    async with (
+        restarted.router.lifespan_context(restarted),
+        AsyncClient(transport=ASGITransport(app=restarted), base_url="http://test") as client,
+    ):
         repeated = await client.post("/v1/auth/refresh", json=request)
         assert repeated.status_code == 200
         recovered = repeated.json()["tokens"]
@@ -148,7 +150,9 @@ async def test_windows_refresh_retry_survives_restart(settings, monkeypatch) -> 
         assert recovered["access_expires_at"] > clock
 
         next_request = {
-            **request, "refresh_token": recovered["refresh_token"], "retry_id": "b" * 32,
+            **request,
+            "refresh_token": recovered["refresh_token"],
+            "retry_id": "b" * 32,
         }
         assert (await client.post("/v1/auth/refresh", json=next_request)).status_code == 200
         # 旧的同一请求不能再取回已轮换的令牌，也不会吊销当前会话。

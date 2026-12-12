@@ -17,6 +17,11 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        // 调度用例会写 android.util.Log：单测里让它返回默认值，而不是把「方法未 mock」抛给人。
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -29,6 +34,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.work.runtime)
     implementation(libs.androidx.core.ktx)
+    // 前台检查绑定进程生命周期（ProcessLifecycleOwner）；版本目录里早已声明。
+    implementation(libs.androidx.lifecycle.process)
 
     implementation(libs.hilt.android)
     implementation(libs.androidx.hilt.work)
@@ -38,4 +45,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+    // 测试里直接拼 Retrofit：core:network 只把 api 接口作为 api 暴露，Retrofit 本身不传递。
+    testImplementation(libs.retrofit)
+    testImplementation(libs.okhttp)
 }

@@ -202,9 +202,7 @@ async def _guard_last_admin(conn: aiosqlite.Connection, user_id: str) -> None:
         raise AppError("last_admin")
 
 
-async def _consume_token(
-    conn: aiosqlite.Connection, digest: str, user_id: str, at: int
-) -> None:
+async def _consume_token(conn: aiosqlite.Connection, digest: str, user_id: str, at: int) -> None:
     cursor = await conn.execute(
         "SELECT user_id, expires_at, used_at FROM account_delete_tokens WHERE token_hash = ?",
         (digest,),
@@ -282,9 +280,7 @@ async def _purge_workspace(conn: aiosqlite.Connection, workspace_id: str) -> int
     return ops
 
 
-async def _purge_account(
-    conn: aiosqlite.Connection, user_id: str, at: int
-) -> dict[str, int]:
+async def _purge_account(conn: aiosqlite.Connection, user_id: str, at: int) -> dict[str, int]:
     """账号级数据：设备、令牌、应用凭证、DSH 消息与提醒投递记录。"""
     # dsh_acks.seq 外键引用 dsh_messages.seq，必须先删应答再删消息。
     await conn.execute(

@@ -5,10 +5,16 @@ import androidx.lifecycle.viewModelScope
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.data.repository.OpRepository
 import com.todo.android.core.data.repository.TaskCommands
+import com.todo.android.core.data.settings.TaskViewModes
+import com.todo.android.core.data.settings.TaskViewPreferences
 import com.todo.android.core.designsystem.TimeText
+import com.todo.android.core.domain.BranchMove
+import com.todo.android.core.domain.BranchOrdering
+import com.todo.android.core.domain.DomainError
 import com.todo.android.core.domain.SubtaskItem
 import com.todo.android.core.domain.TagItem
 import com.todo.android.core.domain.TaskItem
+import com.todo.android.core.domain.TaskParentPicker
 import com.todo.android.core.domain.TodoList
 import com.todo.android.core.domain.WorkspaceProjection
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -42,6 +48,31 @@ data class TaskDetailUiState(
     val tags: List<TagItem> = emptyList(),
     val projection: WorkspaceProjection = WorkspaceProjection.EMPTY,
     val toast: String? = null,
+    /** 父任务（直属上级）；null 表示顶层任务。 */
+    val parentTaskId: String? = null,
+    val parentTitle: String? = null,
+    /** 从根到父任务的祖先路径，用来显示「设备维护 → 准备工作」。 */
+    val parentPath: List<TaskItem> = emptyList(),
+    /** 节点自身的启停开关。 */
+    val branchEnabled: Boolean = true,
+    /** 自身与祖先合成后的有效启用状态。 */
+    val effectiveEnabled: Boolean = true,
+    /** 任务级默认视图（共享字段，可能为 null）。 */
+    val branchViewDefault: String? = null,
+    /** 本次实际使用的视图：上次使用 > 任务默认 > 全局默认。 */
+    val viewMode: String = TaskViewModes.LIST,
+    /** 直接子项进度（只统计启用的直接子项）。 */
+    val progressDone: Int = 0,
+    val progressTotal: Int = 0,
+    /** 子任务树的可绘制行（含清单步骤与完整子任务）。 */
+    val childRows: List<TaskTreeRow> = emptyList(),
+    /** 可作为父任务的任务：同工作区，排除自己与后代。 */
+    val parentCandidates: List<TaskItem> = emptyList(),
+    /** 新建模式下已选择的「所属任务」；null 表示创建顶层任务。 */
+    val newParentTaskId: String? = null,
+    val newParentTitle: String? = null,
+    /** 新建模式可选的父任务：排除关闭分支与已删除，按标题排序。 */
+    val newParentCandidates: List<TaskItem> = emptyList(),
 ) {
     val listName: String? get() = lists.firstOrNull { it.id == listId }?.name
     val categories: List<TagItem> get() = tags.filter { it.kind == "category" }
@@ -49,6 +80,12 @@ data class TaskDetailUiState(
     val selectedCategories: List<TagItem> get() = categories.filter { categoryIds.contains(it.id) }
     val selectedTags: List<TagItem> get() = userTags.filter { tagIds.contains(it.id) }
     val subtaskDone: Int get() = subtasks.count { it.done }
+
+    /** 是否还有任何下级（完整子任务或清单步骤）。 */
+    val hasChildren: Boolean get() = childRows.isNotEmpty()
+
+    /** 无启用子项时的空态：分母为 0 说明没有可统计的直接子项。 */
+    val hasEnabledChildren: Boolean get() = progressTotal > 0
 }
 
 @HiltViewModel
@@ -56,6 +93,7 @@ class TaskDetailViewModel @Inject constructor(
     private val projectionHolder: ProjectionHolder,
     private val repository: OpRepository,
     private val commands: TaskCommands,
+    private val viewPreferences: TaskViewPreferences,
 ) : ViewModel() {
     private data class Local(
         val isNew: Boolean = true,
@@ -72,6 +110,16 @@ class TaskDetailViewModel @Inject constructor(
         val toast: String? = null,
         val closed: Boolean = false,
         val bound: Boolean = false,
+        /** 本机读到的「上次在这个任务用过的视图」。 */
+        val lastUsedView: String? = null,
+        /** 个人全局默认视图。 */
+        val globalDefaultView: String? = null,
+        /** 本次会话内的临时切换（还没写进偏好前先让界面立刻跟手）。 */
+        val viewOverride: String? = null,
+        /** 已折叠的分支 ID；折叠只影响显示，不改任何数据。 */
+        val collapsed: Set<String> = emptySet(),
+        /** 新建模式：选中后新任务会挂到这个父任务下面。 */
+        val newParentTaskId: String? = null,
     )
 
     private val local = MutableStateFlow(Local())
@@ -120,6 +168,30 @@ class TaskDetailViewModel @Inject constructor(
             tags = projection.tags,
             projection = projection,
             toast = localState.toast,
+            parentTaskId = task?.parentId,
+            parentTitle = task?.parentId?.let { id -> projection.tasks.firstOrNull { it.id == id }?.title },
+            parentPath = task?.let { TaskTreeLayout.ancestorPath(it, projection.tasks) }.orEmpty(),
+            branchEnabled = task?.branchEnabled ?: true,
+            effectiveEnabled = task?.effectiveEnabled ?: true,
+            branchViewDefault = task?.branchViewDefault,
+            viewMode = TaskViewModes.normalize(localState.viewOverride)
+                ?: TaskViewModes.normalize(localState.lastUsedView)
+                ?: TaskViewModes.normalize(task?.branchViewDefault)
+                ?: TaskViewModes.normalize(localState.globalDefaultView)
+                ?: TaskViewModes.LIST,
+            progressDone = task?.progressDone ?: 0,
+            progressTotal = task?.progressTotal ?: 0,
+            childRows = task?.let { TaskTreeLayout.rows(it, projection.tasks, localState.collapsed) }.orEmpty(),
+            parentCandidates = TaskTreeLayout.parentCandidates(projection.tasks, task?.id),
+            newParentTaskId = localState.newParentTaskId,
+            newParentTitle = localState.newParentTaskId
+                ?.let { id -> projection.tasks.firstOrNull { it.id == id }?.title },
+            // 新建流程才需要候选；编辑已有任务用的是 parentCandidates（排除自己与后代）。
+            newParentCandidates = if (localState.isNew) {
+                TaskParentPicker.candidates(projection.tasks)
+            } else {
+                emptyList()
+            },
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskDetailUiState())
 
@@ -193,6 +265,14 @@ class TaskDetailViewModel @Inject constructor(
             tagIds = task.tagIds,
             bound = true,
         )
+        // 视图偏好只存本机：异步读，读完再让界面从默认视图切到「上次使用的那一种」。
+        viewModelScope.launch {
+            val accountKey = projection.currentUserId
+            val workspaceId = projection.activeWorkspaceId
+            val lastUsed = viewPreferences.lastUsed(accountKey, workspaceId, task.id)
+            val globalDefault = viewPreferences.globalDefault(accountKey)
+            local.value = local.value.copy(lastUsedView = lastUsed, globalDefaultView = globalDefault)
+        }
     }
 
     fun onTitleChange(value: String) {
@@ -280,11 +360,227 @@ class TaskDetailViewModel @Inject constructor(
         }
     }
 
+    /** 子任务树里的步骤勾选：步骤挂在 [ownerTaskId] 上（可能是更深的子任务）。 */
+    fun toggleTreeStep(ownerTaskId: String, subtask: SubtaskItem, done: Boolean) {
+        viewModelScope.launch {
+            commands.setSubtaskDone(ownerTaskId, projectionHolder.projection.value.activeWorkspaceId, subtask.id, done)
+        }
+    }
+
+    /** 子任务树里的完整子任务勾选：与列表页右滑完成走同一条 op。 */
+    fun toggleTreeTask(taskId: String, done: Boolean) {
+        viewModelScope.launch {
+            commands.setDone(taskId, projectionHolder.projection.value.activeWorkspaceId, done)
+        }
+    }
+
     fun deleteSubtask(subtask: SubtaskItem) {
         val state = local.value
         val taskId = state.taskId ?: return
         viewModelScope.launch {
             commands.deleteSubtask(taskId, projectionHolder.projection.value.activeWorkspaceId, subtask.id)
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // 子任务树：视图切换、启停、归属、提升步骤、删除分支
+    // -----------------------------------------------------------------
+
+    /**
+     * 临时切换视图：只更新个人偏好（上次使用），不改任务默认视图。
+     */
+    fun setViewMode(mode: String) {
+        val clean = TaskViewModes.normalize(mode) ?: return
+        local.value = local.value.copy(viewOverride = clean)
+        val state = local.value
+        val taskId = state.taskId ?: return
+        val projection = projectionHolder.projection.value
+        viewModelScope.launch {
+            viewPreferences.recordLastUsed(projection.currentUserId, projection.activeWorkspaceId, taskId, clean)
+            local.value = local.value.copy(lastUsedView = clean)
+        }
+    }
+
+    /** 设置/清除任务级默认视图（写共享字段 `branch_view_default`）。 */
+    fun setTaskDefaultView(view: String?) {
+        val state = local.value
+        val taskId = state.taskId ?: return
+        launchTreeCommand(
+            block = {
+                commands.setBranchViewDefault(taskId, projectionHolder.projection.value.activeWorkspaceId, view)
+            },
+            successMessage = if (view == null) "已清除默认视图" else "已保存为任务默认视图",
+        )
+    }
+
+    fun toggleCollapsed(taskId: String) {
+        val collapsed = local.value.collapsed.toMutableSet()
+        if (!collapsed.remove(taskId)) collapsed.add(taskId)
+        local.value = local.value.copy(collapsed = collapsed)
+    }
+
+    /** 关闭/恢复分支：只改节点自身开关，有效状态与进度由投影重算。 */
+    fun setBranchEnabled(enabled: Boolean) {
+        val state = local.value
+        val taskId = state.taskId ?: return
+        launchTreeCommand(
+            block = { commands.setBranchEnabled(taskId, projectionHolder.projection.value.activeWorkspaceId, enabled) },
+            successMessage = if (enabled) "已恢复该分支" else "已关闭该分支，子树退出活动列表与提醒",
+        )
+    }
+
+    /** 解除归属：只清父引用，任务 ID、清单、日期与历史都保留。 */
+    fun detachFromParent() {
+        val state = local.value
+        val taskId = state.taskId ?: return
+        launchTreeCommand(
+            block = { commands.setParent(taskId, projectionHolder.projection.value.activeWorkspaceId, null) },
+            successMessage = "已解除归属",
+        )
+    }
+
+    /** 绑定到另一个任务（只能同工作区，且不能是自己或后代）。 */
+    fun attachToParent(parentTaskId: String) {
+        val state = local.value
+        val taskId = state.taskId ?: return
+        launchTreeCommand(
+            block = { commands.setParent(taskId, projectionHolder.projection.value.activeWorkspaceId, parentTaskId) },
+            successMessage = "已设置所属任务",
+        )
+    }
+
+    /** 把清单步骤提升为完整子任务（单事务：建任务 + 移除步骤）。 */
+    fun promoteSubtask(subtask: SubtaskItem) {
+        val state = local.value
+        val taskId = state.taskId ?: return
+        launchTreeCommand(
+            block = { commands.promoteSubtask(taskId, projectionHolder.projection.value.activeWorkspaceId, subtask.id) },
+            successMessage = "已提升为完整子任务",
+        )
+    }
+
+    /** 新建完整子任务：创建即挂载，与父任务同清单、排在直接子项末尾。 */
+    fun addChildTask(title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        val state = local.value
+        val taskId = state.taskId
+        val projection = projectionHolder.projection.value
+        val workspaceId = projection.activeWorkspaceId
+        if (state.isNew || taskId == null) {
+            showToast("请先保存任务再添加子任务")
+            return
+        }
+        val parent = projection.tasks.firstOrNull { it.id == taskId } ?: return
+        val position = TaskTreeLayout.nextPosition(parent, projection.tasks)
+        launchTreeCommand(
+            block = {
+                commands.createTask(
+                    workspaceId = workspaceId,
+                    listId = parent.listId,
+                    title = trimmed,
+                    startAtIso = parent.startAt ?: TimeText.isoNow(),
+                    dueAtIso = parent.dueAt ?: TimeText.isoAfterDays(7),
+                    priority = parent.priority,
+                    categoryIds = parent.categoryIds,
+                    parentTaskId = taskId,
+                    branchOrder = position,
+                )
+            },
+            successMessage = "已添加完整子任务",
+        )
+    }
+
+    /**
+     * 调整同一父任务下的子项顺序（置顶 / 上移 / 下移 / 置底）。
+     *
+     * 只写顺序字段；[expectedSiblings] 用提交时的投影算出来，另一端改动了结构时
+     * 命令会报结构冲突，而不是按过期顺序移动。
+     */
+    fun moveChild(parentTaskId: String, childKey: String, move: BranchMove) {
+        val projection = projectionHolder.projection.value
+        val parent = projection.tasks.firstOrNull { it.id == parentTaskId } ?: return
+        val expected = BranchOrdering.directChildren(parent, projection.tasks).map { it.key }
+        if (expected.size < 2) return
+        launchTreeCommand(
+            block = {
+                commands.moveBranchChild(
+                    parentTaskId = parentTaskId,
+                    workspaceId = projection.activeWorkspaceId,
+                    childKey = childKey,
+                    move = move,
+                    expectedSiblings = expected,
+                )
+            },
+        )
+    }
+
+    /**
+     * 拖拽排序：把子项直接放到同一父任务下的全序第 [targetIndex] 位。
+     *
+     * 与菜单里的「置顶 / 上移 / 下移 / 置底」走同一条命令（`moveBranchChild` 的下标重载）：
+     * 一次拖拽只写一批 op；`expectedSiblings` 取松手瞬间的投影，另一端改过结构时
+     * 命令报结构冲突，而不是按过期顺序移动。
+     */
+    fun moveChildTo(parentTaskId: String, childKey: String, targetIndex: Int) {
+        val projection = projectionHolder.projection.value
+        val parent = projection.tasks.firstOrNull { it.id == parentTaskId } ?: return
+        val children = BranchOrdering.directChildren(parent, projection.tasks)
+        val current = children.indexOfFirst { it.key == childKey }
+        if (current < 0) return
+        if (targetIndex.coerceIn(0, children.lastIndex) == current) return
+        val expected = children.map { it.key }
+        launchTreeCommand(
+            block = {
+                commands.moveBranchChild(
+                    parentTaskId = parentTaskId,
+                    workspaceId = projection.activeWorkspaceId,
+                    childKey = childKey,
+                    targetIndex = targetIndex,
+                    expectedSiblings = expected,
+                )
+            },
+        )
+    }
+
+    /** 删除分支：两种模式都必须由界面显式确认（见详情页的删除弹窗）。 */
+    fun deleteBranch(mode: TaskCommands.BranchDeleteMode) {
+        val state = local.value
+        val taskId = state.taskId ?: return
+        val projection = projectionHolder.projection.value
+        // 提交时的直属子任务集合：与投影不一致时命令会报结构冲突，而不是删错子树。
+        val expectedChildren = projection.tasks.filter { it.parentId == taskId }.map { it.id }.toSet()
+        launchTreeCommand(
+            block = {
+                commands.deleteBranch(
+                    taskId,
+                    projection.activeWorkspaceId,
+                    mode,
+                    expectedChildren,
+                )
+            },
+            onSuccess = { close() },
+        )
+    }
+
+    /**
+     * 树命令的统一出口：领域错误与参数错误都转成可读提示，不吞异常也不崩页面。
+     */
+    private fun launchTreeCommand(
+        block: suspend () -> Unit,
+        successMessage: String? = null,
+        onSuccess: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            try {
+                block()
+                successMessage?.let { showToast(it) }
+                onSuccess()
+            } catch (error: DomainError) {
+                showToast(error.message ?: "操作失败")
+            } catch (error: IllegalArgumentException) {
+                showToast(error.message ?: "操作失败")
+            }
         }
     }
 
@@ -316,7 +612,17 @@ class TaskDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             if (state.isNew) {
-                val listId = projection.taskListId(state.listId)
+                // 选了「所属任务」时：跟随父任务的清单（列表页按清单分页，
+                // 跨清单会让子任务出现在看不见父任务的那一页），并排到子项末尾。
+                val parent = state.newParentTaskId?.let { id ->
+                    projection.tasks.firstOrNull { it.id == id }
+                }
+                if (state.newParentTaskId != null && parent == null) {
+                    // 候选列表可能已经过期（另一台设备删了父任务）。
+                    showToast("所属任务已不存在，请重新选择")
+                    return@launch
+                }
+                val listId = parent?.listId ?: projection.taskListId(state.listId)
                 if (listId == null) {
                     showToast("请先创建清单")
                     return@launch
@@ -330,9 +636,15 @@ class TaskDetailViewModel @Inject constructor(
                         dueAtIso = state.dueAt ?: TimeText.isoAfterDays(7),
                         priority = state.priority,
                         remindAtIso = state.remindAt,
-                        categoryIds = state.categoryIds.filter { id -> projection.taskLists.any { it.id == id } }
-                            .ifEmpty { listOf(listId) },
+                        categoryIds = if (parent != null) {
+                            listOf(parent.listId)
+                        } else {
+                            state.categoryIds.filter { id -> projection.taskLists.any { it.id == id } }
+                                .ifEmpty { listOf(listId) }
+                        },
                         tagIds = state.tagIds.filter { projection.tagById(it)?.kind == "tag" },
+                        parentTaskId = parent?.id,
+                        branchOrder = parent?.let { TaskParentPicker.branchOrderFor(it, projection.tasks) },
                     )
                 } catch (e: IllegalArgumentException) {
                     showToast(e.message ?: "任务创建失败")
@@ -378,21 +690,26 @@ class TaskDetailViewModel @Inject constructor(
         }
     }
 
-    fun delete() {
-        val state = local.value
-        val taskId = state.taskId ?: return
-        viewModelScope.launch {
-            commands.updateField(taskId, projectionHolder.projection.value.activeWorkspaceId, "__deleted", JsonPrimitive(true))
-            close()
-        }
-    }
-
     fun cancel() {
         close()
     }
 
     fun showToast(message: String?) {
         local.value = local.value.copy(toast = message)
+    }
+
+    /**
+     * 新建模式下选择「所属任务」；传 null 表示恢复为顶层任务。
+     *
+     * 只改本地草稿，保存时才写 op：创建即挂载（`parent_task_id` 与第一个
+     * `branch_order` 在同一次提交里写出），不会出现「先建成孤儿再挂载」的中间态。
+     */
+    fun pickNewParentTask(parentTaskId: String?) {
+        val current = local.value
+        if (!current.isNew) return
+        local.value = current.copy(
+            newParentTaskId = parentTaskId?.takeIf { it.isNotBlank() },
+        )
     }
 
     private fun close() {

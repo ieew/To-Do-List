@@ -8,6 +8,7 @@ import com.todo.android.core.data.db.TodoDatabase
 import com.todo.android.core.data.repository.BackupRequiredException
 import com.todo.android.core.data.repository.OpRepositoryImpl
 import com.todo.android.core.data.repository.PulledOp
+import com.todo.android.core.data.repository.PulledOpGroup
 import com.todo.android.core.data.repository.ReauthCloudLocalChangedException
 import com.todo.android.core.data.repository.ReauthCloudLocalSnapshot
 import com.todo.android.core.data.repository.ReauthReceipt
@@ -347,6 +348,105 @@ class OpRepositoryTest {
         assertEquals(2L, repository.syncCursor())
         assertEquals(null, repository.reauthCloudToken())
     }
+
+    @Test
+    fun `完整原子组整组落库并推进游标`() = runBlocking {
+        val result = repository.applyPulled(
+            listOf(pulled(1), pulled(2), pulled(3)),
+            nextSeq = 3,
+            serverHlc = null,
+            groups = listOf(group(1, 3)),
+        )
+
+        assertEquals(3, result.applied)
+        assertEquals(3L, repository.syncCursor())
+        assertEquals(listOf("op-1", "op-2", "op-3"), repository.loadAllOps().map { it.opId }.sorted())
+        assertEquals(listOf("g-1"), result.installedGroups.map { it.groupId })
+        assertTrue(result.incompleteGroups.isEmpty())
+    }
+
+    @Test
+    fun `组内缺一条时整组不落库且游标不前进`() = runBlocking {
+        val result = repository.applyPulled(
+            listOf(pulled(1), pulled(3)),
+            nextSeq = 3,
+            serverHlc = null,
+            groups = listOf(group(1, 3)),
+        )
+
+        assertEquals(0, result.applied)
+        assertEquals(0L, repository.syncCursor())
+        assertTrue("组内任何一条都不许落库", repository.loadAllOps().isEmpty())
+        assertEquals(listOf("g-1"), result.incompleteGroups.map { it.groupId })
+    }
+
+    @Test
+    fun `重复拉取同一完整组幂等`() = runBlocking {
+        val ops = listOf(pulled(1), pulled(2), pulled(3))
+        val groups = listOf(group(1, 3))
+
+        repository.applyPulled(ops, nextSeq = 3, serverHlc = null, groups = groups)
+        val second = repository.applyPulled(ops, nextSeq = 3, serverHlc = null, groups = groups)
+
+        assertEquals("本地已有同一 op_id，重复投递不应重复写入", 0, second.applied)
+        assertEquals(3, repository.loadAllOps().size)
+        assertEquals(3L, repository.syncCursor())
+    }
+
+    @Test
+    fun `混合页里普通 op 与完整组同批落库`() = runBlocking {
+        val result = repository.applyPulled(
+            listOf(pulled(1), pulled(2), pulled(3), pulled(4)),
+            nextSeq = 4,
+            serverHlc = null,
+            groups = listOf(group(2, 4)),
+        )
+
+        assertEquals(4, result.applied)
+        assertEquals(4L, repository.syncCursor())
+        assertEquals(
+            listOf("op-1", "op-2", "op-3", "op-4"),
+            repository.loadAllOps().map { it.opId }.sorted(),
+        )
+    }
+
+    @Test
+    fun `旧服务端不返回 groups 时行为不变`() = runBlocking {
+        val result = repository.applyPulled(listOf(pulled(5), pulled(6)), nextSeq = 6, serverHlc = null)
+
+        assertEquals(2, result.applied)
+        assertEquals(6L, repository.syncCursor())
+        assertTrue(result.installedGroups.isEmpty())
+        assertTrue(result.incompleteGroups.isEmpty())
+    }
+
+    @Test
+    fun `不完整组之前的安全前缀照常落库且游标不越过组`() = runBlocking {
+        val result = repository.applyPulled(
+            listOf(pulled(1), pulled(2), pulled(3), pulled(5)),
+            nextSeq = 5,
+            serverHlc = null,
+            groups = listOf(group(2, 5)),
+        )
+
+        assertEquals(1, result.applied)
+        assertEquals(1L, repository.syncCursor())
+        assertEquals(listOf("op-1"), repository.loadAllOps().map { it.opId })
+    }
+
+    private fun pulled(seq: Long): PulledOp = PulledOp(
+        op = op("op-$seq", Hlc(seq, 0, "srv"), Fields.TITLE, "v-$seq"),
+        seq = seq,
+    )
+
+    private fun group(start: Long, end: Long): PulledOpGroup = PulledOpGroup(
+        groupId = "g-$start",
+        workspaceId = "ws-1",
+        kind = "task_tree",
+        startSeq = start,
+        endSeq = end,
+        opCount = (end - start + 1).toInt(),
+    )
 
     private fun op(
         opId: String,

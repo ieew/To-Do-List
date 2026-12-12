@@ -8,10 +8,12 @@ from typing import Any
 
 from app.core_domain.op import Op
 from app.core_domain.reducer import State
+from app.core_domain.tree import build_task_tree
 
 
 def iso_from_ms(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000).astimezone().isoformat(timespec="seconds")
+
 
 # 「失去全部分类」任务的兜底容器：每个工作区一个，按需创建，不预置进种子。
 # 三端必须一致（Windows core_domain.rs / 安卓 Projection.kt）。
@@ -21,14 +23,18 @@ LEGACY_ALL_ID = "all"
 FALLBACK_LIST_NAME = "全部"
 FALLBACK_LIST_COLOR = "#64748B"
 
+
 def is_smart_list(list_id: str) -> bool:
     return list_id == "today" or list_id.endswith("-today")
+
 
 def all_list_id(workspace_id: str) -> str:
     return f"{workspace_id}-all"
 
+
 def is_fallback_list(list_id: str, workspace_id: str) -> bool:
     return list_id == all_list_id(workspace_id) or list_id == LEGACY_ALL_ID
+
 
 def workspace_role(state: State, workspace_id: str, user_id: str) -> str | None:
     membership_id = f"{workspace_id}:{user_id}"
@@ -36,10 +42,12 @@ def workspace_role(state: State, workspace_id: str, user_id: str) -> str | None:
         return None
     return state.text("membership", membership_id, "__role")
 
+
 def build_projection(ops: Iterable[Op], workspace_id: str, current_user_id: str) -> dict[str, Any]:
     state = State()
     state.apply_all(ops)
     return project_state(state, workspace_id, current_user_id)
+
 
 def project_state(state: State, workspace_id: str, current_user_id: str) -> dict[str, Any]:
     lists, list_workspace = _project_lists(state, workspace_id)
@@ -53,6 +61,7 @@ def project_state(state: State, workspace_id: str, current_user_id: str) -> dict
         "members": members,
         "tasks": tasks,
     }
+
 
 def _project_lists(state: State, workspace_id: str) -> tuple[list[dict[str, Any]], dict[str, str]]:
     lists: list[dict[str, Any]] = []
@@ -76,6 +85,7 @@ def _project_lists(state: State, workspace_id: str) -> tuple[list[dict[str, Any]
         )
     lists.sort(key=lambda item: (item["order"], item["id"]))
     return lists, list_workspace
+
 
 def _project_tags(
     state: State, workspace_id: str, lists: list[dict[str, Any]]
@@ -136,6 +146,7 @@ def _project_tags(
     )
     return tags
 
+
 def _project_members(state: State, workspace_id: str, current_user_id: str) -> list[dict[str, Any]]:
     members: list[dict[str, Any]] = []
     for entity_id in state.entities("membership"):
@@ -171,13 +182,41 @@ def _project_members(state: State, workspace_id: str, current_user_id: str) -> l
     )
     return members
 
+
+def _task_workspace_of(
+    state: State, task_id: str, list_workspace: dict[str, str], workspace_id: str
+) -> str | None:
+    """任务归属工作区：先看分类标签，再看清单，最后兼容兜底清单。"""
+    for tag_id in state.elements("task", task_id, "__tag"):
+        owner = list_workspace.get(tag_id)
+        if owner is not None:
+            return owner
+    list_id = state.text("task", task_id, "list_id") or ""
+    owner = list_workspace.get(list_id)
+    if owner is not None:
+        return owner
+    if is_fallback_list(list_id, workspace_id):
+        return workspace_id
+    if list_id.endswith("-all"):
+        return list_id[: -len("-all")]
+    return None
+
+
 def _project_tasks(
     state: State, workspace_id: str, list_workspace: dict[str, str]
 ) -> list[dict[str, Any]]:
     tasks: list[dict[str, Any]] = []
-    for task_id in state.entities("task"):
-        if state.deleted("task", task_id):
-            continue
+    alive_ids = [tid for tid in state.entities("task") if not state.deleted("task", tid)]
+    # 树投影必须先于「今天」过滤、已完成截断与分页，且覆盖所有存活任务。
+    tree = build_task_tree(
+        state,
+        task_ids=alive_ids,
+        task_workspace={
+            tid: _task_workspace_of(state, tid, list_workspace, workspace_id) for tid in alive_ids
+        },
+        workspace_id=workspace_id,
+    )
+    for task_id in alive_ids:
         list_id = state.text("task", task_id, "list_id") or ""
         tag_elements = state.elements("task", task_id, "__tag")
         category_ids = [
@@ -214,6 +253,7 @@ def _project_tasks(
             status_ms = state.field_physical_ms("task", task_id, "status")
             completed_at = iso_from_ms(status_ms or 0)
 
+        info = tree[task_id]
         tasks.append(
             {
                 "id": task_id,
@@ -233,6 +273,17 @@ def _project_tasks(
                 "completed_at": completed_at,
                 "order": state.number("task", task_id, "order", 0.0),
                 "model": meta.model if meta else None,
+                "parent_task_id": state.text("task", task_id, "parent_task_id"),
+                "parent_id": info.parent_id,
+                "parent_status": info.parent_status,
+                "branch_enabled": info.branch_enabled,
+                "effective_enabled": info.effective_enabled,
+                "branch_order": info.branch_order,
+                "branch_view_default": state.text("task", task_id, "branch_view_default"),
+                "assignee_id": state.text("task", task_id, "assignee_id"),
+                "recurrence_run_id": state.text("task", task_id, "recurrence_run_id"),
+                "progress_done": info.progress_done,
+                "progress_total": info.progress_total,
             }
         )
 

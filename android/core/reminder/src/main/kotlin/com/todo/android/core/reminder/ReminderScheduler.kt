@@ -13,7 +13,6 @@ import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.data.db.TaskLocalDao
 import com.todo.android.core.data.db.TaskLocalEntity
 import com.todo.android.core.data.settings.SettingsStore
-import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.dsh.DshManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
@@ -34,58 +33,67 @@ class ReminderScheduler @Inject constructor(
     /**
      * 重建全部提醒。已过点但从未发出过的提醒会在窗口期内补发一条，
      * 超过窗口则只静默记账，避免恢复时一次性炸屏。
+     *
+     * 候选与投递都由 [ReminderPlanner] 从「任务自身开关 + 祖先开关」派生的有效状态
+     * 决定：关闭的分支既不预约也不补发，并且会取消已经排上的闹钟；恢复后按原有
+     * 补发窗口与去重账本处理，不改 `remind_at`，也不抹掉已发送记录。
      */
     suspend fun rescheduleAll(nowMs: Long = System.currentTimeMillis()): Int {
         val settings = settingsStore.current()
         val projection = projectionHolder.projection.value
-        if (!settings.notifications) {
-            cancelAll(projection.tasks)
-            return 0
+        val local = taskLocalDao.all().associate { row ->
+            row.taskId to LocalReminderState(lastFiredAt = row.lastFiredAt, snoozeUntil = row.snoozeUntil)
         }
-        val local = taskLocalDao.all().associateBy { it.taskId }
-        val canNotify = canPostNotifications()
-        val inDnd = settings.dndEnabled && isInDnd(nowMs, settings.dndStart, settings.dndEnd)
         // 提前 N 分钟：真实响铃时刻 = remind_at - lead，幂等键仍是 remind_at。
         val leadMs = settings.reminderLead.coerceIn(0, 1440) * 60_000L
+        val plan = ReminderPlanner.plan(
+            tasks = projection.tasks,
+            local = local,
+            nowMs = nowMs,
+            leadMs = leadMs,
+            catchUpWindowMs = CATCH_UP_WINDOW_MS,
+            notificationsEnabled = settings.notifications,
+            canNotify = canPostNotifications(),
+            inDnd = settings.dndEnabled && isInDnd(nowMs, settings.dndStart, settings.dndEnd),
+        )
         var scheduled = 0
-        projection.tasks.forEach { task ->
-            if (task.done) return@forEach
-            val remindAt = task.remindAtMs ?: return@forEach
-            val row = local[task.id]
-            val fired = row?.lastFiredAt
-
-            // 稍后提醒：优先按 snooze_until 重新排队，不受 last_fired_at 影响。
-            val snoozeUntil = row?.snoozeUntil
-            if (snoozeUntil != null && snoozeUntil > nowMs) {
-                schedule(task.id, task.title, snoozeUntil, remindAt, settings.exactAlarm)
-                scheduled++
-                return@forEach
-            }
-
-            if (fired != null && fired >= remindAt) return@forEach
-            val fireAt = remindAt - leadMs
-            if (fireAt > nowMs) {
-                schedule(task.id, task.title, fireAt, remindAt, settings.exactAlarm)
-                scheduled++
-                return@forEach
-            }
-            val lateBy = nowMs - fireAt
-            if (lateBy <= CATCH_UP_WINDOW_MS && canNotify && !inDnd) {
-                // 先认领，抢不到说明输入法已经弹过 / 另一路径已处理。
-                val claimed = dsh.claimReminder(projection.activeWorkspaceId, task.id, remindAt, "app")
-                if (claimed) {
-                    // 部分 ROM 会直接抛 SecurityException，不影响记账。
-                    runCatching {
-                        notifier.notifyReminder(
-                            taskId = task.id,
-                            title = task.title,
-                            catchUp = true,
-                            overdueLabel = notifier.overdueLabel(lateBy),
-                        )
-                    }
+        plan.entries.forEach { entry ->
+            when (val decision = entry.decision) {
+                is ReminderDecision.Schedule -> {
+                    schedule(entry.taskId, entry.title, decision.fireAtMs, decision.remindAtMs, settings.exactAlarm)
+                    scheduled++
                 }
+
+                is ReminderDecision.CatchUp -> {
+                    // 先认领，抢不到说明输入法已经弹过 / 另一路径已处理。
+                    val claimed = dsh.claimReminder(
+                        projection.activeWorkspaceId,
+                        entry.taskId,
+                        decision.remindAtMs,
+                        "app",
+                    )
+                    if (claimed) {
+                        val lateBy = nowMs - (decision.remindAtMs - leadMs)
+                        // 部分 ROM 会直接抛 SecurityException，不影响记账。
+                        runCatching {
+                            notifier.notifyReminder(
+                                taskId = entry.taskId,
+                                title = entry.title,
+                                catchUp = true,
+                                overdueLabel = notifier.overdueLabel(lateBy),
+                            )
+                        }
+                    }
+                    markFired(entry.taskId, decision.remindAtMs)
+                }
+
+                is ReminderDecision.MarkFired -> markFired(entry.taskId, decision.remindAtMs)
+
+                // 分支关闭 / 已完成 / 通知总开关关闭：清掉可能已经排上的闹钟。
+                is ReminderDecision.Cancel -> cancel(entry.taskId, decision.remindAtMs)
+
+                ReminderDecision.Skip -> Unit
             }
-            markFired(task.id, remindAt)
         }
         return scheduled
     }
@@ -145,15 +153,6 @@ class ReminderScheduler @Inject constructor(
 
     fun cancel(taskId: String, remindAtMs: Long) {
         context.getSystemService(AlarmManager::class.java)?.cancel(pendingIntent(taskId, "", remindAtMs))
-    }
-
-    /** PendingIntent 的 data URI 带 remindAt，取消失败往往是因为没带上真实时间。 */
-    fun cancelAll(tasks: List<TaskItem>) {
-        val manager = context.getSystemService(AlarmManager::class.java) ?: return
-        tasks.forEach { task ->
-            val remindAt = task.remindAtMs ?: return@forEach
-            manager.cancel(pendingIntent(task.id, task.title, remindAt))
-        }
     }
 
     fun canScheduleExact(): Boolean {

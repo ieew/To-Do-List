@@ -121,6 +121,20 @@ class MergeState private constructor() {
     internal fun fieldHlc(entityType: EntityType, entityId: String, field: String): Hlc? =
         fields[FieldKey(entityType, entityId, field)]?.hlc
 
+    /**
+     * 胜出单元格的完整写入键 `(physicalMs, counter, nodeId, opId)`；字段缺失返回 null。
+     *
+     * 树投影需要它做确定性平局裁决，普通投影只用读值不用键。
+     */
+    internal fun fieldWriteKey(
+        entityType: EntityType,
+        entityId: String,
+        field: String,
+    ): FieldWriteKey? =
+        fields[FieldKey(entityType, entityId, field)]?.let { cell ->
+            FieldWriteKey(cell.hlc.physicalMs, cell.hlc.counter, cell.hlc.nodeId, cell.opId)
+        }
+
     /** 集合存活元素，按元素 id 排序保证投影确定性。 */
     internal fun elements(entityType: EntityType, entityId: String, field: String): List<String> =
         collections[FieldKey(entityType, entityId, field)]
@@ -144,5 +158,27 @@ class MergeState private constructor() {
             ops.sorted().forEach(state::apply)
             return state
         }
+    }
+}
+
+/**
+ * 字段级 LWW 胜出单元格的写入键：`(physicalMs, counter, nodeId, opId)`。
+ *
+ * 与四端一致的 op 全序同构：并发成环时丢弃父字段写入键最小的边，平局再以子任务 ID 收尾。
+ */
+internal data class FieldWriteKey(
+    val physicalMs: Long,
+    val counter: Long,
+    val nodeId: String,
+    val opId: String,
+) : Comparable<FieldWriteKey> {
+    override fun compareTo(other: FieldWriteKey): Int {
+        val byPhysical = physicalMs.compareTo(other.physicalMs)
+        if (byPhysical != 0) return byPhysical
+        val byCounter = counter.compareTo(other.counter)
+        if (byCounter != 0) return byCounter
+        val byNode = nodeId.compareTo(other.nodeId)
+        if (byNode != 0) return byNode
+        return opId.compareTo(other.opId)
     }
 }

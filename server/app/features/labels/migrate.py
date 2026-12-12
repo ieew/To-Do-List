@@ -78,14 +78,10 @@ def plan_migration(state: State, workspace_id: str) -> list[dict[str, Any]]:
         tasks[task_id] = {
             "list_id": list_id,
             "categories": [
-                tag_id
-                for tag_id in state.elements("task", task_id, "__tag")
-                if tag_id in lists
+                tag_id for tag_id in state.elements("task", task_id, "__tag") if tag_id in lists
             ],
             "tags": [
-                tag_id
-                for tag_id in state.elements("task", task_id, "__tag")
-                if tag_id not in lists
+                tag_id for tag_id in state.elements("task", task_id, "__tag") if tag_id not in lists
             ],
         }
 
@@ -202,9 +198,7 @@ async def migrate_legacy_labels(services: Any) -> int:
 
             count = await services.writer.submit(txn)
             migrated += 1
-            logger.info(
-                "分类/标签合并迁移完成：workspace=%s，追加 %s 条 op", workspace_id, count
-            )
+            logger.info("分类/标签合并迁移完成：workspace=%s，追加 %s 条 op", workspace_id, count)
         except Exception:  # noqa: BLE001 - 迁移失败不应阻止服务启动
             logger.exception("分类/标签合并迁移失败：workspace=%s", workspace_id)
     return migrated

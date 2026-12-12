@@ -104,6 +104,8 @@ class DshReminderBridge @Inject constructor(
             ?: task?.title
             ?: return "skipped"
         if (task?.done == true) return "skipped"
+        // 分支关闭（自身或任一祖先）：降级通道同样不弹，也不写本地「已触发」记录。
+        if (task != null && !task.effectiveEnabled) return "skipped"
 
         if (dsh.isImeModeActive()) delay(PRIMARY_GRACE_MS)
         val claimed = if (remindAt > 0) {

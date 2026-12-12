@@ -222,3 +222,33 @@ test('分类与用户标签分组：分类由清单派生，标签只留 kind=ta
   assert.deepEqual(store.userTags.map((t) => t.id), ['urgent', 'later']);
   assert.deepEqual(store.sidebarTags.map((t) => t.id), ['later']);
 });
+
+test('moveBranchChild：浏览器演示模式按目标下标等距重写父内顺序', async () => {
+  store.tasks = [
+    task({
+      id: 'p',
+      subtasks: [
+        { id: 's1', text: '步骤一', done: false },
+        { id: 's2', text: '步骤二', done: false }
+      ]
+    }),
+    task({ id: 'c1', parent_id: 'p', branch_order: 0 }),
+    task({ id: 'c2', parent_id: 'p', branch_order: 1 })
+  ];
+
+  await store.moveBranchChild('p', 's2', 0);
+
+  assert.deepEqual(
+    store.branchChildrenOf('p').map((row) => row.id),
+    ['s2', 's1', 'c1', 'c2'],
+    '清单步骤可以排到完整子任务之前'
+  );
+  // 等距重写：步骤写 order，完整子任务写 branch_order，两者共用一条序列。
+  const parent = store.taskById('p');
+  assert.deepEqual(
+    parent.subtasks.map((step) => step.order),
+    [1, 0]
+  );
+  assert.equal(store.taskById('c1').branch_order, 2);
+  assert.equal(store.taskById('c2').branch_order, 3);
+});

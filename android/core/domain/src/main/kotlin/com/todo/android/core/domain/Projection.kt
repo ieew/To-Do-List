@@ -1,5 +1,8 @@
 package com.todo.android.core.domain
 
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+
 /**
  * 投影 DTO。字段与服务端 `/v1/history/snapshot` 的 `projection` 对齐，
  * 时间以毫秒时间戳暴露（领域层不读时钟、不做时区格式化，格式化交给 feature 层）。
@@ -33,8 +36,67 @@ data class TaskItem(
     val completedAtMs: Long?,
     val order: Double,
     val model: String?,
+    /** 原始父引用（`parent_task_id` 的 LWW 胜出值）；投影从不改写它。 */
+    val parentTaskId: String? = null,
+    /** 树投影后的有效父任务 ID；父边无效或成环被丢边时为 null。 */
+    val parentId: String? = null,
+    /** 父边派生状态；null 表示没有父引用，其余取值见 [ParentStatus]。 */
+    val parentStatus: String? = null,
+    /** 节点自身启停开关，缺省为启用。 */
+    val branchEnabled: Boolean = true,
+    /** 自身开关与全部祖先开关的合成结果；根节点只看自身。 */
+    val effectiveEnabled: Boolean = true,
+    /** 分支排序键，缺省回退到任务的 `order`。 */
+    val branchOrder: Double = 0.0,
+    /** 分支默认查看方式；null 表示未设置。 */
+    val branchViewDefault: String? = null,
+    /** 负责人用户 ID；null 表示未指派。 */
+    val assigneeId: String? = null,
+    /** 重演轮次 ID；null 表示非重演产物。 */
+    val recurrenceRunId: String? = null,
+    /** 直接子项进度：完成数（只统计启用的直接子项）。 */
+    val progressDone: Int = 0,
+    /** 直接子项进度：总数（关闭的完整子任务不进分母）。 */
+    val progressTotal: Int = 0,
 ) {
     val done: Boolean get() = status == "done"
+}
+
+/**
+ * 单个任务在树投影中的派生信息。
+ *
+ * 与 `server/app/core_domain/tree.py::TreeInfo` 逐字段对应；`parentStatus` 为 null
+ * 表示没有父引用，其余取值见 [ParentStatus]。
+ */
+data class TreeInfo(
+    val parentId: String?,
+    val parentStatus: String?,
+    val branchEnabled: Boolean,
+    val effectiveEnabled: Boolean,
+    val branchOrder: Double,
+    val progressDone: Int,
+    val progressTotal: Int,
+)
+
+/** 父边派生状态：投影期判定并记录，绝不回写解绑 op。 */
+object ParentStatus {
+    /** 父边有效。 */
+    const val OK = "ok"
+
+    /** 父引用指向自身。 */
+    const val SELF = "self"
+
+    /** 父任务不在存活集合中，且归属同一工作区。 */
+    const val MISSING = "missing"
+
+    /** 父任务实体已 `__deleted`。 */
+    const val TOMBSTONED = "tombstoned"
+
+    /** 父任务属于其他工作区。 */
+    const val CROSS_WORKSPACE = "cross_workspace"
+
+    /** 组合成环时按父字段写入键最小者丢弃的边。 */
+    const val CYCLE = "cycle"
 }
 
 data class TodoList(
@@ -134,6 +196,9 @@ object TodoListIds {
     /** 历史 Windows 前端用过的全局写法；读侧识别为兜底，新数据不再写入。 */
     const val LEGACY_ALL = "all"
 
+    /** 兜底清单的 id 后缀：`<workspaceId>-all`。 */
+    const val ALL_SUFFIX = "-all"
+
     /** 兜底清单的展示名与颜色：客户端统一显示为「全部」分类。 */
     const val FALLBACK_NAME = "全部"
     const val FALLBACK_COLOR = "#64748B"
@@ -141,7 +206,7 @@ object TodoListIds {
     fun today(workspaceId: String): String = "$workspaceId-today"
 
     /** 每个工作区一个兜底清单，避免多工作区间互相干扰。 */
-    fun all(workspaceId: String): String = "$workspaceId-all"
+    fun all(workspaceId: String): String = workspaceId + ALL_SUFFIX
 
     fun isFallback(listId: String?, workspaceId: String): Boolean =
         listId != null && (listId == all(workspaceId) || listId == LEGACY_ALL)
@@ -307,9 +372,17 @@ object Projection {
         state: MergeState,
         activeWorkspaceId: String,
         listWorkspace: Map<String, String>,
-    ): List<TaskItem> =
-        state.entitiesOf(EntityType.TASK)
+    ): List<TaskItem> {
+        // 树投影必须先于任何日期过滤、完成态截断与分页，并覆盖全部存活任务：
+        // 父引用可能指向其他工作区或墓碑任务，判定需要完整集合。
+        val aliveIds = state.entitiesOf(EntityType.TASK)
             .filterNot { state.deleted(EntityType.TASK, it) }
+        val taskWorkspace = aliveIds.associateWith { id ->
+            taskWorkspaceOf(state, id, listWorkspace, activeWorkspaceId)
+        }
+        val tree = buildTaskTree(state, aliveIds, taskWorkspace, activeWorkspaceId)
+
+        return aliveIds
             .mapNotNull { id ->
                 val listId = state.text(EntityType.TASK, id, Fields.LIST_ID).orEmpty()
                 val linkIds = state.elements(EntityType.TASK, id, Fields.TAG)
@@ -323,6 +396,7 @@ object Projection {
                 val tagIds = linkIds.filter { it !in listWorkspace }
 
                 val meta = state.metaOf(EntityType.TASK, id)
+                val info = tree.getValue(id)
                 val status = state.text(EntityType.TASK, id, Fields.STATUS) ?: "todo"
                 val statusMs = state.fieldHlc(EntityType.TASK, id, Fields.STATUS)?.physicalMs
 
@@ -357,6 +431,17 @@ object Projection {
                     completedAtMs = if (status == "done") statusMs else null,
                     order = state.number(EntityType.TASK, id, Fields.ORDER, 0.0),
                     model = meta?.model,
+                    parentTaskId = state.text(EntityType.TASK, id, Fields.PARENT_TASK_ID),
+                    parentId = info.parentId,
+                    parentStatus = info.parentStatus,
+                    branchEnabled = info.branchEnabled,
+                    effectiveEnabled = info.effectiveEnabled,
+                    branchOrder = info.branchOrder,
+                    branchViewDefault = state.text(EntityType.TASK, id, Fields.BRANCH_VIEW_DEFAULT),
+                    assigneeId = state.text(EntityType.TASK, id, Fields.ASSIGNEE_ID),
+                    recurrenceRunId = state.text(EntityType.TASK, id, Fields.RECURRENCE_RUN_ID),
+                    progressDone = info.progressDone,
+                    progressTotal = info.progressTotal,
                 )
             }
             .sortedWith(
@@ -366,4 +451,188 @@ object Projection {
                     { it.id },
                 ),
             )
+    }
+
+    /**
+     * 确定性任务树投影：父边过滤、查环裁决、有效启用与直接子项进度。
+     *
+     * 与 `server/app/core_domain/tree.py::build_task_tree` 逐条对齐，纯函数、不读时钟。
+     * 父边来自任务自己的 `parent_task_id` 字段（字段级 LWW 胜出值）；无效边只在投影期
+     * 记录派生原因，不回头追加解绑 op。
+     *
+     * @param taskIds 全部存活任务 ID；必须覆盖日期、完成态与分页过滤之前的完整集合。
+     * @param taskWorkspace 任务归属工作区，null 表示归属未知（兼容旧数据）。
+     * @param workspaceId 当前工作区 ID，用于跨工作区判定。
+     */
+    fun buildTaskTree(
+        state: MergeState,
+        taskIds: List<String>,
+        taskWorkspace: Map<String, String?>,
+        workspaceId: String,
+    ): Map<String, TreeInfo> {
+        val alive = taskIds.distinct().sorted()
+        val (edges, rejected) = resolveParentEdges(state, alive, taskWorkspace, workspaceId)
+
+        // 组合后查环：每个环丢一条边，反复直到无环；结果与 op 到达顺序无关。
+        while (true) {
+            val cycle = findCycle(edges) ?: break
+            val victim = cycle.minWithOrNull { left, right ->
+                val byKey = parentOrderKey(state, left).compareTo(parentOrderKey(state, right))
+                if (byKey != 0) byKey else left.compareTo(right)
+            }!!
+            rejected[victim] = ParentStatus.CYCLE
+            edges.remove(victim)
+        }
+
+        val children = HashMap<String, MutableList<String>>()
+        val roots = ArrayList<String>()
+        alive.forEach { children[it] = ArrayList() }
+        alive.forEach { taskId ->
+            val parent = edges[taskId]
+            if (parent == null) roots.add(taskId) else children.getValue(parent).add(taskId)
+        }
+        children.values.forEach { it.sort() }
+
+        // 迭代遍历（显式栈）避免深树递归溢出：effective = 自身开关 && 父级有效状态。
+        val effective = HashMap<String, Boolean>()
+        val stack = ArrayList(roots)
+        while (stack.isNotEmpty()) {
+            val taskId = stack.removeAt(stack.lastIndex)
+            val parent = edges[taskId]
+            val parentEffective = if (parent == null) true else effective[parent] ?: true
+            effective[taskId] = branchEnabledOf(state, taskId) && parentEffective
+            children.getValue(taskId).forEach { stack.add(it) }
+        }
+
+        val infos = HashMap<String, TreeInfo>()
+        alive.forEach { taskId ->
+            val parentStatus = when {
+                rejected.containsKey(taskId) -> rejected[taskId]
+                edges.containsKey(taskId) -> ParentStatus.OK
+                else -> null
+            }
+            var done = 0
+            var total = 0
+            // 进度只汇总启用的直接子项：关闭的完整子任务不进分母。
+            for (child in children.getValue(taskId)) {
+                if (effective[child] != true) continue
+                total += 1
+                if (state.text(EntityType.TASK, child, Fields.STATUS) == "done") done += 1
+            }
+            // 清单步骤各计一项，按 `__subtask:<id>:done` 计完成。
+            for (stepId in state.elements(EntityType.TASK, taskId, Fields.SUBTASK)) {
+                total += 1
+                if (state.bool(EntityType.TASK, taskId, Fields.subtaskDone(stepId))) done += 1
+            }
+            val order = state.number(EntityType.TASK, taskId, Fields.ORDER, 0.0)
+            infos[taskId] = TreeInfo(
+                parentId = edges[taskId],
+                parentStatus = parentStatus,
+                branchEnabled = branchEnabledOf(state, taskId),
+                effectiveEnabled = effective[taskId] ?: true,
+                branchOrder = state.number(EntityType.TASK, taskId, Fields.BRANCH_ORDER, order),
+                progressDone = done,
+                progressTotal = total,
+            )
+        }
+        return infos
+    }
+
+    /** 返回有效父边与无效原因；无效原因键为子任务 ID。 */
+    private fun resolveParentEdges(
+        state: MergeState,
+        alive: List<String>,
+        taskWorkspace: Map<String, String?>,
+        workspaceId: String,
+    ): Pair<MutableMap<String, String>, MutableMap<String, String>> {
+        val aliveSet = alive.toHashSet()
+        val edges = HashMap<String, String>()
+        val rejected = HashMap<String, String>()
+        for (taskId in alive) {
+            val parent = parentRefOf(state, taskId) ?: continue
+            if (parent == taskId) {
+                rejected[taskId] = ParentStatus.SELF
+                continue
+            }
+            if (parent !in aliveSet) {
+                rejected[taskId] = when {
+                    state.deleted(EntityType.TASK, parent) -> ParentStatus.TOMBSTONED
+                    isForeignWorkspace(taskWorkspace[parent], workspaceId) ->
+                        ParentStatus.CROSS_WORKSPACE
+                    else -> ParentStatus.MISSING
+                }
+                continue
+            }
+            if (isForeignWorkspace(taskWorkspace[parent], workspaceId)) {
+                rejected[taskId] = ParentStatus.CROSS_WORKSPACE
+                continue
+            }
+            edges[taskId] = parent
+        }
+        return edges to rejected
+    }
+
+    /** 归属未知（null）按旧数据放行，不算跨工作区。 */
+    private fun isForeignWorkspace(owner: String?, workspaceId: String): Boolean =
+        owner != null && owner != workspaceId
+
+    /** 原始父引用：只接受非空字符串，与 Python `_parent_ref` 的类型收敛对齐。 */
+    private fun parentRefOf(state: MergeState, taskId: String): String? {
+        val value = state.raw(EntityType.TASK, taskId, Fields.PARENT_TASK_ID) as? JsonPrimitive
+            ?: return null
+        if (!value.isString) return null
+        return value.content.takeIf { it.isNotEmpty() }
+    }
+
+    /** 父字段写入键；缺失单元格时排最前（防御用，正常不可达）。 */
+    private fun parentOrderKey(state: MergeState, taskId: String): FieldWriteKey =
+        state.fieldWriteKey(EntityType.TASK, taskId, Fields.PARENT_TASK_ID)
+            ?: FieldWriteKey(0L, 0L, "", "")
+
+    /** 按子任务 ID 升序确定性地找出一个环；返回环上的子任务 ID。 */
+    private fun findCycle(edges: Map<String, String>): List<String>? {
+        val finished = HashSet<String>()
+        for (start in edges.keys.sorted()) {
+            if (start in finished) continue
+            val path = ArrayList<String>()
+            val position = HashMap<String, Int>()
+            var node: String? = start
+            while (node != null && edges.containsKey(node) && node !in finished) {
+                val seen = position[node]
+                if (seen != null) return path.subList(seen, path.size).toList()
+                position[node] = path.size
+                path.add(node)
+                node = edges[node]
+            }
+            finished.addAll(path)
+        }
+        return null
+    }
+
+    /** 节点自身开关，缺省视为启用（旧数据无需补写 op）。 */
+    private fun branchEnabledOf(state: MergeState, taskId: String): Boolean {
+        // 显式写 null 与字段缺失同义：旧数据按启用处理，不补写 op。
+        val raw = state.raw(EntityType.TASK, taskId, Fields.BRANCH_ENABLED)
+        if (raw == null || raw is JsonNull) return true
+        return state.bool(EntityType.TASK, taskId, Fields.BRANCH_ENABLED)
+    }
+
+    /** 任务归属工作区：先看分类标签，再看清单，最后兼容兜底清单。 */
+    private fun taskWorkspaceOf(
+        state: MergeState,
+        taskId: String,
+        listWorkspace: Map<String, String>,
+        workspaceId: String,
+    ): String? {
+        for (tagId in state.elements(EntityType.TASK, taskId, Fields.TAG)) {
+            listWorkspace[tagId]?.let { return it }
+        }
+        val listId = state.text(EntityType.TASK, taskId, Fields.LIST_ID).orEmpty()
+        listWorkspace[listId]?.let { return it }
+        if (TodoListIds.isFallback(listId, workspaceId)) return workspaceId
+        if (listId.endsWith(TodoListIds.ALL_SUFFIX)) {
+            return listId.dropLast(TodoListIds.ALL_SUFFIX.length)
+        }
+        return null
+    }
 }

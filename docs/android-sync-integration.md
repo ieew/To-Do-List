@@ -199,3 +199,12 @@ data class SyncState(
 | 8 | token 存明文 SharedPreferences | Keystore + DataStore | 安全合规失败 |
 | 9 | pull 带 `workspace_id` 却只拉一个 | 不带，拉全部 | 漏拉其他工作区 |
 | 10 | `server_hlc` 不推进本地 HLC | `observeHlc` | 下一批 op 被拒 |
+
+## 十一、复杂任务树与重演计划（Android）
+
+- **树字段**：`TaskItem` 已含 `parentTaskId`、`parentId`、`parentStatus`、`branchEnabled`、`effectiveEnabled`、`branchOrder`、`branchViewDefault`、`assigneeId`、`recurrenceRunId`、`progressDone`、`progressTotal`；纯模型 `buildTaskTree` 与服务端逐条对齐，共享向量 `shared/testvectors/tree_{structure,cycle}.json`。
+- **写入**：绑定/解绑/移动 = 写 `parent_task_id`；启停 = 写 `branch_enabled`；步骤提升与删除分支走 `core/data/.../repository/TaskCommands.kt` 的新命令（单事务写组 op）。`recurrence_run_id` 不得由普通编辑写入。
+- **计划数据不走 op_log**：通过 `core/network` 的 `RecurrenceApi` / `DeviceApi` 访问 `/v1/recurrence/*` 与 `/v1/devices/*`；控制状态另有 `recurrence_control` op 随 pull 下发，界面只读。
+- **设备执行**：`AndroidKeystoreDeviceSigner` 用 Keystore Ed25519（API 33+，私钥不可导出）；`DeviceExecution` 在低版本直接判不可用，界面隐藏「本机提交」与「切换到本机」。证明链：登记公钥 → 挑战 → `Signature("Ed25519")` 签 `"{device_id}:{nonce}"` → `proof_token` 缓存。
+- **提交**：`RecurrenceManager.submitDeviceRun` 带 `X-Device-Proof`；定时轮次 `trigger_key = "sched:{next_due_ms}"`（服务端会校验与调度水位一致），手动用 `manual:{uuid}`。
+- **调度**：前台可见时按分钟检查；后台受系统限制，只做兜底并遵守「不补建历史触发点」。

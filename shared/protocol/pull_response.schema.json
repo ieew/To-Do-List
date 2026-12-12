@@ -4,35 +4,115 @@
   "title": "PullResponse",
   "type": "object",
   "additionalProperties": false,
-  "required": ["ops", "next_seq", "has_more", "server_seq", "server_hlc"],
+  "required": [
+    "ops",
+    "next_seq",
+    "has_more",
+    "server_seq",
+    "server_hlc"
+  ],
   "properties": {
     "ops": {
       "type": "array",
       "items": {
         "allOf": [
-          { "$ref": "op_envelope.schema.json" },
+          {
+            "$ref": "op_envelope.schema.json"
+          },
           {
             "type": "object",
-            "required": ["seq", "received_at"],
+            "required": [
+              "seq",
+              "received_at"
+            ],
             "properties": {
-              "seq": { "type": "integer", "minimum": 1 },
-              "received_at": { "type": "integer", "minimum": 0 }
+              "seq": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "received_at": {
+                "type": "integer",
+                "minimum": 0
+              }
             }
           }
         ]
       }
     },
-    "next_seq": { "type": "integer", "minimum": 0 },
-    "has_more": { "type": "boolean" },
-    "server_seq": { "type": "integer", "minimum": 0 },
+    "next_seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "has_more": {
+      "type": "boolean"
+    },
+    "server_seq": {
+      "type": "integer",
+      "minimum": 0
+    },
     "server_hlc": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["physical_ms", "counter", "node_id"],
+      "required": [
+        "physical_ms",
+        "counter",
+        "node_id"
+      ],
       "properties": {
-        "physical_ms": { "type": "integer" },
-        "counter": { "type": "integer" },
-        "node_id": { "type": "string" }
+        "physical_ms": {
+          "type": "integer"
+        },
+        "counter": {
+          "type": "integer"
+        },
+        "node_id": {
+          "type": "string"
+        }
+      }
+    },
+    "groups": {
+      "description": "本页涉及的原子组边界。一次复合命令写入的 op 是连续 seq 区间，客户端应整组安装；旧客户端可忽略该字段。",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "group_id",
+          "workspace_id",
+          "kind",
+          "start_seq",
+          "end_seq",
+          "op_count"
+        ],
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "workspace_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "start_seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "op_count": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
       }
     }
   }

@@ -70,7 +70,11 @@ fn tick(app: &AppHandle, state: &AppState) {
 
     let mut reminders: Vec<ReminderTask> = Vec::new();
     let mut task_meta: HashMap<String, (String, String)> = HashMap::new();
+    // 任务 → 所属工作区 ID：投递前要用最新投影复核，不能拿名称当工作区。
+    let mut workspace_of: HashMap<String, String> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
+    // 本轮有效关闭的任务：取消它们已安排的提醒，远端正关闭的分支也在此兜底。
+    let mut closed_branches: Vec<String> = Vec::new();
     let workspace_total = workspace_ids.len();
 
     for (ws_id, ws_name) in workspace_ids {
@@ -90,11 +94,17 @@ fn tick(app: &AppHandle, state: &AppState) {
             if !seen.insert(task.id.clone()) {
                 continue;
             }
+            // 有效启用 = 自身开关 && 全部祖先开关；关闭的分支不候选、不投递。
+            if !task.effective_enabled {
+                closed_branches.push(task.id.clone());
+                continue;
+            }
             let Some(remind_at) = task.remind_at.as_deref().and_then(parse_iso_ms) else {
                 continue;
             };
             let local = locals.get(&task.id).copied().unwrap_or_default();
             task_meta.insert(task.id.clone(), (task.title.clone(), ws_name.clone()));
+            workspace_of.insert(task.id.clone(), ws_id.clone());
             reminders.push(ReminderTask {
                 task_id: task.id,
                 title: task.title,
@@ -103,6 +113,7 @@ fn tick(app: &AppHandle, state: &AppState) {
                 due_at: task.due_at.as_deref().and_then(parse_iso_ms),
                 last_fired_at: local.last_fired_at,
                 snooze_until: local.snooze_until,
+                effective_enabled: task.effective_enabled,
             });
         }
     }
@@ -119,6 +130,16 @@ fn tick(app: &AppHandle, state: &AppState) {
             logging::warn("reminder", "写入数据库锁失败，跳过本轮");
             return;
         };
+
+        for task_id in &closed_branches {
+            if let Err(error) = storage::cancel_branch_reminders(&conn, task_id) {
+                // 取消失败不阻塞本轮：任务字段已写入，下一轮 tick 会再次兜底。
+                logging::warn(
+                    "reminder",
+                    format!("取消任务 {task_id} 已安排的提醒失败: {error}"),
+                );
+            }
+        }
 
         for item in &plan.drop {
             let _ = storage::mark_reminder_fired(&conn, &item.task_id, item.remind_at);
@@ -174,6 +195,15 @@ fn tick(app: &AppHandle, state: &AppState) {
 
     if settings.notifications {
         for (task_id, workspace_id, title, remind_at, overdue, late) in to_notify {
+            // 计划生成到真正弹窗前用户可能刚关掉分支：投递前用最新投影再确认。
+            let workspace = workspace_of.get(&task_id).map(String::as_str);
+            if !reminder_still_visible(app, &task_id, workspace) {
+                logging::info(
+                    "reminder",
+                    format!("任务 {task_id} 所在分支已关闭，跳过本次通知"),
+                );
+                continue;
+            }
             match notifier::notify_task(
                 app,
                 &task_id,
@@ -248,4 +278,41 @@ fn parse_iso_ms(raw: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(raw)
         .ok()
         .map(|value| value.timestamp_millis())
+}
+
+/// 通知点击/协议派发前的最终确认：用最新投影再看一次任务是否仍可提醒。
+///
+/// 通知弹出后、用户点击前分支可能刚被关闭。此时只把窗口拉回，不再把用户带到
+/// 已关闭分支的任务上。读不到投影时按「可定位」处理，避免误吞正常点击。
+pub(crate) fn reminder_still_visible(
+    app: &AppHandle,
+    task_id: &str,
+    workspace_id: Option<&str>,
+) -> bool {
+    let Some(state) = app.try_state::<AppState>() else {
+        return true;
+    };
+    let workspace = match workspace_id.filter(|id| !id.is_empty()) {
+        Some(id) => id.to_string(),
+        None => {
+            let Ok(conn) = state.db.lock() else {
+                return true;
+            };
+            storage::active_workspace_id(&conn).unwrap_or_else(|| "ws-me".into())
+        }
+    };
+    let projection = match crate::commands::build_projection_cached(&state, &workspace) {
+        Ok(value) => value,
+        Err(error) => {
+            logging::warn("reminder", format!("通知定位前读取投影失败: {error}"));
+            return true;
+        }
+    };
+    projection
+        .tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .map(|task| scheduler::is_reminder_candidate(task.effective_enabled, &task.status))
+        // 投影里找不到：任务已删除，不再派发定位。
+        .unwrap_or(false)
 }

@@ -95,6 +95,7 @@ fun TasksScreen(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: TasksViewModel = viewModel(),
+    templateViewModel: TemplateInstantiateViewModel = viewModel(),
     onCreateInTag: (String) -> Unit,
 ) {
     // §4.1：用 collectAsState() 而不是 collectAsStateWithLifecycle()。
@@ -102,6 +103,7 @@ fun TasksScreen(
     // 恢复时因为值没变而不重组——这就是「切回前台不显示、下拉才出现」的根因。
     // 常驻收集的代价只是一次引用赋值（数据本来就在后台变化），换来的是一定不脱钩。
     val state by viewModel.state.collectAsState()
+    val templateState by templateViewModel.state.collectAsState()
 
     // §4.3：resume 时对一次账。正常什么都不做，只在信号漏了时计数 + 补一次重组。
     LifecycleResumeEffect(Unit) {
@@ -117,6 +119,8 @@ fun TasksScreen(
     var manageTab by remember(state.projection.activeWorkspaceId) { mutableStateOf<ManageTab?>(null) }
     // 标签不是平铺的，仍用选择器弹层。
     var tagsOpen by remember(state.projection.activeWorkspaceId) { mutableStateOf(false) }
+    // 「从模板新建」底部弹层（协议 19.4）。
+    var templateOpen by remember(state.projection.activeWorkspaceId) { mutableStateOf(false) }
     val createTask = {
         // 分类筛选下新建任务直接带上该分类；标签筛选沿用原「在标签里建任务」入口。
         val category = state.selectedCategory?.takeIf { state.scope.type == TaskScopeType.LIST }
@@ -135,6 +139,16 @@ fun TasksScreen(
             // 撤销只在 3 秒内可点，过后连提示一起消失。
             delay(if (state.undoTaskId != null) 3_000 else 2_200)
             viewModel.showToast(null)
+        }
+    }
+
+    // 模板实例化成功：关掉弹层，并把结果提示交给列表页的 toast（用户马上就看得见）。
+    LaunchedEffect(templateState.completed) {
+        val message = templateState.completed
+        if (message != null) {
+            templateOpen = false
+            viewModel.showToast(message)
+            templateViewModel.dismiss()
         }
     }
 
@@ -262,6 +276,18 @@ fun TasksScreen(
                             if (viewModel.quickCreate(draft)) draft = ""
                         },
                     )
+                    // 「从模板新建」：一行小链接，不抢 QuickAddRow 的主位。
+                    Text(
+                        text = "从模板新建",
+                        style = Tokens.Type.chip,
+                        color = colors.primary,
+                        modifier = Modifier
+                            .padding(start = 20.dp, top = 6.dp)
+                            .clip(RoundedCornerShape(Tokens.Radius.sm))
+                            .clickable { templateOpen = true }
+                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                    )
+                    ClosedBranchesToggle(state, viewModel::toggleClosedBranches)
                     SyncBanner(state)
                     Spacer(Modifier.height(6.dp))
                 }
@@ -341,6 +367,26 @@ fun TasksScreen(
         )
     }
 
+    if (templateOpen) {
+        // 每次打开都按需拉模板列表；LaunchedEffect 只跑一次，避免重组反复请求。
+        LaunchedEffect(Unit) { templateViewModel.open() }
+        TemplateInstantiateSheet(
+            state = templateState,
+            lists = state.projection.taskLists,
+            onSelect = templateViewModel::select,
+            onTitle = templateViewModel::setTitle,
+            onPriority = templateViewModel::setPriority,
+            onList = templateViewModel::setList,
+            onToggleSkip = templateViewModel::toggleSkip,
+            onSubmit = templateViewModel::submit,
+            onReload = templateViewModel::reload,
+            onDismiss = {
+                templateOpen = false
+                templateViewModel.dismiss()
+            },
+        )
+    }
+
     manageTab?.let { tab ->
         TaskManageSheet(
             state = state,
@@ -390,6 +436,39 @@ fun TasksScreen(
  *
  * [option] 为 `null` 表示搜索模式：搜索结果不属于任何分类，用单页承载。
  */
+/**
+ * 「显示已关闭分支」入口。
+ *
+ * 关闭的分支默认不进入列表、进度与提醒，但仍可查看——它们还保留着完成状态和历史，
+ * 恢复后进度照旧。所以这里只做可见性开关，并且没有关闭分支时不占位置。
+ */
+@Composable
+private fun ClosedBranchesToggle(state: TasksUiState, onToggle: () -> Unit) {
+    val colors = TodoTheme.colors
+    if (state.closedCount == 0) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(Tokens.Radius.sm))
+            .clickable(onClick = onToggle)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (state.showClosedBranches) "隐藏已关闭分支" else "显示已关闭分支（${state.closedCount}）",
+            style = Tokens.Type.chip,
+            color = colors.text3,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = if (state.showClosedBranches) "已显示" else "已隐藏",
+            style = Tokens.Type.chip,
+            color = colors.text3,
+        )
+    }
+}
+
 @Composable
 private fun TaskPage(
     option: ScopeOption?,
@@ -556,6 +635,8 @@ private fun TaskListItem(
             onMore = onMore,
             titleStyle = Tokens.Type.taskTitleList,
             swipeEnabled = true,
+            // 关闭分支只在「显示已关闭分支」打开时出现在列表里，行内必须有明确标记。
+            showClosedBadge = true,
         )
     }
 }

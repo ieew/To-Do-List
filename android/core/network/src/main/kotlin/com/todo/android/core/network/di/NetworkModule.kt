@@ -5,9 +5,12 @@ import com.todo.android.core.network.JsonConverterFactory
 import com.todo.android.core.network.ServerConfig
 import com.todo.android.core.network.api.AuthApi
 import com.todo.android.core.network.api.AccountApi
+import com.todo.android.core.network.api.DeviceApi
 import com.todo.android.core.network.api.DshApi
 import com.todo.android.core.network.api.MemberApi
+import com.todo.android.core.network.api.RecurrenceApi
 import com.todo.android.core.network.api.SyncApi
+import com.todo.android.core.network.api.TemplateApi
 import com.todo.android.core.network.session.AuthInterceptor
 import com.todo.android.core.network.session.KeystoreTokenCipher
 import com.todo.android.core.network.session.SessionStore
@@ -78,6 +81,19 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideAccountApi(retrofit: Retrofit): AccountApi = retrofit.create(AccountApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideRecurrenceApi(retrofit: Retrofit): RecurrenceApi = retrofit.create(RecurrenceApi::class.java)
+
+    @Provides
+    @Singleton
+    fun provideDeviceApi(retrofit: Retrofit): DeviceApi = retrofit.create(DeviceApi::class.java)
+
+    /** 模板只读接口：设备本地展开模板来源的候选时要用。 */
+    @Provides
+    @Singleton
+    fun provideTemplateApi(retrofit: Retrofit): TemplateApi = retrofit.create(TemplateApi::class.java)
 
     @Provides
     @Singleton

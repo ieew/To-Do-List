@@ -90,6 +90,19 @@ data class PullResponse(
     @SerialName("has_more") val hasMore: Boolean = false,
     @SerialName("server_seq") val serverSeq: Long = 0,
     @SerialName("server_hlc") val serverHlc: WireHlc? = null,
+    // 原子组边界：旧服务端不返回该字段，缺省为空即退化为逐条安装。
+    val groups: List<WirePullGroup> = emptyList(),
+)
+
+/** pull 响应里的一个原子组边界；组内 op 必须整组安装，游标不得停在组中间。 */
+@Serializable
+data class WirePullGroup(
+    @SerialName("group_id") val groupId: String,
+    @SerialName("workspace_id") val workspaceId: String = "",
+    val kind: String = "",
+    @SerialName("start_seq") val startSeq: Long,
+    @SerialName("end_seq") val endSeq: Long,
+    @SerialName("op_count") val opCount: Int = 0,
 )
 
 @Serializable

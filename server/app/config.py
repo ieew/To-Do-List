@@ -31,6 +31,10 @@ class ServerSettings(BaseSettings):
     max_body_bytes: int = 1_048_576
     hlc_max_future_ms: int = 300_000
 
+    # 重演调度器：默认开启，每 recurrence_interval_s 秒扫描一次到点计划。
+    recurrence_scheduler_enabled: bool = True
+    recurrence_interval_s: float = 30.0
+
     snapshot_every_ops: int = 500
     restore_max_ops: int = 5_000
     default_workspace_name: str = "我的空间"

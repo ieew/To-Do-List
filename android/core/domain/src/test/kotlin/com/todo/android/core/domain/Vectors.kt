@@ -100,6 +100,57 @@ internal object Vectors {
         }
     }
 
+    /**
+     * 树向量：投影出的任务集合必须与 `expect.tree` 完全一致，且 6 个树字段逐条严格相等。
+     *
+     * 缺任务、多任务都失败；不做容差比较。
+     */
+    fun assertTree(snapshot: WorkspaceProjection, expect: JsonObject) {
+        val tree = expect["tree"]?.jsonObject ?: return
+        val tasks = snapshot.tasks.associateBy { it.id }
+        assertEquals("树向量的任务集合不一致", tree.keys.sorted(), tasks.keys.sorted())
+        tree.forEach { (taskId, raw) ->
+            val expected = raw.jsonObject
+            val task = tasks.getValue(taskId)
+            assertEquals(
+                "任务 $taskId 的 parent_id",
+                expected.nullableText("parent_id"),
+                task.parentId,
+            )
+            assertEquals(
+                "任务 $taskId 的 parent_status",
+                expected.nullableText("parent_status"),
+                task.parentStatus,
+            )
+            assertEquals(
+                "任务 $taskId 的 branch_enabled",
+                expected.getValue("branch_enabled").jsonPrimitive.content.toBoolean(),
+                task.branchEnabled,
+            )
+            assertEquals(
+                "任务 $taskId 的 effective_enabled",
+                expected.getValue("effective_enabled").jsonPrimitive.content.toBoolean(),
+                task.effectiveEnabled,
+            )
+            assertEquals(
+                "任务 $taskId 的 progress_done",
+                expected.getValue("progress_done").jsonPrimitive.content.toInt(),
+                task.progressDone,
+            )
+            assertEquals(
+                "任务 $taskId 的 progress_total",
+                expected.getValue("progress_total").jsonPrimitive.content.toInt(),
+                task.progressTotal,
+            )
+        }
+    }
+
+    private fun JsonObject.nullableText(key: String): String? {
+        val element = getValue(key)
+        if (element is JsonNull) return null
+        return element.jsonPrimitive.content
+    }
+
     fun restoreChanges(expect: JsonObject): List<List<JsonElement>> =
         expect.getValue("changes").jsonArray.map { row -> row.jsonArray }
 

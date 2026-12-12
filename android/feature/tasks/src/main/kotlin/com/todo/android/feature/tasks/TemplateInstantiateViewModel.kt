@@ -1,0 +1,224 @@
+package com.todo.android.feature.tasks
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.todo.android.core.data.ProjectionHolder
+import com.todo.android.core.domain.TaskPriority
+import com.todo.android.core.domain.TemplateInstantiatePolicy
+import com.todo.android.core.domain.TemplateNode
+import com.todo.android.core.domain.TemplateOverrides
+import com.todo.android.core.domain.templateErrorFor
+import com.todo.android.core.network.ApiResult
+import com.todo.android.core.sync.SyncEngine
+import com.todo.android.core.sync.TemplateManager
+import com.todo.android.core.sync.TemplateSummary
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * 「从模板新建」的界面状态（协议 19.4）。
+ *
+ * 模板列表来自服务端；选择模板后在本地解析出节点供「跳过」勾选，实例化命令
+ * 交给服务端在单个事务里写出整棵树，随后触发一次同步把新任务拉进投影。
+ */
+@HiltViewModel
+class TemplateInstantiateViewModel @Inject constructor(
+    private val templates: TemplateManager,
+    private val projectionHolder: ProjectionHolder,
+    private val syncEngine: SyncEngine,
+) : ViewModel() {
+    data class UiState(
+        val loading: Boolean = false,
+        val templates: List<TemplateSummary> = emptyList(),
+        val selected: TemplateSummary? = null,
+        val title: String = "",
+        val priority: String = TaskPriority.MID.code,
+        val listId: String? = null,
+        /** 本次勾选跳过的节点（已连同子树展开）。 */
+        val skipped: Set<String> = emptySet(),
+        val busy: Boolean = false,
+        val error: String? = null,
+        val toast: String? = null,
+        /** 实例化成功的提示；界面看到后关闭弹层。 */
+        val completed: String? = null,
+    ) {
+        val nodes: List<TemplateNode> get() = selected?.nodes.orEmpty()
+
+        /** 可勾选跳过的节点：根节点不允许跳过。 */
+        val skippable: List<TemplateNode> get() = TemplateInstantiatePolicy.skippableNodes(nodes)
+
+        /** 展开后的跳过集合（服务端语义：连同子树）。 */
+        val expandedSkip: Set<String>
+            get() = if (skipped.isEmpty()) {
+                emptySet()
+            } else {
+                TemplateInstantiatePolicy.expandSkip(nodes, skipped).toSet()
+            }
+
+        /** 实例化后会生成的任务/步骤数：模板节点数减去被跳过的。 */
+        val remainingCount: Int get() = (nodes.size - expandedSkip.size).coerceAtLeast(0)
+    }
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var loadedWorkspace: String? = null
+
+    /** 打开弹层时调用：取当前工作区与清单，并按需拉模板列表。 */
+    fun open() {
+        val projection = projectionHolder.projection.value
+        val workspaceId = projection.activeWorkspaceId
+        val listId = projection.taskListId(_state.value.listId)
+        _state.value = _state.value.copy(listId = listId, error = null, completed = null)
+        if (workspaceId.isBlank()) {
+            _state.value = _state.value.copy(error = "请先登录并创建或加入工作区")
+            return
+        }
+        if (loadedWorkspace == workspaceId && _state.value.templates.isNotEmpty()) return
+        loadedWorkspace = workspaceId
+        loadTemplates(workspaceId)
+    }
+
+    fun reload() {
+        loadedWorkspace = null
+        open()
+    }
+
+    private fun loadTemplates(workspaceId: String) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
+            when (val result = templates.loadTemplates(workspaceId)) {
+                is ApiResult.Success -> {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        templates = result.value,
+                        error = if (result.value.isEmpty()) "这个工作区还没有模板" else null,
+                    )
+                }
+
+                is ApiResult.Failure -> {
+                    val message = templateErrorFor(result.failure.code, result.failure.message).message
+                    _state.value = _state.value.copy(loading = false, error = message ?: "加载模板失败")
+                }
+            }
+        }
+    }
+
+    /** 选中模板：标题默认沿用模板名，优先级回到「中」，跳过集合清空。 */
+    fun select(template: TemplateSummary?) {
+        _state.value = _state.value.copy(
+            selected = template,
+            title = template?.name.orEmpty(),
+            priority = TaskPriority.MID.code,
+            skipped = emptySet(),
+            error = null,
+        )
+    }
+
+    fun setTitle(value: String) {
+        _state.value = _state.value.copy(title = value)
+    }
+
+    fun setPriority(priority: String) {
+        _state.value = _state.value.copy(priority = priority)
+    }
+
+    fun setList(listId: String) {
+        _state.value = _state.value.copy(listId = listId)
+    }
+
+    /**
+     * 勾选/取消一个要跳过的节点。
+     *
+     * 勾父节点时子节点一起进入跳过集合（界面据此显示为禁用态），与
+     * 服务端 `apply_overrides` 的「连同子树」语义保持一致。
+     */
+    fun toggleSkip(nodeId: String) {
+        val state = _state.value
+        val expanded = state.expandedSkip
+        _state.value = state.copy(
+            skipped = if (nodeId in expanded) {
+                // 取消时把整棵子树一起解除，避免留下「父节点没跳过、子节点却跳过」的怪状态。
+                val removed = TemplateInstantiatePolicy.expandSkip(state.nodes, setOf(nodeId)).toSet()
+                state.skipped - removed
+            } else {
+                state.skipped + nodeId
+            },
+        )
+    }
+
+    /** 实例化：本地先拦下必被拒的输入，再由服务端完整校验。 */
+    fun submit() {
+        val state = _state.value
+        if (state.busy) return
+        val template = state.selected
+        if (template == null) {
+            _state.value = state.copy(toast = "请先选择模板")
+            return
+        }
+        val projection = projectionHolder.projection.value
+        val workspaceId = projection.activeWorkspaceId
+        if (workspaceId.isBlank()) {
+            _state.value = state.copy(toast = "请先登录并创建或加入工作区")
+            return
+        }
+        val title = state.title.trim().ifEmpty { template.name }
+        val problem = TemplateInstantiatePolicy.validate(
+            title = title,
+            priority = state.priority,
+            skipNodeIds = state.expandedSkip,
+            nodes = state.nodes,
+            listId = state.listId,
+        )
+        if (problem != null) {
+            _state.value = state.copy(toast = problem)
+            return
+        }
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true)
+            val overrides = TemplateOverrides(
+                title = title.takeIf { it != template.name },
+                priority = state.priority,
+                skipNodeIds = state.expandedSkip.toList(),
+            )
+            val result = templates.instantiate(
+                workspaceId = workspaceId,
+                templateId = template.templateId,
+                listId = state.listId.orEmpty(),
+                overrides = overrides,
+            )
+            _state.value = _state.value.copy(busy = false)
+            when (result) {
+                is ApiResult.Success -> {
+                    // 服务端写的是标准 op，必须 pull 一次才会出现在本地投影里。
+                    runCatching { syncEngine.runOnce() }
+                    val count = result.value.taskCount
+                    val message = if (result.value.created) {
+                        "已从模板「${template.name}」创建 ${count} 个任务"
+                    } else {
+                        "该模板已实例化过，已打开原有任务"
+                    }
+                    _state.value = _state.value.copy(completed = message, toast = message)
+                }
+
+                is ApiResult.Failure -> {
+                    val message = templateErrorFor(result.failure.code, result.failure.message).message
+                    _state.value = _state.value.copy(toast = message ?: "实例化失败")
+                }
+            }
+        }
+    }
+
+    fun showToast(message: String?) {
+        _state.value = _state.value.copy(toast = message)
+    }
+
+    /** 关闭后清理一次性状态，下次打开是干净的表单。 */
+    fun dismiss() {
+        _state.value = _state.value.copy(selected = null, completed = null, error = null, toast = null)
+    }
+}

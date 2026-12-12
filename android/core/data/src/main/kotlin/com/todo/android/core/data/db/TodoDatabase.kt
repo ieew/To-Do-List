@@ -15,6 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LocalHlcEntity::class,
         DshClaimEntity::class,
         DshInboxEntity::class,
+        RecurrenceCheckpointEntity::class,
     ],
     version = TodoDatabase.VERSION,
     exportSchema = true,
@@ -36,8 +37,10 @@ abstract class TodoDatabase : RoomDatabase() {
 
     abstract fun dshInboxDao(): DshInboxDao
 
+    abstract fun recurrenceCheckpointDao(): RecurrenceCheckpointDao
+
     companion object {
-        const val VERSION = 3
+        const val VERSION = 4
         const val NAME = "todo.db"
 
         /** v1 → v2：新增跨进程提醒认领表，并给 task_local 补「谁展示的 / 何时展示」。 */
@@ -75,6 +78,32 @@ abstract class TodoDatabase : RoomDatabase() {
                         "`attempts` INTEGER NOT NULL DEFAULT 0, " +
                         "`expires_at` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`msg_id`))",
+                )
+            }
+        }
+
+        /**
+         * v3 → v4：设备本地调度的检查点表。
+         *
+         * 只保存幂等键与时钟水位，丢数据不丢业务：丢了最多多重试一次，
+         * 服务端按 `trigger_key` 幂等返回原轮次。因此这是可安全新建的附加表。
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `recurrence_checkpoint` (" +
+                        "`workspace_id` TEXT NOT NULL, " +
+                        "`plan_id` TEXT NOT NULL, " +
+                        "`next_due_at_ms` INTEGER, " +
+                        "`last_trigger_key` TEXT, " +
+                        "`executor_epoch` INTEGER NOT NULL DEFAULT 0, " +
+                        "`last_submitted_at_ms` INTEGER, " +
+                        "`last_checked_at_ms` INTEGER, " +
+                        "`last_result` TEXT, " +
+                        "`last_error_code` TEXT, " +
+                        "`failures` INTEGER NOT NULL DEFAULT 0, " +
+                        "`updated_at_ms` INTEGER NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY(`workspace_id`, `plan_id`))",
                 )
             }
         }

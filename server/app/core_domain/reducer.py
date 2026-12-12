@@ -134,5 +134,14 @@ class State:
         cell = self.fields.get(field_key(entity_type, entity_id, field_name))
         return None if cell is None else cell.key[0]
 
+    def field_cell(
+        self, entity_type: str, entity_id: str, field_name: str
+    ) -> tuple[int, int, str, str] | None:
+        """返回胜出单元格的完整写入键 `(physical_ms, counter, node_id, op_id)`。"""
+        cell = self.fields.get(field_key(entity_type, entity_id, field_name))
+        if cell is None:
+            return None
+        return (cell.key[0], cell.key[1], cell.key[2], cell.op_id)
+
     def entities(self, entity_type: str) -> list[str]:
         return [entity_id for (current_type, entity_id) in self.meta if current_type == entity_type]

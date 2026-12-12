@@ -1,6 +1,6 @@
 //! 服务端 HTTP 客户端。只依赖 reqwest，不接触 SQLite 与 UI。
 
-use super::wire::{to_wire, WireErrorEnvelope, WireHlc, WireOp};
+use super::wire::{to_wire, WireErrorEnvelope, WireGroup, WireHlc, WireOp};
 use crate::core_domain::Op;
 use reqwest::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -50,6 +50,20 @@ impl ApiError {
             code: "local_error".into(),
             message: message.into(),
             retryable: false,
+            server_hlc: None,
+            network: false,
+        }
+    }
+
+    /// 原子组在重拉后仍不完整：本轮同步停止，避免半组落库。
+    pub fn atomic_group_incomplete(group_id: &str, start_seq: i64, end_seq: i64) -> Self {
+        Self {
+            status: 0,
+            code: "atomic_group_incomplete".into(),
+            message: format!(
+                "原子组 {group_id}（seq {start_seq}..{end_seq}）重拉后仍不完整，已停止本轮同步"
+            ),
+            retryable: true,
             server_hlc: None,
             network: false,
         }
@@ -203,6 +217,9 @@ pub struct PullResponse {
     #[allow(dead_code)]
     pub server_seq: i64,
     pub server_hlc: WireHlc,
+    /// 本页涉及的原子组边界；旧服务端不返回该字段时为空。
+    #[serde(default)]
+    pub groups: Vec<WireGroup>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

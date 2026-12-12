@@ -56,6 +56,10 @@ data class TasksUiState(
     val loading: Boolean = true,
     /** 下拉刷新中。 */
     val refreshing: Boolean = false,
+    /** 是否在列表里显示被关闭的分支（默认不显示，关闭后它们退出活动视图与进度）。 */
+    val showClosedBranches: Boolean = false,
+    /** 当前视图里被关闭的任务数量，用于「显示已关闭分支」入口的提示。 */
+    val closedCount: Int = 0,
 ) {
     val tagsById get() = projection.tags.associateBy { it.id }
     val userTags get() = projection.tags.filter { it.kind == "tag" }
@@ -105,6 +109,7 @@ class TasksViewModel @Inject constructor(
         val undoTaskId: String? = null,
         val loading: Boolean = true,
         val refreshing: Boolean = false,
+        val showClosedBranches: Boolean = false,
     )
 
     private val local = MutableStateFlow(Local())
@@ -156,7 +161,11 @@ class TasksViewModel @Inject constructor(
             }
             if (valid) wanted else TaskScope.Today
         }
-        val tasks = projection.tasks
+        // 关闭的分支退出活动列表、进度统计与提醒：默认只看有效启用的任务；
+        // 「显示已关闭分支」是只读的查看入口，仍可进入详情。
+        val allTasks = projection.tasks
+        val closedTasks = allTasks.filterNot { it.effectiveEnabled }
+        val tasks = if (localState.showClosedBranches) allTasks else allTasks.filter { it.effectiveEnabled }
         val viewTasks = TaskScoping.viewTasks(tasks, scope, now)
         val progressTasks = if (scope.type == TaskScopeType.TAG || scope.type == TaskScopeType.LIST) {
             viewTasks
@@ -184,6 +193,8 @@ class TasksViewModel @Inject constructor(
             // 投影已就绪就不再显示骨架屏；不要再依赖额外订阅去翻转 loading。
             loading = false,
             refreshing = localState.refreshing,
+            showClosedBranches = localState.showClosedBranches,
+            closedCount = closedTasks.size,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, TasksUiState())
 
@@ -351,6 +362,16 @@ class TasksViewModel @Inject constructor(
     /** 「全部」清单里展开更多已完成任务（每次追加 7 条）。 */
     fun loadMoreDone() {
         local.value = local.value.copy(doneLimit = local.value.doneLimit + 7)
+    }
+
+    /**
+     * 切换「显示已关闭分支」。
+     *
+     * 关闭只影响列表可见性，不改任何数据：被关闭的节点仍可通过这个入口进入详情，
+     * 恢复开关也走详情里的分支开关。
+     */
+    fun toggleClosedBranches() {
+        local.value = local.value.copy(showClosedBranches = !local.value.showClosedBranches)
     }
 
     fun onSearchChange(query: String) {

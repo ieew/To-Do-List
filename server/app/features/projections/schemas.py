@@ -68,6 +68,18 @@ class TaskOut(_StrictModel):
     completed_at: str | None = None
     order: float
     model: str | None = None
+    # 复杂任务树：原始父引用与投影派生结果。
+    parent_task_id: str | None = None
+    parent_id: str | None = None
+    parent_status: str | None = None
+    branch_enabled: bool = True
+    effective_enabled: bool = True
+    branch_order: float = 0.0
+    branch_view_default: str | None = None
+    assignee_id: str | None = None
+    recurrence_run_id: str | None = None
+    progress_done: int = 0
+    progress_total: int = 0
 
 
 class ProjectionResponse(_StrictModel):

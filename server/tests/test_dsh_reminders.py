@@ -212,3 +212,134 @@ async def test_reminder_lead_time(client: AsyncClient) -> None:
         assert await reminder.sweep(services, now=at) == 1
     finally:
         services.settings.dsh_reminder_lead_s = original
+
+
+async def test_disabled_branch_skips_reminder_until_reenabled(client: AsyncClient) -> None:
+    """关闭分支期间不发提醒；重新启用后按补发窗口恢复。"""
+    data = await register_user(client)
+    token = data["tokens"]["access_token"]
+    user_id = data["user"]["user_id"]
+    workspace_id = data["default_workspace_id"]
+
+    at = now_ms()
+    ops = task_create_ops(
+        workspace_id=workspace_id,
+        task_id="t-parent",
+        list_id=f"{workspace_id}-today",
+        actor_id=user_id,
+        title="设备维护",
+    )
+    ops.extend(
+        task_create_ops(
+            workspace_id=workspace_id,
+            task_id="t-child",
+            list_id=f"{workspace_id}-today",
+            actor_id=user_id,
+            title="耗材检查",
+            base_ms=at,
+        )
+    )
+    ops.append(
+        make_op(
+            op_id="t-child-parent",
+            workspace_id=workspace_id,
+            entity_type="task",
+            entity_id="t-child",
+            field="parent_task_id",
+            value="t-parent",
+            actor_id=user_id,
+            counter=100,
+        )
+    )
+    ops.append(
+        make_op(
+            op_id="t-child-remind",
+            workspace_id=workspace_id,
+            entity_type="task",
+            entity_id="t-child",
+            field="remind_at",
+            value=rfc3339(at - 60_000),
+            actor_id=user_id,
+            counter=101,
+        )
+    )
+    ops.append(
+        make_op(
+            op_id="t-parent-off",
+            workspace_id=workspace_id,
+            entity_type="task",
+            entity_id="t-parent",
+            field="branch_enabled",
+            value=False,
+            actor_id=user_id,
+            counter=102,
+        )
+    )
+    pushed = await push_ops(client, token, ops)
+    assert all(item["status"] == "accepted" for item in pushed.json()["results"]), pushed.text
+
+    services = client.app.state.services
+    assert await reminder.sweep(services, now=at) == 0
+
+    # 重新启用父分支后，子任务回到活动集合，提醒按补发窗口触发一次。
+    reenable = [
+        make_op(
+            op_id="t-parent-on",
+            workspace_id=workspace_id,
+            entity_type="task",
+            entity_id="t-parent",
+            field="branch_enabled",
+            value=True,
+            actor_id=user_id,
+            counter=200,
+        )
+    ]
+    assert all(
+        item["status"] == "accepted"
+        for item in (await push_ops(client, token, reenable)).json()["results"]
+    )
+    assert await reminder.sweep(services, now=at + 10_000) == 1
+
+
+async def test_delivery_recheck_respects_branch_state(client: AsyncClient) -> None:
+    """投递前的二次确认：分支关闭后即使候选已取出也不再推送。"""
+    data = await register_user(client)
+    token = data["tokens"]["access_token"]
+    user_id = data["user"]["user_id"]
+    workspace_id = data["default_workspace_id"]
+
+    at = now_ms()
+    await push_task(
+        client, token, workspace_id=workspace_id, user_id=user_id, remind_ms=at - 60_000
+    )
+    services = client.app.state.services
+    raw = rfc3339(at - 60_000)
+    parsed = reminder.parse_rfc3339(raw)
+    assert parsed is not None
+    candidate = reminder.Reminder(
+        workspace_id=workspace_id,
+        task_id="t-remind",
+        remind_at_ms=parsed,
+        remind_at_raw=raw,
+        title="交电费",
+    )
+    assert await reminder._still_deliverable(services, candidate) is True
+
+    off = await push_ops(
+        client,
+        token,
+        [
+            make_op(
+                op_id="t-remind-off",
+                workspace_id=workspace_id,
+                entity_type="task",
+                entity_id="t-remind",
+                field="branch_enabled",
+                value=False,
+                actor_id=user_id,
+                counter=200,
+            )
+        ],
+    )
+    assert off.status_code == 200, off.text
+    assert await reminder._still_deliverable(services, candidate) is False

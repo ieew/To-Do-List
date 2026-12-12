@@ -1,3 +1,4 @@
+import { isBranchEnabled } from './task-tree';
 import { taskCategoryOptions, taskTagOptions } from './task-options';
 import type { MainView, StatsRange, Tag, Task, TaskGroup, TodoList } from './types';
 import { hasStarted, isTodayIso, isWithinLocalDays } from './utils';
@@ -23,6 +24,11 @@ export interface SelectorContext {
   view: MainView;
   /** 视图判定用的「现在」。由调用方给出（store 用 max(定时器, 实时)），保证可测。 */
   now: Date;
+  /**
+   * 是否显示被关闭分支限制的任务。缺省为假：关闭的分支仍可查看，
+   * 但默认退出活动列表、计数与统计，需要显式「显示已关闭」。
+   */
+  showDisabledBranches?: boolean;
 }
 
 /** 「全部」是虚拟清单，不在 lists 里。 */
@@ -69,6 +75,10 @@ export function scopedTasks(ctx: SelectorContext): Task[] {
     base = base.filter(
       (task) => task.tagIds.includes(tagId) || task.categoryIds.includes(tagId)
     );
+  }
+  // 关闭分支内的任务默认不进入任何活动视图（列表、日历、统计、计数共用这里）。
+  if (!ctx.showDisabledBranches) {
+    base = base.filter((task) => isBranchEnabled(task));
   }
   return [...base].sort((a, b) => a.order - b.order);
 }
@@ -180,6 +190,11 @@ export function progress(ctx: SelectorContext): { done: number; total: number; p
   const total = open.length + done.length;
   const pct = total === 0 ? 0 : Math.round((done.length / total) * 100);
   return { done: done.length, total, pct };
+}
+
+/** 被关闭分支限制的任务（不显示时用于提示数量与入口）。 */
+export function hiddenBranchTasks(ctx: SelectorContext): Task[] {
+  return viewTasks({ ...ctx, showDisabledBranches: true }).filter((task) => !isBranchEnabled(task));
 }
 
 /** 智能清单「今天」的任务：已到开始时间的未完成 + 今天完成（便利贴也用它）。 */

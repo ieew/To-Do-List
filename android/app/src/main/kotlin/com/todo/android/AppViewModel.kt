@@ -1,5 +1,6 @@
 package com.todo.android
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.todo.android.core.data.ProjectionHolder
@@ -12,6 +13,7 @@ import com.todo.android.core.dsh.DshManager
 import com.todo.android.core.reminder.DshReminderBridge
 import com.todo.android.core.reminder.KeepAliveManager
 import com.todo.android.core.reminder.ReminderScheduler
+import com.todo.android.core.sync.RecurrenceScheduleScheduler
 import com.todo.android.core.sync.AccountManager
 import com.todo.android.core.sync.SyncEngine
 import com.todo.android.core.sync.SyncNotice
@@ -48,6 +50,12 @@ sealed interface Screen {
     data class History(val taskId: String) : Screen
 
     data class Members(val workspaceId: String) : Screen
+
+    /** 重演计划列表（服务端 HTTP 数据，不进 op_log）。 */
+    data class Recurrence(val workspaceId: String) : Screen
+
+    /** 单个计划详情：工作区 + 计划 ID 一起带过去，避免详情页猜上下文。 */
+    data class RecurrencePlan(val workspaceId: String, val planId: String) : Screen
 }
 
 sealed interface BootState {
@@ -72,6 +80,7 @@ class AppViewModel @Inject constructor(
     private val syncScheduler: SyncScheduler,
     private val dsh: DshManager,
     private val dshReminderBridge: DshReminderBridge,
+    private val recurrenceSchedule: RecurrenceScheduleScheduler,
 ) : ViewModel() {
     private val _screen = MutableStateFlow<Screen>(Screen.Tasks)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
@@ -163,6 +172,11 @@ class AppViewModel @Inject constructor(
                 // 后台任务放到首帧之后，避免启动期就碰 WorkManager / 闹钟。
                 applySyncInterval(settingsStore.current())
                 runCatching { keepAliveManager.bootstrap() }
+                // 指定设备执行：前台每分钟检查 + WorkManager 15 分钟兜底。
+                runCatching { recurrenceSchedule.scheduleBackground() }
+                    .onFailure { Log.w(TAG, "本机调度排程失败，等下次启动重试", it) }
+                runCatching { recurrenceSchedule.startForegroundChecks() }
+                    .onFailure { Log.w(TAG, "本机调度前台检查启动失败", it) }
             }
         }
     }
@@ -218,6 +232,19 @@ class AppViewModel @Inject constructor(
         _screen.value = Screen.Members(target)
     }
 
+    fun openRecurrence(workspaceId: String) {
+        val target = workspaceId.ifBlank {
+            projectionHolder.projection.value.activeWorkspaceId
+        }
+        _screen.value = Screen.Recurrence(target)
+    }
+
+    fun openRecurrencePlan(planId: String) {
+        val workspace = (_screen.value as? Screen.Recurrence)?.workspaceId
+            ?: projectionHolder.projection.value.activeWorkspaceId
+        _screen.value = Screen.RecurrencePlan(workspace, planId)
+    }
+
     fun back(): Boolean = when (_screen.value) {
         Screen.Tasks -> false
         Screen.Calendar, Screen.Stats -> {
@@ -250,6 +277,17 @@ class AppViewModel @Inject constructor(
             _screen.value = Screen.Settings
             true
         }
+
+        is Screen.Recurrence -> {
+            _screen.value = Screen.Settings
+            true
+        }
+
+        is Screen.RecurrencePlan -> {
+            val detail = _screen.value as Screen.RecurrencePlan
+            _screen.value = Screen.Recurrence(detail.workspaceId)
+            true
+        }
     }
 
     fun setTheme(mode: ThemeMode) {
@@ -269,5 +307,9 @@ class AppViewModel @Inject constructor(
 
     fun syncNow() {
         viewModelScope.launch { syncEngine.runOnce() }
+    }
+
+    private companion object {
+        const val TAG = "AppViewModel"
     }
 }

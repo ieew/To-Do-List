@@ -77,9 +77,7 @@ async def get_dsh_identity(
             # 长期应用令牌（dshapp_*）也可以发剪贴板，但只能按自身的 scope 使用。
             found = await dsh_apps.resolve_scoped(services, token)
             if found is not None:
-                return _Identity(
-                    user_id=found[0], device_id=None, scope="app", app_scope=found[1]
-                )
+                return _Identity(user_id=found[0], device_id=None, scope="app", app_scope=found[1])
     raise AppError("unauthorized")
 
 
@@ -244,13 +242,9 @@ async def metrics(services: Container, user_id: CurrentUser) -> dict:
 
 
 @router.post("/apps", status_code=status.HTTP_201_CREATED)
-async def create_app(
-    payload: AppCreateRequest, services: Container, user_id: CurrentUser
-) -> dict:
+async def create_app(payload: AppCreateRequest, services: Container, user_id: CurrentUser) -> dict:
     """创建长期推送凭证。明文 token **只在这一次响应里出现**，之后只能撤销重建。"""
-    return await dsh_apps.create(
-        services, user_id=user_id, name=payload.name, scope=payload.scope
-    )
+    return await dsh_apps.create(services, user_id=user_id, name=payload.name, scope=payload.scope)
 
 
 @router.get("/apps")

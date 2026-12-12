@@ -625,6 +625,18 @@ class DshManager @Inject constructor(
         }
     }
 
+    /**
+     * 供「重演计划的设备执行」使用：确保 App 设备已在服务端登记，并返回它的 `device_id`。
+     *
+     * 服务端 `/v1/devices/key` 只接受属于当前账号、未吊销的 `dsh_devices` 记录，
+     * 所以这里复用同一台安装身份而不另外造一个。失败时返回 null，
+     * 调用方据此降级为「只能管理计划 / 手动请求」。
+     */
+    suspend fun ensureRegisteredDeviceId(): String? {
+        ensureAppDevice()
+        return metaDao.get(APP_DEVICE_ID)?.takeIf { it.isNotBlank() }
+    }
+
     /** 输入法设备：App 首次注册 + 签发凭证；之后插件自主续期，App 只在过期时补签。 */
     private suspend fun ensureImeDevice() = deviceLock.withLock {
         // 已撤销（或撤销待同步）的设备不能再签发：服务端会 409，本地也不该留凭证。

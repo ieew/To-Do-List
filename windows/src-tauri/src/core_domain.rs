@@ -8,7 +8,7 @@
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// 混合逻辑时钟。推导的 Ord 顺序固定为 (physical_ms, counter, node_id)。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -60,7 +60,12 @@ pub struct Subtask {
     pub order: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type)]
+/// serde 默认值：分支开关缺省为启用（旧数据不补 op）。
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: String,
@@ -80,6 +85,77 @@ pub struct Task {
     pub completed_at: Option<String>,
     pub order: f64,
     pub model: Option<String>,
+    // 复杂任务树字段（阶段 1：纯模型）。字段名保持 snake_case，与三端共享的
+    // 投影输出一致；`rename_all = "camelCase"` 只作用于原有字段。
+    /// 原始父引用（LWW 胜出值，可为空），用于展示与后续解绑。
+    #[serde(rename = "parent_task_id", default)]
+    pub parent_task_id: Option<String>,
+    /// 树投影后的有效父任务 ID；被拒边或根为 None。
+    #[serde(rename = "parent_id", default)]
+    pub parent_id: Option<String>,
+    /// 父边裁决结果：ok / self / missing / tombstoned / cross_workspace / cycle；根为 None。
+    #[serde(rename = "parent_status", default)]
+    pub parent_status: Option<String>,
+    /// 节点自身开关，缺省视为启用（旧数据不补 op）。
+    #[serde(rename = "branch_enabled", default = "default_true")]
+    pub branch_enabled: bool,
+    /// 自身开关与所有祖先开关的组合结果。
+    #[serde(rename = "effective_enabled", default = "default_true")]
+    pub effective_enabled: bool,
+    /// 同级排序位次，缺省回退到任务的 order。
+    #[serde(rename = "branch_order", default)]
+    pub branch_order: f64,
+    /// 任务级默认视图：list / graph / null。
+    #[serde(rename = "branch_view_default", default)]
+    pub branch_view_default: Option<String>,
+    /// 负责人（当前工作区成员 ID）。
+    #[serde(rename = "assignee_id", default)]
+    pub assignee_id: Option<String>,
+    /// 来源轮次 ID（重演执行命令写入，普通编辑不可改写）。
+    #[serde(rename = "recurrence_run_id", default)]
+    pub recurrence_run_id: Option<String>,
+    /// 启用的直接子项中已完成的数量。
+    #[serde(rename = "progress_done", default)]
+    pub progress_done: u32,
+    /// 启用的直接子项总数（关闭的子分支不计入分母）。
+    #[serde(rename = "progress_total", default)]
+    pub progress_total: u32,
+}
+
+impl Default for Task {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            notes: String::new(),
+            start_at: None,
+            due_at: None,
+            remind_at: None,
+            priority: String::new(),
+            status: String::new(),
+            list_id: String::new(),
+            category_ids: Vec::new(),
+            tag_ids: Vec::new(),
+            subtasks: Vec::new(),
+            source: String::new(),
+            created_at: String::new(),
+            completed_at: None,
+            order: 0.0,
+            model: None,
+            parent_task_id: None,
+            parent_id: None,
+            parent_status: None,
+            // 旧数据按「根 / 启用」投影，默认值必须是 true。
+            branch_enabled: true,
+            effective_enabled: true,
+            branch_order: 0.0,
+            branch_view_default: None,
+            assignee_id: None,
+            recurrence_run_id: None,
+            progress_done: 0,
+            progress_total: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, specta::Type)]
@@ -416,6 +492,297 @@ impl State {
         self.meta
             .get(&(entity_type.to_string(), entity_id.to_string()))
     }
+
+    /// 返回字段胜出单元格的完整写入键 `(physical_ms, counter, node_id, op_id)`。
+    ///
+    /// 树投影用它做环裁决的确定性平局：键小者对应的父边先被丢弃。
+    fn field_cell(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        field_name: &str,
+    ) -> Option<(i64, u64, String, String)> {
+        self.fields
+            .get(&field_key(entity_type, entity_id, field_name))
+            .map(|cell| {
+                (
+                    cell.hlc.physical_ms,
+                    cell.hlc.counter,
+                    cell.hlc.node_id.clone(),
+                    cell.op_id.clone(),
+                )
+            })
+    }
+}
+
+/* ----------------------------- 任务树投影 ----------------------------- */
+
+/// 父边状态：有效父边。
+const PARENT_OK: &str = "ok";
+/// 父边状态：父引用指向自身。
+const PARENT_SELF: &str = "self";
+/// 父边状态：父任务不在存活集合中。
+const PARENT_MISSING: &str = "missing";
+/// 父边状态：父实体已墓碑。
+const PARENT_TOMBSTONED: &str = "tombstoned";
+/// 父边状态：父任务属于其他工作区。
+const PARENT_CROSS_WORKSPACE: &str = "cross_workspace";
+/// 父边状态：组合后成环，该父边在投影期被丢弃。
+const PARENT_CYCLE: &str = "cycle";
+
+/// 单个任务在树投影中的派生信息；与 Python `tree.py` 和 Android `Projection.kt` 对齐。
+#[derive(Clone, Debug)]
+pub struct TreeInfo {
+    /// 有效父任务 ID；被拒边或根为 None。
+    pub parent_id: Option<String>,
+    /// 父边裁决结果：ok / self / missing / tombstoned / cross_workspace / cycle；根为 None。
+    pub parent_status: Option<String>,
+    /// 节点自身开关，缺省视为启用。
+    pub branch_enabled: bool,
+    /// 自身开关与所有祖先开关的组合结果。
+    pub effective_enabled: bool,
+    /// 同级排序位次，缺省回退到任务的 `order`。
+    pub branch_order: f64,
+    /// 启用的直接子项中已完成的数量。
+    pub progress_done: u32,
+    /// 启用的直接子项总数（关闭的子分支不计入分母）。
+    pub progress_total: u32,
+}
+
+/// 节点自身开关；旧数据没有 `branch_enabled` 时按启用处理（不补写 op）。
+fn branch_enabled_of(state: &State, task_id: &str) -> bool {
+    if state.raw("task", task_id, "branch_enabled").is_none() {
+        return true;
+    }
+    state.bool("task", task_id, "branch_enabled")
+}
+
+/// 取任务 `parent_task_id` 字段的 LWW 胜出值；空串与非字符串值视为无父。
+fn parent_ref(state: &State, task_id: &str) -> Option<String> {
+    match state.raw("task", task_id, "parent_task_id") {
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// 父字段写入键全序，环裁决用；缺失单元格排最前（不可达，防御用）。
+fn parent_order_key(state: &State, task_id: &str) -> (i64, u64, String, String, String) {
+    match state.field_cell("task", task_id, "parent_task_id") {
+        None => (0, 0, String::new(), String::new(), task_id.to_string()),
+        Some((physical_ms, counter, node_id, op_id)) => (
+            physical_ms,
+            counter,
+            node_id,
+            op_id,
+            task_id.to_string(),
+        ),
+    }
+}
+
+/// 按子任务 ID 升序确定性地找出一个环；返回环上的子任务 ID 列表。
+fn find_cycle(edges: &HashMap<String, String>) -> Option<Vec<String>> {
+    let mut finished: HashSet<String> = HashSet::new();
+    let mut starts: Vec<&String> = edges.keys().collect();
+    starts.sort();
+    for start in starts {
+        if finished.contains(start) {
+            continue;
+        }
+        let mut path: Vec<String> = Vec::new();
+        let mut position: HashMap<String, usize> = HashMap::new();
+        let mut node: Option<&String> = Some(start);
+        while let Some(current) = node {
+            if !edges.contains_key(current) || finished.contains(current) {
+                break;
+            }
+            if let Some(seen) = position.get(current) {
+                return Some(path[*seen..].to_vec());
+            }
+            position.insert(current.clone(), path.len());
+            path.push(current.clone());
+            node = edges.get(current);
+        }
+        finished.extend(path);
+    }
+    None
+}
+
+/// 解析有效父边与无效原因；无效原因以子任务 ID 为键。
+fn resolve_edges(
+    state: &State,
+    alive: &BTreeSet<String>,
+    task_workspace: &HashMap<String, Option<String>>,
+    workspace_id: &str,
+) -> (HashMap<String, String>, HashMap<String, String>) {
+    let mut edges: HashMap<String, String> = HashMap::new();
+    let mut rejected: HashMap<String, String> = HashMap::new();
+    let cross_workspace = |parent: &str| {
+        matches!(
+            task_workspace.get(parent),
+            Some(Some(owner)) if owner.as_str() != workspace_id
+        )
+    };
+
+    for task_id in alive {
+        let Some(parent) = parent_ref(state, task_id) else {
+            continue;
+        };
+        if parent == task_id.as_str() {
+            rejected.insert(task_id.clone(), PARENT_SELF.to_string());
+            continue;
+        }
+        if !alive.contains(&parent) {
+            let status = if state.deleted("task", &parent) {
+                PARENT_TOMBSTONED
+            } else if cross_workspace(&parent) {
+                PARENT_CROSS_WORKSPACE
+            } else {
+                PARENT_MISSING
+            };
+            rejected.insert(task_id.clone(), status.to_string());
+            continue;
+        }
+        if cross_workspace(&parent) {
+            rejected.insert(task_id.clone(), PARENT_CROSS_WORKSPACE.to_string());
+            continue;
+        }
+        edges.insert(task_id.clone(), parent);
+    }
+
+    // 组合后查环：每个环丢弃父字段写入键最小的边，再以子任务 ID 收尾。
+    while let Some(cycle) = find_cycle(&edges) {
+        let victim = cycle
+            .into_iter()
+            .min_by_key(|child| parent_order_key(state, child));
+        let Some(victim) = victim else {
+            break;
+        };
+        rejected.insert(victim.clone(), PARENT_CYCLE.to_string());
+        edges.remove(&victim);
+    }
+    (edges, rejected)
+}
+
+/// 任务归属工作区：先看分类标签，再看清单，最后兼容兜底清单。
+fn task_workspace_of(
+    state: &State,
+    task_id: &str,
+    list_workspace: &HashMap<String, String>,
+    workspace_id: &str,
+) -> Option<String> {
+    for tag_id in state.elements("task", task_id, "__tag") {
+        if let Some(owner) = list_workspace.get(&tag_id) {
+            return Some(owner.clone());
+        }
+    }
+    let list_id = state.text("task", task_id, "list_id").unwrap_or_default();
+    if let Some(owner) = list_workspace.get(&list_id) {
+        return Some(owner.clone());
+    }
+    if is_fallback_list(&list_id, workspace_id) {
+        return Some(workspace_id.to_string());
+    }
+    if let Some(prefix) = list_id.strip_suffix("-all") {
+        return Some(prefix.to_string());
+    }
+    None
+}
+
+/// 构造当前工作区的任务树投影。
+///
+/// `task_ids` 必须是全部存活任务 ID（先于「今天」过滤、已完成截断与分页完成）；
+/// `task_workspace` 给出任务归属工作区，`None` 表示归属未知（兼容旧数据）。
+// `State` 是本模块的私有 reducer 状态，树投影按约定只供 crate 内部调用。
+#[allow(private_interfaces)]
+pub fn build_task_tree(
+    state: &State,
+    task_ids: &[String],
+    task_workspace: &HashMap<String, Option<String>>,
+    workspace_id: &str,
+) -> HashMap<String, TreeInfo> {
+    let alive: BTreeSet<String> = task_ids.iter().cloned().collect();
+    let (edges, rejected) = resolve_edges(state, &alive, task_workspace, workspace_id);
+
+    let mut children: HashMap<String, Vec<String>> =
+        alive.iter().map(|id| (id.clone(), Vec::new())).collect();
+    let mut roots: Vec<String> = Vec::new();
+    for task_id in &alive {
+        match edges.get(task_id) {
+            None => roots.push(task_id.clone()),
+            Some(parent) => {
+                if let Some(bucket) = children.get_mut(parent) {
+                    bucket.push(task_id.clone());
+                }
+            }
+        }
+    }
+    for bucket in children.values_mut() {
+        bucket.sort();
+    }
+
+    // 迭代遍历（栈），避免深树递归溢出；effective = 自身开关 && 父级有效状态。
+    let mut effective: HashMap<String, bool> = HashMap::new();
+    let mut stack = roots;
+    while let Some(task_id) = stack.pop() {
+        let own = branch_enabled_of(state, &task_id);
+        let parent_effective = edges
+            .get(&task_id)
+            .map(|parent| effective.get(parent).copied().unwrap_or(true))
+            .unwrap_or(true);
+        effective.insert(task_id.clone(), own && parent_effective);
+        if let Some(bucket) = children.get(&task_id) {
+            stack.extend(bucket.iter().cloned());
+        }
+    }
+
+    let mut infos: HashMap<String, TreeInfo> = HashMap::new();
+    for task_id in &alive {
+        let status = if let Some(reason) = rejected.get(task_id) {
+            Some(reason.clone())
+        } else if edges.contains_key(task_id) {
+            Some(PARENT_OK.to_string())
+        } else {
+            None
+        };
+        // 进度只汇总启用的直接子项；清单步骤按勾选计，关闭的完整子任务不计分母。
+        let mut done: u32 = 0;
+        let mut total: u32 = 0;
+        if let Some(bucket) = children.get(task_id) {
+            for child in bucket {
+                if !effective.get(child).copied().unwrap_or(true) {
+                    continue;
+                }
+                total += 1;
+                if state.text("task", child, "status").as_deref() == Some("done") {
+                    done += 1;
+                }
+            }
+        }
+        for step_id in state.elements("task", task_id, "__subtask") {
+            total += 1;
+            if state.bool("task", task_id, &format!("__subtask:{step_id}:done")) {
+                done += 1;
+            }
+        }
+        infos.insert(
+            task_id.clone(),
+            TreeInfo {
+                parent_id: edges.get(task_id).cloned(),
+                parent_status: status,
+                branch_enabled: branch_enabled_of(state, task_id),
+                effective_enabled: effective.get(task_id).copied().unwrap_or(true),
+                branch_order: state.number(
+                    "task",
+                    task_id,
+                    "branch_order",
+                    state.number("task", task_id, "order", 0.0),
+                ),
+                progress_done: done,
+                progress_total: total,
+            },
+        );
+    }
+    infos
 }
 
 /// 增量投影缓存：按 workspace 保存 reducer 状态，只应用水位之后的 op。
@@ -967,6 +1334,30 @@ impl Projection {
             })
             .collect();
 
+        // 任务树投影：必须覆盖全部存活任务，且先于工作区过滤、「今天」过滤、
+        // 已完成截断与分页；树本身只依赖 op 集合，与展示筛选无关。
+        let alive_task_ids: Vec<String> = state
+            .meta
+            .keys()
+            .filter(|(entity_type, id)| entity_type == "task" && !state.deleted("task", id))
+            .map(|(_, id)| id.clone())
+            .collect();
+        let tree_workspace: HashMap<String, Option<String>> = alive_task_ids
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    task_workspace_of(state, id, &list_workspace, &active_workspace),
+                )
+            })
+            .collect();
+        let task_tree = build_task_tree(
+            state,
+            &alive_task_ids,
+            &tree_workspace,
+            &active_workspace,
+        );
+
         // 任务：通过 list_id 反查工作区。
         let mut tasks: Vec<Task> = Vec::new();
         for (entity_type, id) in state.meta.keys() {
@@ -1032,6 +1423,7 @@ impl Projection {
                     .then_with(|| a.id.cmp(&b.id))
             });
 
+            let info = task_tree.get(id);
             tasks.push(Task {
                 id: id.clone(),
                 title: state
@@ -1058,6 +1450,19 @@ impl Projection {
                 },
                 order: state.number("task", id, "order", 0.0),
                 model: meta.and_then(|m| m.model.clone()),
+                parent_task_id: state.text("task", id, "parent_task_id"),
+                parent_id: info.and_then(|tree| tree.parent_id.clone()),
+                parent_status: info.and_then(|tree| tree.parent_status.clone()),
+                branch_enabled: info.map(|tree| tree.branch_enabled).unwrap_or(true),
+                effective_enabled: info.map(|tree| tree.effective_enabled).unwrap_or(true),
+                branch_order: info
+                    .map(|tree| tree.branch_order)
+                    .unwrap_or_else(|| state.number("task", id, "order", 0.0)),
+                branch_view_default: state.text("task", id, "branch_view_default"),
+                assignee_id: state.text("task", id, "assignee_id"),
+                recurrence_run_id: state.text("task", id, "recurrence_run_id"),
+                progress_done: info.map(|tree| tree.progress_done).unwrap_or(0),
+                progress_total: info.map(|tree| tree.progress_total).unwrap_or(0),
             });
         }
         tasks.sort_by(|a, b| {
@@ -1261,6 +1666,82 @@ mod testvectors {
         }
     }
 
+    /// 断言任务树投影：`expect.tree` 必须与当前工作区投影输出的任务逐项一致。
+    ///
+    /// 缺任务、多任务都失败；`branch_order` 仅在向量给出时断言（当前向量省略）。
+    fn assert_tree(state: &State, expect: &Json, workspace_id: &str) {
+        let Some(tree) = expect.get("tree") else {
+            return;
+        };
+        let tree = tree.as_object().expect("expect.tree 必须是对象");
+        // 树覆盖全部存活任务（跨工作区判定需要），但共享向量只列当前工作区的任务；
+        // 这里直接对齐服务端 test_tree_projection.py 的口径，用投影输出比较。
+        let projection =
+            Projection::from_state(state, Some(workspace_id), "u-1", Settings::default(), false);
+
+        let mut actual_ids: Vec<&String> = projection.tasks.iter().map(|task| &task.id).collect();
+        actual_ids.sort();
+        let mut expected_ids: Vec<&String> = tree.keys().collect();
+        expected_ids.sort();
+        assert_eq!(actual_ids, expected_ids, "树投影的任务集合不符");
+
+        for (task_id, expected) in tree {
+            let task = projection
+                .tasks
+                .iter()
+                .find(|task| task.id == *task_id)
+                .unwrap_or_else(|| panic!("任务 {task_id} 未被树投影"));
+            assert_eq!(
+                task.parent_id.as_deref(),
+                expected.get("parent_id").and_then(Json::as_str),
+                "任务 {task_id} 的 parent_id 不符"
+            );
+            assert_eq!(
+                task.parent_status.as_deref(),
+                expected.get("parent_status").and_then(Json::as_str),
+                "任务 {task_id} 的 parent_status 不符"
+            );
+            assert_eq!(
+                task.branch_enabled,
+                expected
+                    .get("branch_enabled")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true),
+                "任务 {task_id} 的 branch_enabled 不符"
+            );
+            assert_eq!(
+                task.effective_enabled,
+                expected
+                    .get("effective_enabled")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true),
+                "任务 {task_id} 的 effective_enabled 不符"
+            );
+            assert_eq!(
+                task.progress_done,
+                expected
+                    .get("progress_done")
+                    .and_then(Json::as_u64)
+                    .unwrap_or(0) as u32,
+                "任务 {task_id} 的 progress_done 不符"
+            );
+            assert_eq!(
+                task.progress_total,
+                expected
+                    .get("progress_total")
+                    .and_then(Json::as_u64)
+                    .unwrap_or(0) as u32,
+                "任务 {task_id} 的 progress_total 不符"
+            );
+            if let Some(order) = expected.get("branch_order").and_then(Json::as_f64) {
+                assert!(
+                    (task.branch_order - order).abs() < 1e-9,
+                    "任务 {task_id} 的 branch_order 不符"
+                );
+            }
+        }
+    }
+
     fn synthetic_op(
         op_id: &str,
         entity_type: &str,
@@ -1284,6 +1765,58 @@ mod testvectors {
             source: "human".to_string(),
             model: None,
         }
+    }
+
+    #[test]
+    fn tree_structure_projection() {
+        let vector = load("tree_structure.json");
+        let state = state_of(&ops_of(&vector));
+        // 向量里的 op 全部属于 ws-t；树投影需要显式的工作区 ID。
+        assert_tree(&state, &vector.expect, "ws-t");
+    }
+
+    #[test]
+    fn tree_cycle_projection() {
+        let vector = load("tree_cycle.json");
+        let state = state_of(&ops_of(&vector));
+        assert_tree(&state, &vector.expect, "ws-t");
+    }
+
+    #[test]
+    fn projection_fills_tree_fields() {
+        let vector = load("tree_structure.json");
+        let state = state_of(&ops_of(&vector));
+        let projection =
+            Projection::from_state(&state, Some("ws-t"), "u-1", Settings::default(), false);
+        fn find<'a>(tasks: &'a [Task], task_id: &str) -> &'a Task {
+            tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .unwrap_or_else(|| panic!("投影缺少任务 {task_id}"))
+        }
+
+        let bolt = find(&projection.tasks, "task-bolt");
+        assert_eq!(bolt.parent_task_id.as_deref(), Some("task-parts"));
+        assert_eq!(bolt.parent_id.as_deref(), Some("task-parts"));
+        assert_eq!(bolt.parent_status.as_deref(), Some("ok"));
+        assert!(bolt.branch_enabled);
+        assert!(!bolt.effective_enabled, "父分支关闭时子任务有效状态必须为关");
+        assert_eq!((bolt.progress_done, bolt.progress_total), (0, 0));
+
+        // 根节点：进度 = 启用的子任务 1 + 清单步骤 2；关闭的分支不计分母。
+        let root = find(&projection.tasks, "task-root");
+        assert_eq!((root.progress_done, root.progress_total), (1, 3));
+        assert_eq!(root.branch_order, 1.0);
+
+        // 新增字段必须按 snake_case 序列化给前端（原有字段仍是 camelCase）。
+        let json = serde_json::to_value(bolt).expect("序列化 Task 失败");
+        assert_eq!(json["branch_enabled"], Json::Bool(true));
+        assert_eq!(json["effective_enabled"], Json::Bool(false));
+        assert_eq!(json["parent_id"], Json::String("task-parts".into()));
+        assert!(
+            json.get("branchEnabled").is_none(),
+            "树字段必须保持 snake_case"
+        );
     }
 
     #[test]

@@ -1,0 +1,925 @@
+{
+  "name": "tree_structure",
+  "description": "复杂任务树：父引用解绑保留任务；关闭分支仍可读但退出活动视图与进度，其下级的有效状态随之为关；进度只汇总启用的直接子项（完整子任务按状态、清单步骤按勾选），关闭项不计分母。",
+  "ops": [
+    {
+      "op_id": "t1-ws-created",
+      "workspace_id": "ws-t",
+      "entity_type": "workspace",
+      "entity_id": "ws-t",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T09:00:00+08:00",
+      "hlc": {
+        "physical_ms": 900,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "t1-ws-name",
+      "workspace_id": "ws-t",
+      "entity_type": "workspace",
+      "entity_id": "ws-t",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "name",
+      "value": "测试空间",
+      "hlc": {
+        "physical_ms": 901,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "t1-member",
+      "workspace_id": "ws-t",
+      "entity_type": "membership",
+      "entity_id": "ws-t:u-1",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__role",
+      "value": "owner",
+      "hlc": {
+        "physical_ms": 902,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-main-created",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "list-main",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T09:00:00+08:00",
+      "hlc": {
+        "physical_ms": 1000,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-main-ws",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "list-main",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "workspace_id",
+      "value": "ws-t",
+      "hlc": {
+        "physical_ms": 1001,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-main-name",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "list-main",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "name",
+      "value": "工作",
+      "hlc": {
+        "physical_ms": 1002,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "list-main-order",
+      "workspace_id": "ws-t",
+      "entity_type": "list",
+      "entity_id": "list-main",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "order",
+      "value": 1.0,
+      "hlc": {
+        "physical_ms": 1003,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "root-created",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T10:00:00+08:00",
+      "hlc": {
+        "physical_ms": 2000,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "root-title",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "title",
+      "value": "设备维护",
+      "hlc": {
+        "physical_ms": 2001,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "root-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "list-main",
+      "hlc": {
+        "physical_ms": 2002,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "root-status",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "status",
+      "value": "todo",
+      "hlc": {
+        "physical_ms": 2003,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "root-order",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "order",
+      "value": 1.0,
+      "hlc": {
+        "physical_ms": 2004,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "prep-created",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-prep",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T10:00:00+08:00",
+      "hlc": {
+        "physical_ms": 2100,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "prep-title",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-prep",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "title",
+      "value": "准备工作",
+      "hlc": {
+        "physical_ms": 2101,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "prep-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-prep",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "list-main",
+      "hlc": {
+        "physical_ms": 2102,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "prep-status",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-prep",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "status",
+      "value": "todo",
+      "hlc": {
+        "physical_ms": 2103,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "prep-order",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-prep",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "order",
+      "value": 1.0,
+      "hlc": {
+        "physical_ms": 2104,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "prep-parent_task_id",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-prep",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "parent_task_id",
+      "value": "task-root",
+      "hlc": {
+        "physical_ms": 2110,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "parts-created",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-parts",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T10:00:00+08:00",
+      "hlc": {
+        "physical_ms": 2200,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "parts-title",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-parts",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "title",
+      "value": "更换备件",
+      "hlc": {
+        "physical_ms": 2201,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "parts-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-parts",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "list-main",
+      "hlc": {
+        "physical_ms": 2202,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "parts-status",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-parts",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "status",
+      "value": "todo",
+      "hlc": {
+        "physical_ms": 2203,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "parts-order",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-parts",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "order",
+      "value": 1.0,
+      "hlc": {
+        "physical_ms": 2204,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "parts-parent_task_id",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-parts",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "parent_task_id",
+      "value": "task-root",
+      "hlc": {
+        "physical_ms": 2210,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "parts-branch_enabled",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-parts",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "branch_enabled",
+      "value": false,
+      "hlc": {
+        "physical_ms": 2211,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "stock-created",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-stock",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T10:00:00+08:00",
+      "hlc": {
+        "physical_ms": 2300,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "stock-title",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-stock",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "title",
+      "value": "耗材盘点",
+      "hlc": {
+        "physical_ms": 2301,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "stock-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-stock",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "list-main",
+      "hlc": {
+        "physical_ms": 2302,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "stock-status",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-stock",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "status",
+      "value": "todo",
+      "hlc": {
+        "physical_ms": 2303,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "stock-order",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-stock",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "order",
+      "value": 1.0,
+      "hlc": {
+        "physical_ms": 2304,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "stock-parent_task_id",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-stock",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "parent_task_id",
+      "value": "task-prep",
+      "hlc": {
+        "physical_ms": 2310,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "bolt-created",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-bolt",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T10:00:00+08:00",
+      "hlc": {
+        "physical_ms": 2400,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "bolt-title",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-bolt",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "title",
+      "value": "订购螺栓",
+      "hlc": {
+        "physical_ms": 2401,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "bolt-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-bolt",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "list-main",
+      "hlc": {
+        "physical_ms": 2402,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "bolt-status",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-bolt",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "status",
+      "value": "todo",
+      "hlc": {
+        "physical_ms": 2403,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "bolt-order",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-bolt",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "order",
+      "value": 1.0,
+      "hlc": {
+        "physical_ms": 2404,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "bolt-parent_task_id",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-bolt",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "parent_task_id",
+      "value": "task-parts",
+      "hlc": {
+        "physical_ms": 2410,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "bolt-branch_enabled",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-bolt",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "branch_enabled",
+      "value": true,
+      "hlc": {
+        "physical_ms": 2411,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "temp-created",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-temp",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__created",
+      "value": "2026-11-01T10:00:00+08:00",
+      "hlc": {
+        "physical_ms": 2500,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "temp-title",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-temp",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "title",
+      "value": "临时任务",
+      "hlc": {
+        "physical_ms": 2501,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "temp-list",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-temp",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "list_id",
+      "value": "list-main",
+      "hlc": {
+        "physical_ms": 2502,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "temp-status",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-temp",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "status",
+      "value": "todo",
+      "hlc": {
+        "physical_ms": 2503,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "temp-order",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-temp",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "order",
+      "value": 1.0,
+      "hlc": {
+        "physical_ms": 2504,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "temp-parent_task_id",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-temp",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "parent_task_id",
+      "value": "task-root",
+      "hlc": {
+        "physical_ms": 2510,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "temp-unbind",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-temp",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "parent_task_id",
+      "value": null,
+      "hlc": {
+        "physical_ms": 2600,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "step-add-1",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "add",
+      "field": "__subtask",
+      "value": "step-1",
+      "hlc": {
+        "physical_ms": 2700,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "step-add-2",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "add",
+      "field": "__subtask",
+      "value": "step-2",
+      "hlc": {
+        "physical_ms": 2701,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "step-1-text",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__subtask:step-1:text",
+      "value": "断电",
+      "hlc": {
+        "physical_ms": 2702,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "step-2-text",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__subtask:step-2:text",
+      "value": "拍照",
+      "hlc": {
+        "physical_ms": 2703,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "step-1-done",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__subtask:step-1:done",
+      "value": true,
+      "hlc": {
+        "physical_ms": 2704,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    },
+    {
+      "op_id": "step-2-done",
+      "workspace_id": "ws-t",
+      "entity_type": "task",
+      "entity_id": "task-root",
+      "actor_id": "u-1",
+      "device_id": "win-a",
+      "operation": "set",
+      "field": "__subtask:step-2:done",
+      "value": false,
+      "hlc": {
+        "physical_ms": 2705,
+        "counter": 0,
+        "node_id": "node-a"
+      },
+      "source": "human"
+    }
+  ],
+  "expect": {
+    "tree": {
+      "task-root": {
+        "parent_id": null,
+        "parent_status": null,
+        "branch_enabled": true,
+        "effective_enabled": true,
+        "progress_done": 1,
+        "progress_total": 3
+      },
+      "task-prep": {
+        "parent_id": "task-root",
+        "parent_status": "ok",
+        "branch_enabled": true,
+        "effective_enabled": true,
+        "progress_done": 0,
+        "progress_total": 1
+      },
+      "task-parts": {
+        "parent_id": "task-root",
+        "parent_status": "ok",
+        "branch_enabled": false,
+        "effective_enabled": false,
+        "progress_done": 0,
+        "progress_total": 0
+      },
+      "task-stock": {
+        "parent_id": "task-prep",
+        "parent_status": "ok",
+        "branch_enabled": true,
+        "effective_enabled": true,
+        "progress_done": 0,
+        "progress_total": 0
+      },
+      "task-bolt": {
+        "parent_id": "task-parts",
+        "parent_status": "ok",
+        "branch_enabled": true,
+        "effective_enabled": false,
+        "progress_done": 0,
+        "progress_total": 0
+      },
+      "task-temp": {
+        "parent_id": null,
+        "parent_status": null,
+        "branch_enabled": true,
+        "effective_enabled": true,
+        "progress_done": 0,
+        "progress_total": 0
+      }
+    }
+  }
+}

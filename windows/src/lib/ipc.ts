@@ -10,12 +10,23 @@ import type {
   AuthResult,
   BootstrapResponse,
   ClipboardStashOutcome,
+  DeviceKeyInfo,
+  DeviceProofResult,
+  DeviceRegisterResult,
   DshStatus,
+  ExecutorKind,
   OpenTaskPayload,
+  RecurrenceCandidateStatusList,
+  RecurrencePlanList,
+  RecurrenceRequestList,
+  RecurrenceRunList,
+  RecurrenceRunResult,
   Settings,
   SyncNoticeDto,
   SyncPreflight,
-  SyncStateDto
+  SyncStateDto,
+  TemplateInstantiateResult,
+  TemplateListResult
 } from './types';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -61,7 +72,37 @@ export const ipc = {
 
   createTask: async (input: CreateTaskPayload): Promise<string> =>
     commands.createTask(input),
+  /** 列出当前工作区模板；未登录或浏览器预览时会抛错，由调用方处理。 */
+  templateList: async (): Promise<TemplateListResult> =>
+    narrow<TemplateListResult>(await commands.templateList()),
 
+  /**
+   * 从模板新建一棵任务树。
+   *
+   * `overrides` 只作用于这一次实例化，不写回模板；未给的覆盖项不参与请求。
+   */
+  templateInstantiate: async (input: {
+    templateId: string;
+    listId: string;
+    title?: string | null;
+    notes?: string | null;
+    priority?: string | null;
+    skipNodeIds?: string[];
+    deactivateNodeIds?: string[];
+    activate?: boolean;
+  }): Promise<TemplateInstantiateResult> =>
+    narrow<TemplateInstantiateResult>(
+      await commands.templateInstantiate(
+        input.templateId,
+        input.listId,
+        input.title ?? null,
+        input.notes ?? null,
+        input.priority ?? null,
+        input.skipNodeIds ?? [],
+        input.deactivateNodeIds ?? [],
+        input.activate ?? true
+      )
+    ),
   updateTaskField: async (taskId: string, field: string, value: unknown): Promise<void> => {
     await commands.updateTaskField(taskId, field, value as Value);
   },
@@ -83,6 +124,47 @@ export const ipc = {
 
   removeSubtask: async (taskId: string, subtaskId: string): Promise<void> => {
     await commands.removeSubtask(taskId, subtaskId);
+  },
+
+  /** 设置或解除父归属：只写 parent_task_id，任务 ID、清单、日期与历史都保留。 */
+  setTaskParent: async (taskId: string, parentTaskId: string | null): Promise<void> => {
+    await commands.setTaskParent(taskId, parentTaskId);
+  },
+
+  /** 切换分支开关；有效启用状态（含祖先）由 Rust 树投影算好带回。 */
+  setBranchEnabled: async (taskId: string, enabled: boolean): Promise<void> => {
+    await commands.setBranchEnabled(taskId, enabled);
+  },
+
+  /**
+   * 调整同一父任务下直接子项的顺序（完整子任务与清单步骤混排）。
+   *
+   * `targetIndex` 是调整后的最终下标；Rust 取相邻两项中间值，
+   * 精度不足时对该父节点的直接子项批量等距重写，返回新位置值。
+   */
+  moveBranchChild: async (
+    parentTaskId: string,
+    childId: string,
+    targetIndex: number
+  ): Promise<number> => commands.moveBranchChild(parentTaskId, childId, targetIndex),
+
+  /** 把清单步骤提升为完整子任务，返回新任务 ID。 */
+  promoteChecklistStep: async (
+    taskId: string,
+    subtaskId: string,
+    expectedText?: string | null
+  ): Promise<string> => commands.promoteChecklistStep(taskId, subtaskId, expectedText ?? null),
+
+  /** 删除分支：promote 只删当前任务并提升直属子任务，cascade 删整棵子树。 */
+  deleteTaskBranch: async (
+    taskId: string,
+    mode: 'promote' | 'cascade',
+    expectedChildIds: string[]
+  ): Promise<number> => commands.deleteTaskBranch(taskId, mode, expectedChildIds),
+
+  /** 任务级默认视图；传 null 清除默认，退回个人上次选择。 */
+  setTaskViewDefault: async (taskId: string, view: 'list' | 'graph' | null): Promise<void> => {
+    await commands.setTaskViewDefault(taskId, view);
   },
 
   getHistory: async (
@@ -212,6 +294,92 @@ export const ipc = {
   setAiKey: async (apiKey: string): Promise<boolean> => commands.setAiKey(apiKey),
 
   clearAiKey: async (): Promise<boolean> => commands.clearAiKey(),
+
+  /* ---------- 重演计划（设备执行） ---------- */
+
+  /** 本机设备身份与密钥状态；不联网，未登录也能读。 */
+  recurrenceDeviceInfo: async (): Promise<DeviceKeyInfo> =>
+    narrow<DeviceKeyInfo>(await commands.recurrenceDeviceInfo()),
+
+  /** 生成（或复用）本机密钥并登记公钥；forceRegister 用于服务端记录丢失后的重新登记。 */
+  ensureDeviceKey: async (forceRegister = false): Promise<DeviceRegisterResult> =>
+    narrow<DeviceRegisterResult>(await commands.ensureDeviceKey(forceRegister)),
+
+  /** 取设备持有证明（内存缓存到过期）；force 强制重新签名。 */
+  proveDevice: async (force = false): Promise<DeviceProofResult> =>
+    narrow<DeviceProofResult>(await commands.proveDevice(force)),
+
+  recurrencePlanList: async (workspaceId: string): Promise<RecurrencePlanList> =>
+    narrow<RecurrencePlanList>(await commands.recurrencePlanList(workspaceId)),
+
+  recurrencePlanRuns: async (workspaceId: string, planId: string): Promise<RecurrenceRunList> =>
+    narrow<RecurrenceRunList>(await commands.recurrencePlanRuns(workspaceId, planId)),
+
+  recurrencePlanStatus: async (
+    workspaceId: string,
+    planId: string,
+    action: 'pause' | 'resume'
+  ): Promise<void> => {
+    await commands.recurrencePlanStatus(workspaceId, planId, action);
+  },
+
+  recurrencePlanQuota: async (
+    workspaceId: string,
+    planId: string,
+    extra: number,
+    resume: boolean
+  ): Promise<void> => {
+    await commands.recurrencePlanQuota(workspaceId, planId, extra, resume);
+  },
+
+  recurrencePlanExecutor: async (
+    workspaceId: string,
+    planId: string,
+    action: 'request' | 'confirm' | 'abort',
+    executorKind: ExecutorKind,
+    executorId: string | null
+  ): Promise<void> => {
+    await commands.recurrencePlanExecutor(workspaceId, planId, action, executorKind, executorId);
+  },
+
+  recurrencePlanRun: async (
+    workspaceId: string,
+    planId: string
+  ): Promise<RecurrenceRunResult> =>
+    narrow<RecurrenceRunResult>(await commands.recurrencePlanRun(workspaceId, planId)),
+
+  /** 计划待处理的手动请求；执行设备离线时的等待态就以它为准。 */
+  recurrencePlanRequests: async (
+    workspaceId: string,
+    planId: string
+  ): Promise<RecurrenceRequestList> =>
+    narrow<RecurrenceRequestList>(await commands.recurrencePlanRequests(workspaceId, planId)),
+
+  /** 取消仍在等待的手动请求；已被处理时返回 `cancelled: false`。 */
+  recurrencePlanRequestCancel: async (
+    workspaceId: string,
+    planId: string,
+    requestId: string
+  ): Promise<RecurrenceRunResult> =>
+    narrow<RecurrenceRunResult>(
+      await commands.recurrencePlanRequestCancel(workspaceId, planId, requestId)
+    ),
+
+  recurrencePlanDelete: async (workspaceId: string, planId: string): Promise<void> => {
+    await commands.recurrencePlanDelete(workspaceId, planId);
+  },
+
+  recurrenceDeviceRun: async (
+    workspaceId: string,
+    planId: string,
+    triggerKind: 'manual' | 'cron'
+  ): Promise<void> => {
+    await commands.recurrenceDeviceRun(workspaceId, planId, triggerKind);
+  },
+
+  /** 各计划最近一次本地候选结果（生成成功/失败原因/失败草稿）；只读本地检查点。 */
+  recurrenceCandidateStatus: async (): Promise<RecurrenceCandidateStatusList> =>
+    narrow<RecurrenceCandidateStatusList>(await commands.recurrenceCandidateStatus()),
 
   buildAiPrompt: async (prompt: string, workspaceId?: string | null): Promise<string> =>
     commands.aiBuildPrompt(prompt, workspaceId ?? null),

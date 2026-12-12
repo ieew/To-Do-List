@@ -44,6 +44,8 @@ fun SwipeTaskRow(
     modifier: Modifier = Modifier,
     titleStyle: TextStyle = Tokens.Type.taskTitle,
     swipeEnabled: Boolean = true,
+    /** 行内「已关闭」徽标，见 [TaskRow.showClosedBadge]。 */
+    showClosedBadge: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     val state = rememberSwipeToDismissBoxState(
@@ -81,6 +83,7 @@ fun SwipeTaskRow(
             onToggle = onToggle,
             onClick = onClick,
             titleStyle = titleStyle,
+            showClosedBadge = showClosedBadge,
         )
     }
 }

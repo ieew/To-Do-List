@@ -214,12 +214,20 @@ fn show_windows(
         let task = task_id.map(str::to_string);
         let workspace = workspace_id.map(str::to_string);
         toast = toast.on_activated(move |_| {
-            // 点击通知：把主窗口拉回来，并让前端定位到任务。
+            // 点击通知：把主窗口拉回来；分支可能刚被关闭，定位前按最新投影再确认。
             crate::windows::focus_main(&handle);
-            let _ = handle.emit(
-                "open-task",
-                serde_json::json!({ "taskId": task, "workspaceId": workspace }),
-            );
+            let still_visible = task
+                .as_deref()
+                .map(|task_id| {
+                    super::runner::reminder_still_visible(&handle, task_id, workspace.as_deref())
+                })
+                .unwrap_or(true);
+            if still_visible {
+                let _ = handle.emit(
+                    "open-task",
+                    serde_json::json!({ "taskId": task, "workspaceId": workspace }),
+                );
+            }
             Ok(())
         });
     }

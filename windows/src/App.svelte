@@ -11,6 +11,7 @@
   import TaskView from './components/TaskView.svelte';
   import TitleBar from './components/TitleBar.svelte';
   import Toast from './components/Toast.svelte';
+  import TemplateInstantiateModal from './components/TemplateInstantiateModal.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import { ipc } from './lib/ipc';
   import { attachmentViewer } from './lib/attachment-viewer.svelte';
@@ -28,6 +29,7 @@
   /* 非首屏组件按需加载：启动时不必解析浏览器预览专用的便利贴与低频视图。 */
   const loadCalendarView = lazy(() => import('./components/CalendarView.svelte'));
   const loadStatsView = lazy(() => import('./components/StatsView.svelte'));
+  const loadRecurrencePanel = lazy(() => import('./components/RecurrencePanel.svelte'));
   const loadGlobalHistory = lazy(() => import('./components/GlobalHistory.svelte'));
   const loadStickyMode = lazy(() => import('./components/StickyMode.svelte'));
   const loadFloatingSticky = lazy(() => import('./components/FloatingSticky.svelte'));
@@ -215,6 +217,10 @@
             {#await loadStatsView() then { default: StatsView }}
               <StatsView />
             {/await}
+          {:else if store.view === 'recurrence'}
+            {#await loadRecurrencePanel() then { default: RecurrencePanel }}
+              <RecurrencePanel />
+            {/await}
           {:else}
             <TaskView />
           {/if}
@@ -252,6 +258,9 @@
   {/if}
 
   <QuickAddModal />
+  {#if store.templateModalOpen}
+    <TemplateInstantiateModal onClose={() => (store.templateModalOpen = false)} />
+  {/if}
   <AiIntentModal />
   <ContextMenu />
   <AttachmentViewer />

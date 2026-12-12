@@ -65,6 +65,7 @@ private val TAB_LABELS = listOf("通用", "外观", "AI", "提醒", "数据")
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenMembers: (String) -> Unit,
+    onOpenRecurrence: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = viewModel(),
 ) {
@@ -170,6 +171,7 @@ fun SettingsScreen(
                             now = now,
                             onLogin = { loginOpen = true },
                             onOpenMembers = onOpenMembers,
+                            onOpenRecurrence = onOpenRecurrence,
                         )
 
                         1 -> AppearancePanel(state, viewModel)
@@ -248,6 +250,7 @@ private fun CommonPanel(
     now: Long,
     onLogin: () -> Unit,
     onOpenMembers: (String) -> Unit,
+    onOpenRecurrence: (String) -> Unit,
 ) {
     val colors = TodoTheme.colors
     var serverEditOpen by remember { mutableStateOf(false) }
@@ -276,6 +279,12 @@ private fun CommonPanel(
                 onClick = { if (!state.busy) viewModel.retryRejected() },
             )
         }
+        SettingDivider()
+        SettingRow(
+            title = "重演计划",
+            description = "查看计划状态、执行方与轮次，暂停或手动请求一轮",
+            onClick = { onOpenRecurrence(state.projection.activeWorkspaceId) },
+        )
         SettingDivider()
         SettingRow(
             title = "工作区与成员",

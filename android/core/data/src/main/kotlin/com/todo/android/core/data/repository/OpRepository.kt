@@ -19,6 +19,29 @@ data class PulledOp(
     val seq: Long,
 )
 
+/**
+ * 一页 pull 涉及的原子组边界。
+ *
+ * 一次复合命令（步骤提升、删除分支、模板实例化、重演轮次）写入的 op 在服务端 `op_log` 里是
+ * 连续 seq 区间；组内 op 必须整组落库，游标不能停在组中间。
+ */
+data class PulledOpGroup(
+    val groupId: String,
+    val workspaceId: String,
+    val kind: String,
+    val startSeq: Long,
+    val endSeq: Long,
+    val opCount: Int,
+)
+
+/** 一页 pull 的安装结果：真正落库条数、落库后的游标，以及被拦下的不完整组。 */
+data class PullInstallResult(
+    val applied: Int,
+    val cursor: Long,
+    val installedGroups: List<PulledOpGroup>,
+    val incompleteGroups: List<PulledOpGroup>,
+)
+
 data class ReauthPendingSnapshot internal constructor(
     val baseSeq: Long?,
     val ops: List<PendingOp>,
@@ -165,7 +188,19 @@ interface OpRepository {
     /** 把被拒 op 放回待推送队列，返回重回队列的条数。 */
     suspend fun retryRejected(): Int
 
-    suspend fun applyPulled(ops: List<PulledOp>, nextSeq: Long, serverHlc: Hlc?): Int
+    /**
+     * 安装一页 pull 结果：组内 op 与普通 op 在同一个 Room 事务内写入，然后推进游标。
+     *
+     * [groups] 里任一组的 op 区间不完整时，该组及之后的 op 都不落库、游标停在组起点之前，
+     * 由返回值的 [PullInstallResult.incompleteGroups] 告知调用方用 `since_seq` 重拉。
+     * 旧服务端不返回 groups 时退化为既有逐条行为。
+     */
+    suspend fun applyPulled(
+        ops: List<PulledOp>,
+        nextSeq: Long,
+        serverHlc: Hlc?,
+        groups: List<PulledOpGroup> = emptyList(),
+    ): PullInstallResult
 
     suspend fun importOps(ops: List<Op>): ImportResult
 

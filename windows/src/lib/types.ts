@@ -2,7 +2,7 @@ export type Priority = 'high' | 'mid' | 'low';
 export type TaskStatus = 'todo' | 'done';
 export type Source = 'human' | 'ai' | 'import';
 export type DrawerTab = 'detail' | 'history';
-export type MainView = 'today' | 'calendar' | 'stats';
+export type MainView = 'today' | 'calendar' | 'stats' | 'recurrence';
 export type SyncStatus =
   | 'signed_out'
   | 'syncing'
@@ -31,6 +31,8 @@ export interface Subtask {
   id: string;
   text: string;
   done: boolean;
+  /** 父任务内的位置；缺省时按数组下标排序（旧数据兜底）。 */
+  order?: number;
 }
 
 export interface Task {
@@ -53,6 +55,30 @@ export interface Task {
   completedAt: string | null;
   order: number;
   model?: string;
+  // 复杂任务树字段：与 Rust `Task` 的 serde 输出同名（snake_case），
+  // 全部可选——旧数据、浏览器演示数据缺这些字段时按「根任务 + 分支启用」处理。
+  /** 原始父引用（LWW 胜出值）。 */
+  parent_task_id?: string | null;
+  /** 树投影后的有效父任务 ID；根任务为 null。 */
+  parent_id?: string | null;
+  /** 父边裁决：ok / self / missing / tombstoned / cross_workspace / cycle。 */
+  parent_status?: string | null;
+  /** 节点自身分支开关。 */
+  branch_enabled?: boolean;
+  /** 自身与祖先开关的组合结果；列表与提醒按它过滤。 */
+  effective_enabled?: boolean;
+  /** 同级位置，缺省回退 `order`。 */
+  branch_order?: number;
+  /** 任务级默认视图：list / graph / null。 */
+  branch_view_default?: 'list' | 'graph' | null;
+  /** 负责人（工作区成员 ID）。 */
+  assignee_id?: string | null;
+  /** 来源轮次 ID（重演执行命令写入）。 */
+  recurrence_run_id?: string | null;
+  /** 启用的直接子项中已完成的数量。 */
+  progress_done?: number;
+  /** 启用的直接子项总数（关闭的子分支不计入分母）。 */
+  progress_total?: number;
 }
 
 export interface Workspace {
@@ -330,4 +356,237 @@ export interface AuthRegisterInput {
   displayName?: string;
   workspaceName?: string;
   inviteCode?: string;
+}
+
+/* ---------- 重演计划（设备执行） ---------- */
+
+/** 计划状态，与服务端 `recurrence_control.status` 一一对应。 */
+export type RecurrencePlanStatus =
+  | 'active'
+  | 'pause_requested'
+  | 'paused'
+  | 'exhausted'
+  | 'blocked'
+  | 'transferring';
+
+/** 唯一执行方：服务器或某台指定客户端设备。 */
+export type ExecutorKind = 'server' | 'device';
+
+/**
+ * `GET /v1/recurrence/plans` 的单条计划。
+ *
+ * 字段是服务端原样的 snake_case：这是 HTTP 返回值，不是 op 投影，
+ * 前端不改写也不缓存为权威状态。
+ */
+export interface RecurrencePlan {
+  plan: {
+    plan_id: string;
+    workspace_id: string;
+    name: string;
+    source_kind: string;
+    source_id: string | null;
+    list_id: string;
+    mount_task_id: string | null;
+    trigger: 'manual' | 'cron';
+    cron: string | null;
+    timezone: string | null;
+    /** `-1` 表示不限额。 */
+    count_limit: number;
+    until_at: string | null;
+    skip_if_running: boolean;
+    executor_kind: ExecutorKind;
+    executor_id: string | null;
+    revision: number;
+  };
+  status: RecurrencePlanStatus;
+  status_reason: string | null;
+  executor_kind: ExecutorKind;
+  executor_id: string | null;
+  executor_epoch: number;
+  next_due_ms: number | null;
+  count_used: number;
+  runs: number;
+  paused_at_ms: number | null;
+  resumed_at_ms: number | null;
+  pending_executor_kind: ExecutorKind | null;
+  pending_executor_id: string | null;
+}
+
+export interface RecurrencePlanList {
+  workspace_id: string;
+  plans: RecurrencePlan[];
+}
+
+/** `GET /v1/recurrence/plans/{id}/runs` 的单轮（新的在前）。 */
+export interface RecurrenceRun {
+  run_id: string;
+  plan_id: string;
+  trigger_kind: string;
+  trigger_key: string;
+  scheduled_at_ms: number;
+  source_revision: number;
+  root_task_id: string | null;
+  status: string | null;
+  submitted_at: string | null;
+}
+
+export interface RecurrenceRunList {
+  plan_id: string;
+  runs: RecurrenceRun[];
+}
+
+/**
+ * 候选 ID 冲突时留存的失败草稿（存在本地检查点，不自动重试）。
+ *
+ * 草稿保留候选树与 ID 映射以便人工排查；界面只展示摘要，不把整棵树铺开。
+ */
+export interface RecurrenceCandidateDraft {
+  triggerKey: string;
+  candidateRevision: number | null;
+  candidates: unknown;
+  idMap: Record<string, string>;
+  createdAtMs: number;
+}
+
+/** 某计划最近一次本地候选结果（设备执行前在本地展开的任务树）。 */
+export interface RecurrenceCandidateStatus {
+  planId: string;
+  generatedAtMs: number;
+  /** 本地结构校验是否通过（候选树是否生成成功）。 */
+  generated: boolean;
+  /** 候选节点数；生成失败时为 0。 */
+  nodeCount: number;
+  /** 模板来源的模板修订；内联与快照来源为 null。 */
+  revision: number | null;
+  /** accepted（已受理）/ rejected（被拒）/ draft（ID 冲突，留作草稿）。 */
+  outcome: 'accepted' | 'rejected' | 'draft' | string;
+  /** 可识别错误码，例如 candidate_invalid / revision_conflict。 */
+  code: string | null;
+  message: string;
+  draft: RecurrenceCandidateDraft | null;
+}
+
+export interface RecurrenceCandidateStatusList {
+  plans: RecurrenceCandidateStatus[];
+}
+
+/** 本机设备身份与密钥状态。 */
+export interface DeviceKeyInfo {
+  signedIn: boolean;
+  /** 本机在服务端注册的 device_id（与推送通道共用同一身份）。 */
+  deviceId: string | null;
+  /** 本地密钥文件里记录的 device_id；与 deviceId 不同说明需要重新登记。 */
+  keyDeviceId: string | null;
+  publicKey: string | null;
+  /** 公钥是否已在当前账号下登记。 */
+  registered: boolean;
+  proofExpiresAtMs: number | null;
+  /** 本机定时调度的运行状态；更早版本的 Rust 端不返回该字段。 */
+  scheduler?: SchedulerStatusView | null;
+}
+
+/** 本机调度器状态（由 Rust 后台循环写入，进程重启后从空开始）。 */
+export interface SchedulerStatusView {
+  /** 调度循环是否在运行。 */
+  running: boolean;
+  /** 上次检查时刻（UTC 毫秒）。 */
+  lastCheckMs: number | null;
+  /** 上次结果码：submitted / idle / rejected / network_error / auth_required 等。 */
+  lastResultCode: string | null;
+  /** 上次结果的中文说明。 */
+  lastResultMessage: string | null;
+  /** 最近一次成功提交的计划与触发键。 */
+  lastPlanId: string | null;
+  lastTriggerKey: string | null;
+  lastSubmitMs: number | null;
+  /** 下一次检查时刻。 */
+  nextCheckMs: number | null;
+  /** 本轮判定为到期的计划数。 */
+  pendingDue: number;
+  /** 连续失败次数（网络失败时用于退避）。 */
+  consecutiveFailures: number;
+  /** 本轮备注：跳过原因或提交失败原因（执行方不是本机、计划暂停、证明失效等）。 */
+  lastNote: string | null;
+}
+
+export interface DeviceRegisterResult {
+  deviceId: string;
+  publicKey: string;
+  serverUrl: string;
+  registered: boolean;
+}
+
+export interface DeviceProofResult {
+  deviceId: string;
+  expiresAtMs: number | null;
+  /** 是否直接复用了内存里的持有证明。 */
+  cached: boolean;
+}
+
+/**
+ * "手动请求等待态"：设备执行的计划由非执行方设备发起时只会排队，
+ * 执行设备上线后才会真正生成一轮。
+ */
+export interface RecurrenceRequest {
+  request_id: string;
+  plan_id: string;
+  workspace_id: string;
+  requested_by: string;
+  trigger_key: string;
+  /** pending（等待中）/ cancelled（已取消）/ handled（执行设备已处理）。 */
+  status: string;
+  created_at_ms: number;
+  handled_at_ms: number | null;
+}
+
+export interface RecurrenceRequestList {
+  plan_id: string;
+  requests: RecurrenceRequest[];
+}
+
+/**
+ * 手动运行的返回值。
+ *
+ * 服务器执行的计划直接生成一轮（`queued` 缺省），设备执行的计划返回排队结果。
+ * 其余字段原样透传自服务端，只在自己要用的地方取值。
+ */
+export interface RecurrenceRunResult {
+  plan_id?: string;
+  request_id?: string;
+  queued?: boolean;
+  status?: string;
+  message?: string;
+  cancelled?: boolean;
+  [key: string]: unknown;
+}
+
+/* ---------- 任务模板 ---------- */
+
+/** `GET /v1/templates` 的单条模板：`definition` 保留原始 JSON 供界面展开节点。 */
+export interface TemplateSummary {
+  id: string;
+  name: string;
+  revision: number;
+  /** 定义里的节点数（由 Rust 侧统计，界面用来提示生成规模）。 */
+  nodeCount: number;
+  definition: unknown;
+}
+
+export interface TemplateListResult {
+  workspaceId: string;
+  templates: TemplateSummary[];
+}
+
+/** 模板实例化结果：服务端原子写入后本地已拉取到位。 */
+export interface TemplateInstantiateResult {
+  rootTaskId: string | null;
+  /** false 表示同一 command_id 的重复实例化，服务端返回了已有的树。 */
+  created: boolean;
+  taskCount: number;
+  templateRevision: number | null;
+  commandId: string;
+  /** 本地本次拉取的 op 数。 */
+  pulled: number;
+  /** 本地投影是否发生了变化（真时界面必须刷新）。 */
+  changed: boolean;
 }

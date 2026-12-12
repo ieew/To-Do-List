@@ -34,6 +34,20 @@ import {
   viewTasks,
   type SelectorContext
 } from './selectors';
+import {
+  branchChildren,
+  descendantTaskIds,
+  isBranchEnabled,
+  normalizeViewMode,
+  reorderBranchChildren,
+  resolveViewMode,
+  DEFAULT_BRANCH_VIEW,
+  LAST_VIEW_STORAGE_KEY,
+  type BranchViewMode
+} from './task-tree';
+
+/** 每任务「上次使用视图」的本机偏好键（与全局上次使用分开存）。 */
+const TASK_VIEW_STORAGE_KEY = 'todo.branchView.perTask';
 
 export { ALL_LIST_ID };
 import type {
@@ -107,6 +121,25 @@ export interface NewTaskInput {
   source?: Source;
   subtasks?: string[];
   model?: string;
+  /** 新建复杂任务入口：创建即挂到这个父任务下；不给表示顶层任务。 */
+  parentTaskId?: string | null;
+  /** 在父任务里的位置；与 Rust 一致，缺省时界面不传，由后端排在末尾。 */
+  branchOrder?: number | null;
+}
+
+/**
+ * 浏览器预览下的「排在末尾」：位置取该父下直接子项（清单步骤 + 完整子任务）的最大值 + 1。
+ * 桌面端由 Rust 的 `next_branch_order` 计算，两边语义一致。
+ */
+function nextBranchOrder(tasks: Task[], parentId: string): number {
+  const children = tasks.filter((task) => task.parent_id === parentId);
+  const steps = tasks.find((task) => task.id === parentId)?.subtasks ?? [];
+  const max = Math.max(
+    -1,
+    ...children.map((task) => task.branch_order ?? task.order ?? 0),
+    ...steps.map((step, index) => step.order ?? index)
+  );
+  return max + 1;
 }
 
 function fieldValue(task: Task, field: TaskField): unknown {
@@ -171,6 +204,47 @@ function assignField(task: Task, field: TaskField, value: unknown): void {
   }
 }
 
+/* --------------------- 分支视图的本机偏好 --------------------- */
+
+function readStoredBranchView(): BranchViewMode {
+  try {
+    return normalizeViewMode(localStorage.getItem(LAST_VIEW_STORAGE_KEY)) ?? DEFAULT_BRANCH_VIEW;
+  } catch {
+    // 隐私模式或存储被禁用：退回全局默认，不影响其它功能。
+    return DEFAULT_BRANCH_VIEW;
+  }
+}
+
+/** 每任务「上次使用视图」，形如 `{ "task-abc": "graph" }`。 */
+function readStoredTaskViews(): Record<string, BranchViewMode> {
+  try {
+    const raw = localStorage.getItem(TASK_VIEW_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, BranchViewMode> = {};
+    for (const [taskId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const mode = normalizeViewMode(value);
+      if (mode) out[taskId] = mode;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistBranchViewPreference(
+  mode: BranchViewMode,
+  perTask: Record<string, BranchViewMode>
+): void {
+  try {
+    localStorage.setItem(LAST_VIEW_STORAGE_KEY, mode);
+    localStorage.setItem(TASK_VIEW_STORAGE_KEY, JSON.stringify(perTask));
+  } catch {
+    /* 存储不可用时忽略：偏好只是体验优化，业务数据仍只存在 Rust 投影里。 */
+  }
+}
+
 class TodoStore {
   /* 浏览器预览使用内存投影；Tauri 模式启动后由 bootstrap 覆盖。 */
   tasks = $state<Task[]>(seedTasks());
@@ -213,12 +287,46 @@ class TodoStore {
 
   collapsedGroups = $state<Record<string, boolean>>({ done: false });
 
+  /**
+   * 分支视图：列表与图形共用同一份投影与命令。
+   * 切换只更新个人偏好（本机 localStorage），任务级默认视图另走 `branch_view_default`。
+   */
+  branchView = $state<BranchViewMode>(readStoredBranchView());
+  /** 是否显示被关闭分支限制的任务；关闭项默认不进列表、日历、统计与计数。 */
+  showDisabledBranches = $state(false);
+  /** 每任务「上次使用视图」：本机偏好，键为任务 ID。 */
+  private lastBranchViews = $state<Record<string, BranchViewMode>>(readStoredTaskViews());
+
+  /** 当前生效的分支视图：上次使用（本机）> 全局默认。 */
+  get activeBranchView(): BranchViewMode {
+    return this.branchView;
+  }
+
+  /** 指定任务的视图：上次使用 > 任务默认 > 全局默认。 */
+  branchViewFor(taskId: string | null): BranchViewMode {
+    const task = this.taskById(taskId);
+    return resolveViewMode(
+      taskId ? this.lastBranchViews[taskId] : null,
+      task?.branch_view_default,
+      this.branchView
+    );
+  }
+
+  /** 记录个人视图偏好：同时更新该任务与全局「上次使用」。 */
+  rememberBranchView(taskId: string | null, mode: BranchViewMode): void {
+    this.branchView = mode;
+    if (taskId) this.lastBranchViews = { ...this.lastBranchViews, [taskId]: mode };
+    persistBranchViewPreference(this.branchView, this.lastBranchViews);
+  }
+
   stickyMode = $state(false);
   floatingStickies = $state<FloatingStickyState[]>([]);
 
   settingsOpen = $state(false);
   settingsSection = $state('appearance');
   quickAddOpen = $state(false);
+  /** 「从模板新建」对话框；模板读取与实例化都在模态框里完成。 */
+  templateModalOpen = $state(false);
   aiOpen = $state(false);
   aiKeyConfigured = $state(!isTauri);
 
@@ -522,7 +630,8 @@ class TodoStore {
       doneLimit: this.doneLimit,
       statsRange: this.statsRange,
       view: this.view,
-      now: this.currentTime
+      now: this.currentTime,
+      showDisabledBranches: this.showDisabledBranches
     };
   }
 
@@ -879,6 +988,7 @@ class TodoStore {
     }
     const allowedTagIds = new Set(this.userTags.map((tag) => tag.id));
     const tagIds = [...new Set((input.tagIds ?? []).filter((id) => allowedTagIds.has(id)))];
+    const parentTaskId = input.parentTaskId?.trim() || null;
 
     if (isTauri) {
       try {
@@ -894,7 +1004,9 @@ class TodoStore {
           tagIds,
           source,
           subtasks: input.subtasks ?? [],
-          model: input.model
+          model: input.model,
+          parentTaskId: input.parentTaskId ?? null,
+          branchOrder: input.branchOrder ?? null
         });
         await this.refresh();
         return this.taskById(createdId) ?? null;
@@ -921,7 +1033,11 @@ class TodoStore {
       createdAt: new Date().toISOString(),
       completedAt: null,
       order: this.tasks.length,
-      model: input.model
+      model: input.model,
+      // 浏览器预览没有树投影：按新建约定就地补父子字段与位置，界面行为与桌面端一致。
+      parent_task_id: parentTaskId,
+      parent_id: parentTaskId,
+      branch_order: parentTaskId ? nextBranchOrder(this.tasks, parentTaskId) : undefined
     };
     this.tasks.unshift(task);
     this.tasks.forEach((item, index) => {
@@ -1281,6 +1397,247 @@ class TodoStore {
         newText: `"${truncate(subtask.text, 18)}"`
       }
     });
+  }
+
+  /* ------------------------- 复杂任务树命令 ------------------------- */
+
+  /** 演示模式（浏览器）下按与 Rust 投影相同的口径重算有效启用与进度。 */
+  private recomputeBranchState(): void {
+    const byId = new Map(this.tasks.map((task) => [task.id, task]));
+    const effective = new Map<string, boolean>();
+    const resolve = (task: Task, guard: number): boolean => {
+      const cached = effective.get(task.id);
+      if (cached !== undefined) return cached;
+      const parent = task.parent_id ? byId.get(task.parent_id) : undefined;
+      // 祖先链理论上无环；guard 只防脏数据把演示模式卡死。
+      const inherited = parent && guard > 0 ? resolve(parent, guard - 1) : true;
+      const value = task.branch_enabled !== false && inherited;
+      effective.set(task.id, value);
+      return value;
+    };
+    for (const task of this.tasks) resolve(task, this.tasks.length);
+    for (const task of this.tasks) {
+      task.effective_enabled = effective.get(task.id) ?? true;
+      const counted = this.tasks.filter(
+        (item) => item.parent_id === task.id && item.effective_enabled !== false
+      );
+      task.progress_total = counted.length + task.subtasks.length;
+      task.progress_done =
+        counted.filter((item) => item.status === 'done').length +
+        task.subtasks.filter((step) => step.done).length;
+    }
+  }
+
+  /** 设置或解除父归属：不拷贝业务字段，任务 ID、清单、日期、提醒与历史都保留。 */
+  async setTaskParent(taskId: string, parentTaskId: string | null): Promise<void> {
+    const task = this.taskById(taskId);
+    if (!task) return;
+    if (parentTaskId && !this.taskById(parentTaskId)) return;
+
+    if (isTauri) {
+      try {
+        await ipc.setTaskParent(taskId, parentTaskId);
+        await this.refresh();
+        this.showToast(parentTaskId ? '已绑定到所选任务' : '已解除归属', 'ok');
+      } catch (error) {
+        this.showToast(errorMessage(error), 'error');
+      }
+      return;
+    }
+
+    task.parent_task_id = parentTaskId;
+    task.parent_id = parentTaskId;
+    this.recomputeBranchState();
+    this.showToast(parentTaskId ? '已绑定到所选任务' : '已解除归属', 'ok');
+  }
+
+  /** 切换分支开关；关闭的分支仍可查看，但退出活动待办、进度统计与提醒。 */
+  async setBranchEnabled(taskId: string, enabled: boolean): Promise<void> {
+    const task = this.taskById(taskId);
+    if (!task) return;
+
+    if (isTauri) {
+      try {
+        await ipc.setBranchEnabled(taskId, enabled);
+        await this.refresh();
+        this.showToast(enabled ? '已启用该分支' : '已关闭该分支', 'ok');
+      } catch (error) {
+        this.showToast(errorMessage(error), 'error');
+      }
+      return;
+    }
+
+    task.branch_enabled = enabled;
+    this.recomputeBranchState();
+    this.showToast(enabled ? '已启用该分支' : '已关闭该分支', 'ok');
+  }
+
+  /**
+   * 把清单步骤提升为完整子任务：新建任务 + 移除原步骤是一组不可分的写入，
+   * Rust 侧在单个本地事务里完成；`expectedText` 用于检测提交前内容已变化。
+   */
+  async promoteChecklistStep(
+    taskId: string,
+    subtaskId: string,
+    expectedText?: string | null
+  ): Promise<string | null> {
+    const task = this.taskById(taskId);
+    const step = task?.subtasks.find((item) => item.id === subtaskId);
+    if (!task || !step) return null;
+
+    if (isTauri) {
+      try {
+        const promotedId = await ipc.promoteChecklistStep(taskId, subtaskId, expectedText ?? step.text);
+        await this.refresh();
+        this.showToast('已提升为完整子任务', 'ok');
+        return promotedId;
+      } catch (error) {
+        this.showToast(errorMessage(error), 'error');
+        return null;
+      }
+    }
+
+    const index = task.subtasks.findIndex((item) => item.id === subtaskId);
+    const promoted: Task = {
+      id: uid('task'),
+      title: step.text,
+      notes: '',
+      startAt: new Date().toISOString(),
+      dueAt: null,
+      remindAt: null,
+      priority: 'mid',
+      status: step.done ? 'done' : 'todo',
+      listId: task.listId,
+      categoryIds: [...task.categoryIds],
+      tagIds: [],
+      subtasks: [],
+      source: task.source,
+      createdAt: new Date().toISOString(),
+      completedAt: step.done ? new Date().toISOString() : null,
+      order: this.tasks.length,
+      parent_task_id: task.id,
+      parent_id: task.id,
+      branch_enabled: true,
+      effective_enabled: true,
+      branch_order: index
+    };
+    task.subtasks = task.subtasks.filter((item) => item.id !== subtaskId);
+    this.tasks.push(promoted);
+    this.recomputeBranchState();
+    this.showToast('已提升为完整子任务', 'ok');
+    return promoted.id;
+  }
+
+  /**
+   * 删除任务分支。
+   *
+   * `promote` 只删当前任务并把直属完整子任务提升一级，`cascade` 删整棵子树。
+   * `expectedChildIds` 是界面提交时看到的直属子任务集合，由 Rust 按提交时的
+   * 投影比对，不一致返回 `tree_conflict`，避免按过期范围误删。
+   */
+  async deleteTaskBranch(taskId: string, mode: 'promote' | 'cascade'): Promise<boolean> {
+    const task = this.taskById(taskId);
+    if (!task) return false;
+    const expectedChildIds = this.tasks
+      .filter((item) => item.parent_id === taskId)
+      .map((item) => item.id);
+
+    if (isTauri) {
+      try {
+        await ipc.deleteTaskBranch(taskId, mode, expectedChildIds);
+        await this.refresh();
+        if (this.selectedTaskId === taskId) this.closeDrawer();
+        this.showToast(mode === 'promote' ? '已删除当前任务并提升直属子任务' : '已删除整个分支', 'ok');
+        return true;
+      } catch (error) {
+        this.showToast(errorMessage(error), 'error');
+        return false;
+      }
+    }
+
+    const removed = new Set<string>(
+      mode === 'cascade' ? [taskId, ...descendantTaskIds(this.tasks, taskId)] : [taskId]
+    );
+    for (const childId of expectedChildIds) {
+      const child = this.taskById(childId);
+      if (!child) continue;
+      child.parent_task_id = null;
+      child.parent_id = null;
+    }
+    this.tasks = this.tasks.filter((item) => !removed.has(item.id));
+    this.recomputeBranchState();
+    if (this.selectedTaskId && removed.has(this.selectedTaskId)) this.closeDrawer();
+    this.showToast(mode === 'promote' ? '已删除当前任务并提升直属子任务' : '已删除整个分支', 'ok');
+    return true;
+  }
+
+  /** 设置任务级默认视图；传 null 清除，退回个人「上次使用」。 */
+  async setTaskViewDefault(taskId: string, view: BranchViewMode | null): Promise<void> {
+    const task = this.taskById(taskId);
+    if (!task) return;
+
+    if (isTauri) {
+      try {
+        await ipc.setTaskViewDefault(taskId, view);
+        await this.refresh();
+        this.showToast(view ? '已设为该任务的默认视图' : '已清除任务默认视图', 'ok');
+      } catch (error) {
+        this.showToast(errorMessage(error), 'error');
+      }
+      return;
+    }
+
+    task.branch_view_default = view;
+    this.showToast(view ? '已设为该任务的默认视图' : '已清除任务默认视图', 'ok');
+  }
+
+  /** 该任务的直属子项（完整子任务 + 清单步骤混排，清单步骤排在同位置前面）。 */
+  branchChildrenOf(taskId: string) {
+    const task = this.taskById(taskId);
+    return task ? branchChildren(this.tasks, task) : [];
+  }
+
+  /**
+   * 调整同一父任务下直接子项的顺序（完整子任务与清单步骤混排）。
+   *
+   * 桌面端由 Rust 取相邻两项中间值、精度不足时批量等距重排；浏览器演示模式
+   * 按目标下标等距重写本机数据，保证演示交互一致。
+   */
+  async moveBranchChild(parentId: string, childId: string, targetIndex: number): Promise<void> {
+    if (isTauri) {
+      try {
+        await ipc.moveBranchChild(parentId, childId, targetIndex);
+        await this.refresh();
+      } catch (error) {
+        this.showToast(errorMessage(error), 'error');
+      }
+      return;
+    }
+
+    const parent = this.taskById(parentId);
+    if (!parent) return;
+    const updates = reorderBranchChildren(branchChildren(this.tasks, parent), childId, targetIndex);
+    if (updates.length === 0) return;
+    for (const item of updates) {
+      if (item.kind === 'step') {
+        const step = parent.subtasks.find((entry) => entry.id === item.id);
+        if (step) step.order = item.order;
+      } else {
+        const task = this.taskById(item.id);
+        if (task) task.branch_order = item.order;
+      }
+    }
+    this.showToast('已调整子项顺序', 'info');
+  }
+
+  /** 直属完整子任务数量，界面上用来提示删除范围。 */
+  childTaskCount(taskId: string): number {
+    return this.tasks.filter((task) => task.parent_id === taskId).length;
+  }
+
+  /** 被关闭分支限制的任务数量，列表据此提示「显示已关闭」。 */
+  get hiddenBranchTaskCount(): number {
+    return this.tasks.filter((task) => !isBranchEnabled(task)).length;
   }
 
   async reorderTask(draggedId: string, targetId: string): Promise<void> {

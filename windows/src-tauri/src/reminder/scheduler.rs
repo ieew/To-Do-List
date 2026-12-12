@@ -18,6 +18,18 @@ pub struct ReminderTask {
     pub last_fired_at: Option<i64>,
     /// 稍后提醒的目标时刻（毫秒）。
     pub snooze_until: Option<i64>,
+    /// 有效分支开关：自身与全部祖先开关的组合结果。
+    ///
+    /// 关闭的分支既不进候选，也不投递；恢复后仍按原提醒时间与补发窗口处理。
+    pub effective_enabled: bool,
+}
+
+/// 提醒候选判定：任务未完成，且所在分支仍有效启用。
+///
+/// 扫描、投递与通知点击共用这一个判定。分支可能在候选取出后被关闭，
+/// 所以投递前与点击回调里都要用最新投影再确认一次，避免刚关分支还弹出提醒。
+pub fn is_reminder_candidate(effective_enabled: bool, status: &str) -> bool {
+    effective_enabled && status != "done"
 }
 
 /// 免打扰窗口（本地分钟数，0–1439）。
@@ -130,7 +142,7 @@ pub fn plan(
     let current_minutes = local_minutes(now_ms, offset_seconds);
 
     for task in tasks {
-        if task.status == "done" {
+        if !is_reminder_candidate(task.effective_enabled, &task.status) {
             continue;
         }
         // 同一条 remind_at 只触发一次；改提前量不会导致重复提醒。
@@ -207,6 +219,7 @@ mod tests {
             due_at: None,
             last_fired_at: None,
             snooze_until: None,
+            effective_enabled: true,
         }
     }
 
@@ -343,5 +356,40 @@ mod tests {
         let result = plan(&[first, second], now, 0, 0, no_dnd());
         assert_eq!(result.fire[0].task_id, "a");
         assert_eq!(result.fire[1].task_id, "b");
+    }
+
+    #[test]
+    fn closed_branch_task_is_not_a_candidate() {
+        let now = 1_000 * MINUTE;
+        let mut closed = task(now - MINUTE);
+        closed.effective_enabled = false;
+        let result = plan(&[closed], now, 0, 0, no_dnd());
+        assert!(result.fire.is_empty(), "关闭分支的任务不能进入投递列表");
+        assert!(result.defer.is_empty());
+        assert!(result.drop.is_empty());
+        assert_eq!(result.next_at, None, "关闭分支的任务不参与下一次触发时刻");
+    }
+
+    #[test]
+    fn reopening_branch_restores_catch_up_and_respects_ledger() {
+        let now = 1_000 * MINUTE;
+        let remind_at = now - 10 * MINUTE;
+        let mut reopened = task(remind_at);
+        // 关闭期间不扫描；恢复后仍按原提醒时间走补发窗口。
+        assert!(is_reminder_candidate(reopened.effective_enabled, &reopened.status));
+        let result = plan(&[reopened.clone()], now, 0, 0, no_dnd());
+        assert_eq!(result.fire.len(), 1);
+        assert!(!result.fire[0].overdue);
+
+        // 已经发过同一条 remind_at：去重账本让恢复后不再重复提醒。
+        reopened.last_fired_at = Some(remind_at);
+        assert!(plan(&[reopened], now, 0, 0, no_dnd()).fire.is_empty());
+    }
+
+    #[test]
+    fn candidate_requires_both_branch_enabled_and_unfinished() {
+        assert!(is_reminder_candidate(true, "todo"));
+        assert!(!is_reminder_candidate(false, "todo"), "分支关闭不候选");
+        assert!(!is_reminder_candidate(true, "done"), "已完成任务不提醒");
     }
 }

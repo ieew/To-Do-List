@@ -22,7 +22,11 @@ logger = logging.getLogger("todo.sync")
 
 
 async def push(
-    services: Services, user_id: str, request: PushRequest
+    services: Services,
+    user_id: str,
+    request: PushRequest,
+    *,
+    protocol_version: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     settings = services.settings
     if len(request.ops) > settings.max_ops_per_push:
@@ -32,6 +36,15 @@ async def push(
         )
     ops = [item.to_op() for item in request.ops]
     at_ms = now_ms()
+
+    # 工作区开启严格模式时才拦截旧客户端；默认放行。
+    if ops:
+        from app.features.workspace_capability import usecase as capability_usecase
+
+        for workspace_id in {op.workspace_id for op in ops}:
+            await capability_usecase.enforce_client_protocol(
+                services, workspace_id, protocol_version
+            )
 
     async def txn(
         conn: aiosqlite.Connection,
@@ -102,9 +115,27 @@ async def push(
 
     if accepted:
         from app.features.history import usecase as history_usecase
+        from app.features.recurrence import usecase as recurrence_usecase
 
         for workspace_id in {op.workspace_id for op in ops}:
             history_usecase.schedule_snapshot_if_due(services, workspace_id)
+
+        # 分支启停会改变挂载计划的可执行性：对齐之后再把数据变更信号发出去。
+        touched_workspaces = {
+            op.workspace_id
+            for op, result in zip(ops, results, strict=False)
+            if result["status"] == "accepted"
+            and op.entity_type == "task"
+            and op.field in {"parent_task_id", "branch_enabled", "__deleted"}
+        }
+        for workspace_id in sorted(touched_workspaces):
+            try:
+                await recurrence_usecase.reconcile_after_tree_change(
+                    services, workspace_id=workspace_id, at_ms=at_ms
+                )
+            except Exception:  # noqa: BLE001 - 计划对齐失败不能影响同步本身
+                logger.warning("重演计划对齐失败 ws=%s", workspace_id, exc_info=True)
+
         await _signal_data_change(services, user_id, ops, server_seq)
 
     return 200, {"server_hlc": server_hlc, "server_seq": server_seq, "results": results}
@@ -140,6 +171,10 @@ async def _accept_op(
     if op.actor_id != user_id:
         raise OpRejected("actor_mismatch")
 
+    # 系统来源只允许服务端内部命令（重演轮次等）产生，普通同步通道一律拒收。
+    if op.source == "system":
+        raise OpRejected("reserved_source")
+
     if op.physical_ms > at_ms + settings.hlc_max_future_ms:
         server_hlc = await ops_repo.server_hlc_snapshot(conn)
         raise OpRejected("hlc_too_far_ahead", server_hlc=server_hlc.to_wire())
@@ -159,7 +194,10 @@ async def _accept_op(
         first_field_ok = (
             (op.entity_type == "workspace" and op.field == "__created")
             or (op.entity_type == "membership" and op.field == "__role")
-            or (op.entity_type in {"list", "tag", "task"} and op.field == "__created")
+            or (
+                op.entity_type in {"list", "tag", "task", "task_template"}
+                and op.field == "__created"
+            )
         )
         if not first_field_ok:
             raise OpRejected("entity_not_created")
@@ -170,6 +208,9 @@ async def _accept_op(
         list_owner = await ops_repo.get_entity_workspace(conn, "list", str(op.value))
         if list_owner != op.workspace_id:
             raise OpRejected("unknown_list")
+
+    if op.entity_type == "task" and op.field == "parent_task_id" and op.operation == "set":
+        await _guard_task_parent(conn, op)
 
     bootstrap = await _is_bootstrap(conn, op, caches)
     if bootstrap:
@@ -207,6 +248,35 @@ async def _accept_op(
     caches["has_membership"].pop(op.workspace_id, None)
     caches["role_ops"].pop(op.entity_id, None)
     return seq
+
+
+async def _guard_task_parent(conn: aiosqlite.Connection, op: Op) -> None:
+    """父引用必须是同工作区的存活任务，且不能形成环。
+
+    分布式并发仍可能造成暂时无效的边，由树投影按写入键裁决兜底；这里是正常
+    命令路径上的即时校验。
+    """
+    parent_id = op.value
+    if parent_id is None:
+        return
+    if parent_id == op.entity_id:
+        raise OpRejected("invalid_parent", message="任务不能成为自己的父任务")
+    parent_workspace = await ops_repo.get_entity_workspace(conn, "task", str(parent_id))
+    if parent_workspace != op.workspace_id:
+        raise OpRejected("invalid_parent")
+
+    seen = {op.entity_id}
+    cursor: Any = parent_id
+    for _ in range(1000):
+        if cursor is None:
+            return
+        if cursor in seen:
+            raise OpRejected("parent_cycle")
+        seen.add(cursor)
+        cursor = await ops_repo.latest_field_value(
+            conn, op.workspace_id, "task", str(cursor), "parent_task_id"
+        )
+    raise OpRejected("parent_cycle")
 
 
 def _role_allows(role: str, op: Op, user_id: str) -> bool:

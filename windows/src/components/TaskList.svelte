@@ -1,6 +1,8 @@
 <script lang="ts">
   import { CheckSquare, ChevronDown, Plus, Search } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
+  import { flattenTree } from '../lib/task-tree';
+  import type { Task } from '../lib/types';
   import TaskRow from './TaskRow.svelte';
 
   const groups = $derived(store.groups);
@@ -35,6 +37,15 @@
           : '这个清单还没有任务'
   );
   const resultCount = $derived(groups.reduce((sum, group) => sum + group.tasks.length, 0));
+  /** 图形视图：同一批任务按父子关系缩进 + 连线呈现，数据与命令不变。 */
+  const graphMode = $derived(store.branchView === 'graph');
+  const hiddenBranchCount = $derived(store.hiddenBranchTaskCount);
+
+  /** 分组内的行：列表视图平铺，图形视图按树序带缩进。 */
+  function rowsOf(tasks: Task[]): { task: Task; depth: number }[] {
+    if (!graphMode) return tasks.map((task) => ({ task, depth: 0 }));
+    return flattenTree(tasks).map((row) => ({ task: row.task, depth: row.depth }));
+  }
 </script>
 
 {#if store.loading}
@@ -91,10 +102,11 @@
       </div>
 
       {#if group.key === 'search' || !store.collapsedGroups[group.key]}
-        {#each group.tasks as task (task.id)}
+        {#each rowsOf(group.tasks) as row (row.task.id)}
           <TaskRow
-            {task}
-            active={store.selectedTaskId === task.id && store.drawerOpen}
+            task={row.task}
+            depth={row.depth}
+            active={store.selectedTaskId === row.task.id && store.drawerOpen}
             onopen={(t) => store.openTask(t.id)}
             ontoggle={(t) => store.toggleTask(t.id)}
             oncontext={(event, t) => store.openContextMenu(event.clientX, event.clientY, t.id)}
@@ -109,6 +121,12 @@
       {/if}
     </section>
   {/each}
+
+  {#if !store.showDisabledBranches && hiddenBranchCount > 0}
+    <button class="show-disabled" onclick={() => (store.showDisabledBranches = true)}>
+      显示已关闭（{hiddenBranchCount} 项被关闭分支隐藏）
+    </button>
+  {/if}
 
   {#if !searchActive}
     <button class="quick-add" onclick={() => store.openQuickAddWindow()}>
@@ -176,6 +194,25 @@
     font-size: var(--text-base);
     font-weight: var(--weight-semibold);
     color: var(--color-text-2);
+  }
+
+  /* 「显示已关闭」入口：关闭分支里的任务默认不进活动列表。 */
+  .show-disabled {
+    display: block;
+    width: 100%;
+    margin-top: var(--space-3);
+    padding: 8px var(--space-3);
+    border: none;
+    border-radius: var(--radius-md);
+    background: var(--color-border-2);
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+    text-align: left;
+  }
+
+  .show-disabled:hover {
+    background: var(--color-border);
+    color: var(--color-text);
   }
 
   .quick-add {

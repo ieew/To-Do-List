@@ -20,6 +20,8 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:data"))
     implementation(project(":core:sync"))
+    // 模板实例化要读 ApiResult 的分支（core:sync 用 implementation 依赖它，不传递）。
+    implementation(project(":core:network"))
     implementation(project(":core:designsystem"))
 
     implementation(platform(libs.androidx.compose.bom))

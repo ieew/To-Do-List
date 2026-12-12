@@ -10,3 +10,5 @@ mod runner;
 
 #[cfg(feature = "desktop")]
 pub use runner::{start, wake};
+#[cfg(feature = "desktop")]
+pub(crate) use runner::reminder_still_visible;

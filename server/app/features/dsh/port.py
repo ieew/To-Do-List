@@ -182,8 +182,15 @@ async def insert_message(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            msg_id, user_id, device_id, kind, payload, created_at,
-            expires_at, source_kind, source_ref,
+            msg_id,
+            user_id,
+            device_id,
+            kind,
+            payload,
+            created_at,
+            expires_at,
+            source_kind,
+            source_ref,
         ),
     )
     seq = int(cursor.lastrowid or 0)

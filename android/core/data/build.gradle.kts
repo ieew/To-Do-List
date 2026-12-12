@@ -42,6 +42,12 @@ ksp {
     arg("room.generateKotlin", "true")
 }
 
+// 迁移测试读的是 unit test 的 assets；schema 由 KSP 在编译期写出，
+// 干净构建时「合并 assets」可能先跑，导致刚新增的版本号读不到 → 显式建立依赖。
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("UnitTestAssets") }.configureEach {
+    dependsOn("kspDebugKotlin")
+}
+
 dependencies {
     api(project(":core:domain"))
 

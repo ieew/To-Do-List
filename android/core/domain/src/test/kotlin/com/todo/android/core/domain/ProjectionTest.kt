@@ -103,4 +103,76 @@ class ProjectionTest {
         assertTrue(projection.tasks.isEmpty())
         assertNull(projection.activeWorkspace)
     }
+
+    @Test
+    fun `深树用迭代遍历不触发递归栈溢出`() {
+        val depth = 2000
+        val ops = ArrayList<Op>()
+        ops += testOp(
+            "deep-list-created",
+            EntityType.LIST,
+            "list-deep",
+            Fields.CREATED,
+            str("2026-11-01T09:00:00+08:00"),
+            10,
+            workspaceId = "ws-deep",
+        )
+        ops += testOp(
+            "deep-list-ws",
+            EntityType.LIST,
+            "list-deep",
+            Fields.WORKSPACE_ID,
+            str("ws-deep"),
+            11,
+            workspaceId = "ws-deep",
+        )
+        repeat(depth) { index ->
+            val taskId = "t$index"
+            val base = 100L + index * 10L
+            ops += testOp(
+                "$taskId-created",
+                EntityType.TASK,
+                taskId,
+                Fields.CREATED,
+                str("2026-11-01T10:00:00+08:00"),
+                base,
+                workspaceId = "ws-deep",
+            )
+            ops += testOp(
+                "$taskId-list",
+                EntityType.TASK,
+                taskId,
+                Fields.LIST_ID,
+                str("list-deep"),
+                base + 1,
+                workspaceId = "ws-deep",
+            )
+            if (index > 0) {
+                ops += testOp(
+                    "$taskId-parent",
+                    EntityType.TASK,
+                    taskId,
+                    Fields.PARENT_TASK_ID,
+                    str("t${index - 1}"),
+                    base + 2,
+                    workspaceId = "ws-deep",
+                )
+            }
+        }
+
+        val state = MergeState.applyAll(ops)
+        val tree = Projection.buildTaskTree(
+            state,
+            (0 until depth).map { "t$it" },
+            emptyMap(),
+            "ws-deep",
+        )
+
+        assertEquals(depth, tree.size)
+        val leaf = tree.getValue("t${depth - 1}")
+        assertEquals("t${depth - 2}", leaf.parentId)
+        assertEquals(ParentStatus.OK, leaf.parentStatus)
+        assertTrue(leaf.effectiveEnabled)
+        assertEquals(0, leaf.progressTotal)
+    }
 }

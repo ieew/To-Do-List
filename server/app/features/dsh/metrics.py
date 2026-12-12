@@ -114,9 +114,7 @@ class DshMetrics:
                 "last_sweep_ms": self.last_sweep_ms,
             },
             # §4.6 追加：按设备拆开看，才能回答「是哪一端在空转」。
-            "by_device": {
-                key: dict(slot) for key, slot in sorted(self._by_device.items())
-            },
+            "by_device": {key: dict(slot) for key, slot in sorted(self._by_device.items())},
         }
 
 

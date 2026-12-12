@@ -43,6 +43,13 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 val settings = settingsStore.current()
                 val task = projectionHolder.projection.value.tasks.firstOrNull { it.id == taskId }
+                // 分支刚关闭时，已排上的闹钟可能还没被取消：回调里再看一次最新投影，
+                // 关闭的分支（自身或任一祖先）既不弹，也不写「已触发」记录——
+                // 恢复后仍按原时间去重与补发。
+                if (task != null && !task.effectiveEnabled) {
+                    scheduler.rescheduleAll()
+                    return@launch
+                }
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: task?.title
                 val inDnd = settings.dndEnabled &&
                     ReminderScheduler.isInDnd(System.currentTimeMillis(), settings.dndStart, settings.dndEnd)

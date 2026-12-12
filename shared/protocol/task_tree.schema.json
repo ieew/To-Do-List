@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://todo.local/protocol/task_tree.schema.json",
+  "title": "TaskTreeProjection",
+  "description": "复杂任务树的投影派生字段。原始父引用由字段级 LWW 合并；其余字段是确定性投影结果，只读，任何写入口都不得回写。三端（Python / Rust / Kotlin）必须对相同 op 集合给出相同结果，并以 shared/testvectors/tree_structure.json、tree_cycle.json 为一致性基准。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "parent_task_id",
+    "parent_id",
+    "parent_status",
+    "branch_enabled",
+    "effective_enabled",
+    "branch_order",
+    "branch_view_default",
+    "assignee_id",
+    "recurrence_run_id",
+    "progress_done",
+    "progress_total"
+  ],
+  "properties": {
+    "parent_task_id": {
+      "description": "原始的 parent_task_id 字段胜出值。解绑写 null，保留原 list_id 与任务 ID。",
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "parent_id": {
+      "description": "投影后的有效父任务 ID；无父、自引用、缺失、墓碑、跨工作区或被环裁决丢弃时为 null。",
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "parent_status": {
+      "description": "父边的派生状态。null 表示没有父引用；ok 表示父边有效；其余为被拒绝的派生原因。",
+      "enum": ["ok", "self", "missing", "tombstoned", "cross_workspace", "cycle", null]
+    },
+    "branch_enabled": {
+      "description": "节点自身的分支开关，缺省为 true（旧数据不补写 op）。",
+      "type": "boolean"
+    },
+    "effective_enabled": {
+      "description": "branch_enabled 与全部祖先有效状态的合成结果，根节点的上级状态视为 true。",
+      "type": "boolean"
+    },
+    "branch_order": {
+      "description": "父任务详情中的子项位置，与任务在清单里的 order 分开；缺省取任务自身 order。",
+      "type": "number"
+    },
+    "branch_view_default": {
+      "description": "任务级默认视图。每用户的上次选择属于个人偏好，不能写入该共享字段。",
+      "enum": ["list", "graph", null]
+    },
+    "assignee_id": {
+      "description": "当前工作区成员 ID 或 null。成员离开后保留历史引用，界面提示重新选择。",
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "recurrence_run_id": {
+      "description": "任务来源轮次，由执行命令写入；普通编辑、历史恢复与导入不得改写。",
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "progress_done": {
+      "description": "已完成的启用直接子项数量：完整子任务按 status=done，清单步骤按 done。关闭项不计分母。",
+      "type": "integer",
+      "minimum": 0
+    },
+    "progress_total": {
+      "description": "启用的直接子项总数；为 0 时界面显示明确空态。",
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

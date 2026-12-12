@@ -25,7 +25,9 @@ async def push(client: AsyncClient, token: str, device_id: str, msg_id: str) -> 
     response = await client.post(
         "/v1/dsh/push",
         json={
-            "device_id": device_id, "kind": "notify", "msg_id": msg_id,
+            "device_id": device_id,
+            "kind": "notify",
+            "msg_id": msg_id,
             "payload": {"title": "x"},
         },
         headers=auth(token),
@@ -120,9 +122,7 @@ async def test_metrics_split_counters_by_device(client: AsyncClient) -> None:
     )
     assert broadcast.status_code == 200, broadcast.text
 
-    body = (
-        await client.get("/v1/dsh/metrics", headers=auth(token))
-    ).json()
+    body = (await client.get("/v1/dsh/metrics", headers=auth(token))).json()
 
     by_device = body["by_device"]
     assert by_device[phone_id]["pull"] == 1

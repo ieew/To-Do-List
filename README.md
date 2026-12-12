@@ -123,6 +123,21 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 
 完整协议：[`docs/server-protocol.md`](docs/server-protocol.md) 第十五节；客户端协作：[`docs/android-ime-dsh-channel.md`](docs/android-ime-dsh-channel.md)。
 
+## 复杂任务、模板与重演计划（摘要）
+
+| 概念 | 约定 |
+| --- | --- |
+| 任务树 | 父子归属是 `task` 的字段（`parent_task_id`），不是新实体；解绑写 `null`，任务 ID、清单、日期、状态、提醒与历史都保留，子树跟随移动 |
+| 清单步骤 vs 完整子任务 | 步骤仍是 `__subtask` 集合（`text/done/order`）；完整子任务与普通待办同一身份，可继续有子项；两者在父详情里混排，步骤排在同位置的完整子任务之前 |
+| 分支启停 | `branch_enabled` 是节点自身开关，`effective_enabled = 自身 && 祖先`；关闭后仍可查看，但退出活动视图、进度与提醒 |
+| 进度 | 只汇总启用的直接子项：完整子任务按完成状态、清单步骤按勾选；关闭项不计分母 |
+| 环与无效边 | 投影期按父字段写入键丢弃成环的边，自引用/缺失/墓碑/跨工作区父边记录为 `parent_status` 并排除；不在历史里追加解绑 op |
+| 模板 | `task_template.definition` 是版本化文档（单根、无环、深度与节点上限）；实例化在单事务内写完整棵树，时间支持 `unset / absolute / relative` |
+| 重演计划 | 定义走普通同步；执行权、额度与调度水位只在服务端控制表串行推进；唯一键 `(计划, 定时点|请求ID)` 保证重试不出第二棵树 |
+| 唯一执行方 | 服务器或一台指定设备；设备需登记 Ed25519 公钥并完成持有证明，交接必须 `request → confirm`，原执行方未确认前不自动切换 |
+
+实现范围、验收命令与真实结果见 [`docs/complex-tasks-progress.md`](docs/complex-tasks-progress.md)，协议细节见 [`docs/server-protocol.md`](docs/server-protocol.md) 第十九章。
+
 ## 文档索引
 
 > 32 份文档按「什么时候该读」分组。**只读你需要的那一组**，不要一次全读——
@@ -234,3 +249,5 @@ powershell -ExecutionPolicy Bypass -File tools\build.ps1
 - 手机剪贴板同步依赖输入法进程存活，App 自建通道只承担通知/提醒。
 - dsh 消息默认 72 小时过期，长时间离线会丢弃过期提醒。
 - AI 功能需要用户自备模型端点与 API Key。
+- 重演计划的设备执行需要客户端持有 Ed25519 密钥；Android 仅在 API 33+ 提供系统 Keystore 生成能力，低版本设备只做计划管理与手动请求，不发放执行权。
+- 重演轮次的提交仍由服务端在事务内生成任务树；设备端的离线本地生成与对账尚未实现。

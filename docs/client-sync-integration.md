@@ -183,3 +183,42 @@ npm run verify:sync
 - `server_hlc` 不会因客户端 push 前进，只能 `max(local, server_hlc)`。
 - 被拒 op 会在本地长期保留（含 `sync_error`），可通过 SQLite 导出排查。
 - 每轮 refresh 仍会全量读取 op_log 重建投影；op 数量增长后需要增量投影优化。
+
+## 十一、复杂任务树与重演计划
+
+### 11.1 树字段在投影里
+
+任务树不需要新协议：父引用是 `task.parent_task_id` 的普通字段 op，服务端在投影里派生 `parent_id`、`parent_status`、`branch_enabled`、`effective_enabled`、`branch_order`、`branch_view_default`、`assignee_id`、`recurrence_run_id`、`progress_done`、`progress_total`（契约见 `shared/protocol/task_tree.schema.json`）。
+
+- 客户端写 `parent_task_id`（绑定/解绑/移动）、`branch_enabled`（启停）、`branch_view_default`（任务默认视图）即可，服务端会即时校验自引用、跨工作区与成环。
+- **不要把派生字段写回 op**：`parent_id`、`parent_status`、`effective_enabled`、`progress_*` 都是投影结果。
+- `recurrence_run_id` 是保留字段：普通 push 会被 `reserved_field` 拒绝，只有执行命令能写。
+
+### 11.2 复合命令
+
+| 命令 | 路由 | 幂等键 |
+| --- | --- | --- |
+| 提升清单步骤 | `POST /v1/tasks/{id}/promote-step` | `command_id` |
+| 删除任务分支 | `POST /v1/tasks/{id}/delete-branch`（`mode` = `promote` / `cascade`） | `command_id` + `expected_child_ids` |
+| 模板保存 / 实例化 | `POST /v1/templates`、`POST /v1/templates/{id}/instantiate` | `command_id` + `expected_revision` |
+
+复合命令由服务端在单事务内写完整组 op 并进入同一 `op_log`，客户端正常 pull 即可；离线时也可以自行组合普通 op（客户端本地实现），但要注意本地缺少环检测，提交后仍需服务端裁决。
+
+### 11.3 重演计划
+
+计划定义（`recurrence_plan`）走普通同步；**控制状态**（状态、额度、下次触发、执行版本）以 `recurrence_control` op 随 pull 下发，客户端只读。计划的增删改与暂停/恢复/手动/额度/执行方切换走 HTTP：
+
+- `GET /v1/recurrence/plans?workspace_id=`、`POST /v1/recurrence/plans`、`PATCH ...`、`POST .../status`、`POST .../quota`、`DELETE ...`
+- 手动触发：`POST .../run`（`request_id` 幂等）
+- 执行方交接：`POST .../executor`（`request` → `confirm`/`abort`，仅 owner）
+- 设备提交：`POST .../runs` + `X-Device-Proof`
+
+Windows 端实现见 `windows/src-tauri/src/recurrence/`（`flow.rs` 不依赖 tauri，便于单测）与 `windows/src/components/RecurrencePanel.svelte`。
+
+### 11.4 设备执行与本地调度
+
+1. 本地生成 Ed25519 密钥对，私钥只留本机；用 dsh 设备注册拿 `device_id`，再 `POST /v1/devices/key` 登记公钥。
+2. 需要提交轮次时：`POST /v1/devices/challenge` 取 nonce → 对 `"{device_id}:{nonce}"` 签名 → `POST /v1/devices/prove` 换 `proof_token`（10 分钟），缓存到临期再刷新。
+3. 定时轮次只用服务端返回的 `next_due_ms` 构造 `trigger_key = "sched:{next_due_ms}"`；服务端会校验它等于当前调度水位，防止用旧键提前消耗额度。手动轮次用 `manual:{uuid}`。
+4. 同一触发键重试返回原轮次（`created: false`），所以进程重启、网络重试都不会产生第二棵树。
+5. 设备本地调度建议：前台可见时每分钟检查、后台用系统允许的周期任务兜底；只提交当前 `next_due_ms`，不补建历史触发点。

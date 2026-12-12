@@ -92,6 +92,20 @@ class TestVectorTest {
     }
 
     @Test
+    fun `树结构向量：父边过滤、有效启用与进度与三端一致`() {
+        val vector = Vectors.load("tree_structure.json")
+        val state = MergeState.applyAll(Vectors.ops(vector))
+        Vectors.assertTree(Projection.build(state, "ws-t", "u-1"), vector.expect())
+    }
+
+    @Test
+    fun `树查环向量：并发成环丢父字段写入键最小的边`() {
+        val vector = Vectors.load("tree_cycle.json")
+        val state = MergeState.applyAll(Vectors.ops(vector))
+        Vectors.assertTree(Projection.build(state, "ws-t", "u-1"), vector.expect())
+    }
+
+    @Test
     fun `测试向量目录已从仓库根同步`() {
         val dir = java.io.File("src/test/resources/testvectors")
         val files = dir.listFiles { file -> file.extension == "json" }.orEmpty()

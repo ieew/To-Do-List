@@ -17,12 +17,28 @@ export const commands = {
 	 */
 	deleteWorkspace: (workspaceId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("delete_workspace", { workspaceId }, options),
 	createTask: (input: CreateTaskInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_task", { input }, options),
+	/**  列出当前工作区的任务模板（服务端为准，按修订号倒序）。 */
+	templateList: (options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_list", undefined, options),
+	/**  从模板新建一棵任务树：服务端原子写入后本地拉取一次，返回主任务 ID。 */
+	templateInstantiate: (templateId: string, listId: string, title: string | null, notes: string | null, priority: string | null, skipNodeIds: string[], deactivateNodeIds: string[], activate: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_instantiate", { templateId, listId, title, notes, priority, skipNodeIds, deactivateNodeIds, activate }, options),
 	updateTaskField: (taskId: string, field: string, value: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_task_field", { taskId, field, value }, options),
 	deleteTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_task", { taskId }, options),
 	reorderTask: (taskId: string, targetId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reorder_task", { taskId, targetId }, options),
 	addSubtask: (taskId: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("add_subtask", { taskId, text }, options),
 	toggleSubtask: (taskId: string, subtaskId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("toggle_subtask", { taskId, subtaskId }, options),
 	removeSubtask: (taskId: string, subtaskId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_subtask", { taskId, subtaskId }, options),
+	/**  设置或解除父归属：只写 parent_task_id，其余业务字段与历史保留。 */
+	setTaskParent: (taskId: string, parentTaskId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_task_parent", { taskId, parentTaskId }, options),
+	/**  调整父详情里直接子项的顺序（完整子任务与清单步骤混排），返回新位置值。 */
+	moveBranchChild: (parentTaskId: string, childId: string, targetIndex: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("move_branch_child", { parentTaskId, childId, targetIndex }, options),
+	/**  切换分支开关（branch_enabled）；有效启用状态由树投影按祖先链计算。 */
+	setBranchEnabled: (taskId: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_branch_enabled", { taskId, enabled }, options),
+	/**  把清单步骤提升为完整子任务：新建任务并移除原步骤，同一本地事务内完成。 */
+	promoteChecklistStep: (taskId: string, subtaskId: string, expectedText: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("promote_checklist_step", { taskId, subtaskId, expectedText }, options),
+	/**  删除任务分支：mode = promote（只删当前并提升直属子任务）/ cascade（删整棵子树）。 */
+	deleteTaskBranch: (taskId: string, mode: string, expectedChildIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<number>("delete_task_branch", { taskId, mode, expectedChildIds }, options),
+	/**  设置任务默认视图（branch_view_default）；传 null 清除默认。 */
+	setTaskViewDefault: (taskId: string, view: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_task_view_default", { taskId, view }, options),
 	getHistory: (workspaceId: string | null, taskId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<HistoryOp_Serialize[]>("get_history", { workspaceId, taskId }, options),
 	/**  撤销单条 op：生成反向 op 并标记 `__undo_of`。 */
 	undoOp: (opId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("undo_op", { opId }, options),
@@ -93,6 +109,20 @@ export const commands = {
 	aiKeyStatus: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("ai_key_status", undefined, options),
 	setAiKey: (apiKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_ai_key", { apiKey }, options),
 	clearAiKey: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("clear_ai_key", undefined, options),
+	recurrenceDeviceInfo: (options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_device_info", undefined, options),
+	ensureDeviceKey: (forceRegister: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("ensure_device_key", { forceRegister }, options),
+	proveDevice: (force: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("prove_device", { force }, options),
+	recurrencePlanList: (workspaceId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_list", { workspaceId }, options),
+	recurrencePlanRuns: (workspaceId: string, planId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_runs", { workspaceId, planId }, options),
+	recurrencePlanStatus: (workspaceId: string, planId: string, action: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_status", { workspaceId, planId, action }, options),
+	recurrencePlanQuota: (workspaceId: string, planId: string, extra: number, resume: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_quota", { workspaceId, planId, extra, resume }, options),
+	recurrencePlanExecutor: (workspaceId: string, planId: string, action: string, executorKind: string, executorId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_executor", { workspaceId, planId, action, executorKind, executorId }, options),
+	recurrencePlanRun: (workspaceId: string, planId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_run", { workspaceId, planId }, options),
+	recurrencePlanDelete: (workspaceId: string, planId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_delete", { workspaceId, planId }, options),
+	recurrenceDeviceRun: (workspaceId: string, planId: string, triggerKind: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_device_run", { workspaceId, planId, triggerKind }, options),
+	recurrenceCandidateStatus: (options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_candidate_status", undefined, options),
+	recurrencePlanRequests: (workspaceId: string, planId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_requests", { workspaceId, planId }, options),
+	recurrencePlanRequestCancel: (workspaceId: string, planId: string, requestId: string, options?: InvokeOptions) => __TAURI_INVOKE<Value>("recurrence_plan_request_cancel", { workspaceId, planId, requestId }, options),
 	aiBuildPrompt: (prompt: string, workspaceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("ai_build_prompt", { prompt, workspaceId }, options),
 	aiGenerateTasks: (prompt: string, workspaceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AiPlanResponse_Serialize>("ai_generate_tasks", { prompt, workspaceId }, options),
 	aiParsePlan: (text: string, workspaceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AiPlanResponse_Serialize>("ai_parse_plan", { text, workspaceId }, options),
@@ -340,6 +370,10 @@ export type CreateTaskInput_Deserialize = {
 	source?: string | null,
 	subtasks?: string[],
 	model?: string | null,
+	/**  新建复杂任务入口：创建即挂到这个父任务下；空表示顶层任务。 */
+	parentTaskId?: string | null,
+	/**  在父任务详情里的位置；缺省时排在末尾（该父现有最大位置 + 1）。 */
+	branchOrder?: number | null,
 };
 
 export type CreateTaskInput_Serialize = {
@@ -356,6 +390,10 @@ export type CreateTaskInput_Serialize = {
 	source: string | null,
 	subtasks: string[],
 	model: string | null,
+	/**  新建复杂任务入口：创建即挂到这个父任务下；空表示顶层任务。 */
+	parentTaskId: string | null,
+	/**  在父任务详情里的位置；缺省时排在末尾（该父现有最大位置 + 1）。 */
+	branchOrder: number | null,
 };
 
 /**  设置页与同步横幅使用的通道状态。 */
@@ -666,6 +704,17 @@ export type Task_Deserialize = {
 	completedAt?: string | null,
 	order: number | null,
 	model?: string | null,
+	parent_task_id?: string | null,
+	parent_id?: string | null,
+	parent_status?: string | null,
+	branch_enabled?: boolean,
+	effective_enabled?: boolean,
+	branch_order?: number | null,
+	branch_view_default?: string | null,
+	assignee_id?: string | null,
+	recurrence_run_id?: string | null,
+	progress_done?: number | null,
+	progress_total?: number | null,
 };
 
 export type Task_Serialize = {
@@ -686,6 +735,17 @@ export type Task_Serialize = {
 	completedAt: string | null,
 	order: number | null,
 	model: string | null,
+	parent_task_id: string | null,
+	parent_id: string | null,
+	parent_status: string | null,
+	branch_enabled: boolean,
+	effective_enabled: boolean,
+	branch_order: number | null,
+	branch_view_default: string | null,
+	assignee_id: string | null,
+	recurrence_run_id: string | null,
+	progress_done: number | null,
+	progress_total: number | null,
 };
 
 export type TodoList = TodoList_Serialize | TodoList_Deserialize;

@@ -51,6 +51,66 @@ _SCALAR_RULES: dict[str, dict[str, str]] = {
         "list_id": "list_ref",
         "order": "number",
         "__undo_of": "id64",
+        # 复杂任务树（复杂任务、任务模板与重演计划）。
+        "parent_task_id": "parent_ref",
+        "branch_enabled": "bool",
+        "branch_order": "number",
+        "branch_view_default": "view_or_null",
+        "assignee_id": "id_or_null",
+        "recurrence_run_id": "id_or_null",
+    },
+    "recurrence_plan": {
+        "__created": "rfc3339",
+        "__deleted": "bool",
+        "workspace_id": "workspace_ref",
+        "name": "name60",
+        "source_kind": "plan_source",
+        "source_id": "id_or_null",
+        "list_id": "list_ref",
+        "mount_task_id": "id_or_null",
+        "trigger": "plan_trigger",
+        "cron": "cron_expr",
+        "timezone": "timezone_name",
+        "count_limit": "number_or_null",
+        "until_at": "datetime_or_null",
+        "skip_if_running": "bool",
+        "definition": "json_doc_or_null",
+        "executor_kind": "executor_kind",
+        "executor_id": "id_or_null",
+        "revision": "number",
+    },
+    "recurrence_control": {
+        "workspace_id": "workspace_ref",
+        "status": "plan_status",
+        "status_reason": "text_or_null",
+        "executor_kind": "executor_kind",
+        "executor_id": "id_or_null",
+        "executor_epoch": "number",
+        "config_revision": "number",
+        "next_due_ms": "number_or_null",
+        "count_used": "number",
+        "pending_executor_kind": "executor_kind_or_null",
+        "pending_executor_id": "id_or_null",
+        "__deleted": "bool",
+    },
+    "recurrence_run": {
+        "__created": "rfc3339",
+        "plan_id": "id64",
+        "trigger_kind": "plan_trigger",
+        "trigger_key": "key128",
+        "scheduled_at_ms": "number",
+        "source_revision": "number",
+        "root_task_id": "id_or_null",
+        "status": "run_status",
+        "submitted_at": "rfc3339",
+    },
+    "task_template": {
+        "__created": "rfc3339",
+        "__deleted": "bool",
+        "workspace_id": "workspace_ref",
+        "name": "name60",
+        "definition": "json_doc",
+        "revision": "number",
     },
     "membership": {
         "__role": "role",
@@ -72,6 +132,24 @@ _EDITOR_MUTABLE_LIST_FIELDS = frozenset({"name", "color", "order"})
 _EDITOR_MUTABLE_TAG_FIELDS = frozenset({"name", "bg", "fg", "show_in_sidebar"})
 
 _SUBTASK_RULES = {"text": "subtask_text", "done": "bool", "order": "number"}
+
+# 由执行命令（重演轮次）写入的保留字段：普通 push / 重登 / 历史恢复与导入都不得改写。
+RESERVED_TASK_FIELDS = frozenset({"recurrence_run_id"})
+
+
+# 只能由服务端执行命令写入的实体：普通 push、重登恢复、历史恢复与导入都要拒收。
+RESERVED_ENTITY_TYPES = frozenset({"recurrence_run", "recurrence_control"})
+
+
+def is_reserved_field(entity_type: str, field_name: str) -> bool:
+    if entity_type == "task" and field_name in RESERVED_TASK_FIELDS:
+        return True
+    return entity_type in RESERVED_ENTITY_TYPES
+
+
+def is_reserved_entity(entity_type: str) -> bool:
+    return entity_type in RESERVED_ENTITY_TYPES
+
 
 @dataclass(slots=True)
 class Op:
@@ -145,11 +223,14 @@ class Op:
             received_at=data.get("received_at"),
         )
 
+
 def is_collection_field(entity_type: str, field_name: str) -> bool:
     return field_name in _COLLECTIONS.get(entity_type, frozenset())
 
+
 def is_subtask_field(field_name: str) -> bool:
     return field_name.startswith("__subtask:")
+
 
 def parse_subtask_field(field_name: str) -> tuple[str, str] | None:
     """解析 `__subtask:<subtask_id>:<kind>`；非法格式返回 None。"""
@@ -161,6 +242,7 @@ def parse_subtask_field(field_name: str) -> tuple[str, str] | None:
         return None
     return subtask_id, kind
 
+
 def editor_can_write(entity_type: str, field_name: str) -> bool:
     if entity_type == "task":
         return True
@@ -169,6 +251,7 @@ def editor_can_write(entity_type: str, field_name: str) -> bool:
     if entity_type == "tag":
         return field_name in _EDITOR_MUTABLE_TAG_FIELDS
     return False
+
 
 def validate_semantics(
     op: Op,
@@ -207,10 +290,13 @@ def validate_semantics(
     rules = _SCALAR_RULES.get(op.entity_type)
     if rules is None or field_name not in rules:
         raise OpRejected("unknown_field")
+    if is_reserved_field(op.entity_type, field_name) and op.source != "system":
+        raise OpRejected("reserved_field", message="该字段只能由执行命令写入")
     _check_value(rules[field_name], op.value, op)
 
     if field_name == "list_id" and list_exists is not None and not list_exists(str(op.value)):
         raise OpRejected("unknown_list")
+
 
 def _check_value(kind: str, value: Any, op: Op) -> None:
     if kind == "rfc3339":
@@ -267,14 +353,75 @@ def _check_value(kind: str, value: Any, op: Op) -> None:
     elif kind == "name24":
         if not _is_bounded_str(value, 1, 24, strip=True):
             raise OpRejected("invalid_value", message="名称需为 1–24 个字符")
+    elif kind == "parent_ref":
+        if value is not None and not _is_id(value, 64):
+            raise OpRejected("invalid_value", message="父任务 id 必须是 1–64 字符或 null")
+    elif kind == "view_or_null":
+        if value is not None and value not in {"list", "graph"}:
+            raise OpRejected("invalid_value", message="任务默认视图必须是 list / graph 或 null")
+    elif kind == "id_or_null":
+        if value is not None and not _is_id(value, 64):
+            raise OpRejected("invalid_value", message="id 必须是 1–64 字符或 null")
+    elif kind == "plan_source":
+        if value not in {"template", "snapshot", "inline"}:
+            raise OpRejected("invalid_value", message="计划来源必须是 template / snapshot / inline")
+    elif kind == "plan_trigger":
+        if value not in {"manual", "cron"}:
+            raise OpRejected("invalid_value", message="触发方式必须是 manual / cron")
+    elif kind == "executor_kind":
+        if value not in {"server", "device"}:
+            raise OpRejected("invalid_value", message="执行方必须是 server / device")
+    elif kind == "plan_status":
+        if value not in {
+            "active",
+            "pause_requested",
+            "paused",
+            "exhausted",
+            "blocked",
+            "transferring",
+        }:
+            raise OpRejected("invalid_value", message="计划状态不在允许范围内")
+    elif kind == "text_or_null":
+        if value is not None and not isinstance(value, str):
+            raise OpRejected("invalid_value", message="该字段必须是文本或 null")
+        if isinstance(value, str) and len(value) > 200:
+            raise OpRejected("invalid_value", message="该字段最长 200 字符")
+    elif kind == "executor_kind_or_null":
+        if value is not None and value not in {"server", "device"}:
+            raise OpRejected("invalid_value", message="执行方必须是 server / device 或 null")
+    elif kind == "run_status":
+        if value not in {"submitted", "failed"}:
+            raise OpRejected("invalid_value", message="轮次状态必须是 submitted / failed")
+    elif kind == "timezone_name":
+        if not _is_bounded_str(value, 1, 64) or "/" not in value:
+            raise OpRejected("invalid_value", message="时区必须是 IANA 名称")
+    elif kind == "cron_expr":
+        if not _is_bounded_str(value, 5, 128):
+            raise OpRejected("invalid_value", message="Cron 表达式长度不合法")
+    elif kind == "number_or_null":
+        if value is not None and not _is_number(value):
+            raise OpRejected("invalid_value", message="该字段必须是有限数字或 null")
+    elif kind == "json_doc_or_null":
+        if value is not None and not isinstance(value, (dict, list)):
+            raise OpRejected("invalid_value", message="该字段必须是 JSON 对象/数组或 null")
+    elif kind == "key128":
+        if not _is_bounded_str(value, 1, 128):
+            raise OpRejected("invalid_value", message="键必须是 1–128 字符")
+    elif kind == "json_doc":
+        if not isinstance(value, (dict, list)):
+            raise OpRejected("invalid_value", message="模板定义必须是 JSON 对象或数组")
+        if len(canonical_json(value)) > 64_000:
+            raise OpRejected("invalid_value", message="模板定义最长 64000 字符")
     elif kind == "subtask_text":
         if not isinstance(value, str) or len(value) > 2_000:
             raise OpRejected("invalid_value", message="子任务文本最长 2000 字符")
     else:  # pragma: no cover - 规则表与实现保持同步
         raise OpRejected("invalid_value", message=f"未支持的值域类型: {kind}")
 
+
 def _is_id(value: Any, max_len: int) -> bool:
     return isinstance(value, str) and 1 <= len(value) <= max_len
+
 
 def _is_bounded_str(value: Any, min_len: int, max_len: int, *, strip: bool = False) -> bool:
     if not isinstance(value, str):
@@ -282,10 +429,12 @@ def _is_bounded_str(value: Any, min_len: int, max_len: int, *, strip: bool = Fal
     text = value.strip() if strip else value
     return min_len <= len(text) <= max_len
 
+
 def _is_number(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     return math.isfinite(value) and abs(value) <= 1_000_000_000
+
 
 def _is_rfc3339(value: Any) -> bool:
     if not isinstance(value, str) or not 1 <= len(value) <= 64:
@@ -295,6 +444,7 @@ def _is_rfc3339(value: Any) -> bool:
     except ValueError:
         return False
     return parsed.tzinfo is not None
+
 
 def canonical_json(value: Any) -> str:
     """用于集合元素与审计字段的稳定序列化，与 serde_json 紧凑输出对齐。"""

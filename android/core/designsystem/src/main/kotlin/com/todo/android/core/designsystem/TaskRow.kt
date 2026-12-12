@@ -39,6 +39,8 @@ fun TaskRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     titleStyle: TextStyle = Tokens.Type.taskTitle,
+    /** 行内是否显示「已关闭」徽标（关闭状态仍可点进详情，见列表页的关闭分支入口）。 */
+    showClosedBadge: Boolean = false,
     onLongClick: (() -> Unit)? = null,
 ) {
     val colors = TodoTheme.colors
@@ -79,6 +81,10 @@ fun TaskRow(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (task.source == OpSource.AI) AiBadge()
+                    // 关闭态沿用详情子任务树的灰底灰字；关闭分支仍可打开详情，只做标记。
+                    if (showClosedBadge && !task.effectiveEnabled) {
+                        StatusBadge(text = "已关闭", bg = colors.track, fg = colors.text3)
+                    }
                 }
                 TaskMetaLine(task = task, tagsById = tagsById, nowMs = nowMs)
             }

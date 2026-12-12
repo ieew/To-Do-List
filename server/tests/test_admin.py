@@ -34,9 +34,7 @@ async def test_overview_counts(client: AsyncClient) -> None:
 
 async def test_create_and_list_invites(client: AsyncClient) -> None:
     token, _uid = await _admin(client)
-    long_resp = await client.post(
-        "/v1/admin/invites", json={"kind": "long"}, headers=auth(token)
-    )
+    long_resp = await client.post("/v1/admin/invites", json={"kind": "long"}, headers=auth(token))
     assert long_resp.status_code == 201, long_resp.text
     long_invite = long_resp.json()
     assert long_invite["code"].startswith("INV-")
@@ -44,9 +42,7 @@ async def test_create_and_list_invites(client: AsyncClient) -> None:
     assert long_invite["expires_at"] is None
     assert long_invite["active"] is True
 
-    short_resp = await client.post(
-        "/v1/admin/invites", json={"kind": "short"}, headers=auth(token)
-    )
+    short_resp = await client.post("/v1/admin/invites", json={"kind": "short"}, headers=auth(token))
     assert short_resp.status_code == 201
     short_invite = short_resp.json()
     assert short_invite["expires_at"] is not None
@@ -120,9 +116,7 @@ async def test_disabled_user_cannot_login_or_use_token(client: AsyncClient) -> N
     me = await client.get("/v1/auth/me", headers=auth(bob_token))
     assert me.status_code == 403
     assert me.json()["error"]["code"] == "account_disabled"
-    login = await client.post(
-        "/v1/auth/login", json={"username": "bob", "password": "password123"}
-    )
+    login = await client.post("/v1/auth/login", json={"username": "bob", "password": "password123"})
     assert login.status_code == 403
     assert login.json()["error"]["code"] == "account_disabled"
 

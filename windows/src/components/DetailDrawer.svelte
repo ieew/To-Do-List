@@ -5,6 +5,7 @@
   import { cloneTask } from '../lib/utils';
   import DateTimePicker from './DateTimePicker.svelte';
   import TaskAttachments from './TaskAttachments.svelte';
+  import TaskTreePanel from './TaskTreePanel.svelte';
   import HistoryTimeline from './HistoryTimeline.svelte';
 
   let draft = $state<Task | null>(null);
@@ -68,6 +69,12 @@
     store.toggleSubtask(draft.id, subtaskId);
     const subtask = draft.subtasks.find((s) => s.id === subtaskId);
     if (subtask) subtask.done = !subtask.done;
+  }
+
+  /** 子任务树命令执行后重新克隆草稿：父归属、步骤提升、删除分支都会改动投影。 */
+  function refreshDraft(): void {
+    const task = store.taskById(store.selectedTaskId);
+    draft = task && store.drawerOpen ? cloneTask(task) : null;
   }
 
   async function addSubtask(): Promise<void> {
@@ -343,6 +350,10 @@
             </div>
           </div>
         </div>
+
+        {#key draft.id}
+          <TaskTreePanel task={draft} onrefresh={refreshDraft} />
+        {/key}
 
         <div class="detail-section">
           <div class="detail-section-title"><span>备注</span></div>

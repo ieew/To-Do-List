@@ -1,6 +1,12 @@
 package com.todo.android.core.data.repository
 
 import com.todo.android.core.data.time.IsoTime
+import com.todo.android.core.data.settings.TaskViewModes
+import com.todo.android.core.domain.BranchChild
+import com.todo.android.core.domain.BranchMove
+import com.todo.android.core.domain.BranchOrderPlan
+import com.todo.android.core.domain.BranchOrdering
+import com.todo.android.core.domain.DomainError
 import com.todo.android.core.domain.EntityType
 import com.todo.android.core.domain.Fields
 import com.todo.android.core.domain.HlcClock
@@ -13,6 +19,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -36,6 +43,10 @@ class TaskCommands @Inject constructor(
         remindAtIso: String? = null,
         categoryIds: List<String> = emptyList(),
         tagIds: List<String> = emptyList(),
+        /** 直接在某个复杂任务下创建完整子任务；null 表示顶层任务。 */
+        parentTaskId: String? = null,
+        /** 在父任务详情中的位置；null 表示回退到任务自己的 order。 */
+        branchOrder: Double? = null,
     ): String = createTaskWithOps(
         workspaceId = workspaceId,
         listId = listId,
@@ -48,6 +59,8 @@ class TaskCommands @Inject constructor(
         remindAtIso = remindAtIso,
         categoryIds = categoryIds,
         tagIds = tagIds,
+        parentTaskId = parentTaskId,
+        branchOrder = branchOrder,
     ).first
 
     /**
@@ -66,11 +79,19 @@ class TaskCommands @Inject constructor(
         remindAtIso: String? = null,
         categoryIds: List<String> = emptyList(),
         tagIds: List<String> = emptyList(),
+        /** 直接在某个复杂任务下创建完整子任务；null 表示顶层任务。 */
+        parentTaskId: String? = null,
+        /** 在父任务详情中的位置；null 表示回退到任务自己的 order。 */
+        branchOrder: Double? = null,
     ): Pair<String, List<String>> {
         val tags = tagIds.distinct()
         if (tags.isNotEmpty()) {
             val projection = requireTagWorkspace(workspaceId, allowEditor = true)
             tags.forEach { requireOrdinaryTag(projection, it) }
+        }
+        // 创建即挂载：父任务必须已经存在且与当前工作区一致，否则新任务会立刻成为孤儿。
+        if (parentTaskId != null) {
+            requireTaskParent(requireTaskProjection(workspaceId), parentTaskId)
         }
         val taskId = newId("task")
         val now = wallClock.nowMs()
@@ -87,6 +108,13 @@ class TaskCommands @Inject constructor(
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.DUE_AT, JsonPrimitive(dueAtIso)),
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.PRIORITY, JsonPrimitive(priority)),
                 context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.ORDER, JsonPrimitive(order)),
+                // 父子归属与分支排序是任务属性：与创建同事务写入，避免出现「先有任务、后挂载」的中间态。
+                parentTaskId?.let { parent ->
+                    context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.PARENT_TASK_ID, JsonPrimitive(parent))
+                },
+                branchOrder?.let { position ->
+                    context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.BRANCH_ORDER, JsonPrimitive(position))
+                },
                 // 提醒是可选字段：只有用户勾选提醒时才写入 remind_at，未勾选保持 null。
                 remindAtIso?.let {
                     context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.REMIND_AT, JsonPrimitive(it))
@@ -182,6 +210,352 @@ class TaskCommands @Inject constructor(
 
     suspend fun deleteSubtask(taskId: String, workspaceId: String, subtaskId: String): List<String> =
         write(taskId, workspaceId, EntityType.TASK, OpOperation.REMOVE, Fields.SUBTASK, JsonPrimitive(subtaskId))
+
+    // ---------------------------------------------------------------------
+    // 复杂任务树：归属、启停、提升步骤、删除分支、默认视图
+    //
+    // 全部沿用「一个本地 op_log 事务 → 投影刷新 → 触发同步」的原路径：
+    // 命令本身只负责校验与拼 op，不做网络调用，也不在事务外补写。
+    // `recurrence_run_id` 是执行侧保留字段，这里任何命令都不写它。
+    // ---------------------------------------------------------------------
+
+    /**
+     * 设置或解除父归属。
+     *
+     * [parentTaskId] 为 null 时写 `parent_task_id = null`——**只**改这一个字段，
+     * 任务 ID、原清单、日期、状态、提醒与历史全部保留；已有子树跟随此任务移动。
+     */
+    suspend fun setParent(taskId: String, workspaceId: String, parentTaskId: String?): List<String> {
+        val projection = requireTaskProjection(workspaceId)
+        requireTaskInProjection(projection, taskId)
+        if (parentTaskId != null) {
+            requireTaskParent(projection, parentTaskId)
+            // 父子归属必须是无环树：不能挂到自己，也不能挂到自己的后代下面。
+            if (parentTaskId == taskId || parentTaskId in descendantIds(projection, taskId)) {
+                throw DomainError.Terminal.TaskTreeConflict.parentCycle()
+            }
+        }
+        return write(
+            taskId,
+            workspaceId,
+            EntityType.TASK,
+            OpOperation.SET,
+            Fields.PARENT_TASK_ID,
+            parentTaskId?.let(::JsonPrimitive) ?: JsonNull,
+        )
+    }
+
+    /**
+     * 切换分支开关。
+     *
+     * 只改节点自己的开关，有效启用状态由投影按祖先链合成；关闭后子树退出活动视图、
+     * 进度分母与提醒，但状态和历史保留。
+     */
+    suspend fun setBranchEnabled(taskId: String, workspaceId: String, enabled: Boolean): List<String> {
+        requireTaskInProjection(requireTaskProjection(workspaceId), taskId)
+        return write(taskId, workspaceId, EntityType.TASK, OpOperation.SET, Fields.BRANCH_ENABLED, JsonPrimitive(enabled))
+    }
+
+    /**
+     * 设置任务默认视图（`branch_view_default`）。
+     *
+     * [view] 只接受 [TaskViewModes.LIST] / [TaskViewModes.GRAPH]；null 表示清除该任务的默认值，
+     * 展示时回落到个人全局默认。每用户「上次使用的视图」是个人偏好，不能写进这个共享字段。
+     */
+    suspend fun setBranchViewDefault(taskId: String, workspaceId: String, view: String?): List<String> {
+        if (view != null && view !in TaskViewModes.all) {
+            throw DomainError.Terminal.InvalidValue("未知的视图类型：$view")
+        }
+        requireTaskInProjection(requireTaskProjection(workspaceId), taskId)
+        return write(
+            taskId,
+            workspaceId,
+            EntityType.TASK,
+            OpOperation.SET,
+            Fields.BRANCH_VIEW_DEFAULT,
+            view?.let(::JsonPrimitive) ?: JsonNull,
+        )
+    }
+
+    /**
+     * 把清单步骤提升为完整子任务（单事务）。
+     *
+     * 同一个事务里写入新任务（继承文字、完成状态、位置与父任务的清单/分类）并移除父任务的
+     * `__subtask` 元素，中间态不会可见。新任务 ID 由 (父任务, 步骤) 确定性派生，
+     * 同一提升命令重试返回原任务 ID。
+     */
+    suspend fun promoteSubtask(taskId: String, workspaceId: String, subtaskId: String): String {
+        val projection = requireTaskProjection(workspaceId)
+        val parent = projection.tasks.firstOrNull { it.id == taskId }
+            ?: throw DomainError.Terminal.TaskTreeConflict.taskMissing()
+        val promotedId = promotedTaskIdOf(taskId, subtaskId)
+        // 幂等：上一次提交已经成功（步骤被移除、新任务已存在）时直接返回原任务 ID。
+        if (projection.tasks.any { it.id == promotedId }) return promotedId
+        // 步骤已经不在父任务的 checklist 里：内容在提交前被改动，交给用户刷新后重试。
+        val step = parent.subtasks.firstOrNull { it.id == subtaskId }
+            ?: throw DomainError.Terminal.TaskTreeConflict.subtaskChanged()
+
+        val now = wallClock.nowMs()
+        val createdIso = IsoTime.nowIso(now)
+        val order = nextTaskOrder(workspaceId)
+        val categories = parent.categoryIds
+        append(workspaceId) { context ->
+            buildList {
+                add(context.op(promotedId, EntityType.TASK, OpOperation.SET, Fields.CREATED, JsonPrimitive(createdIso)))
+                add(
+                    context.op(
+                        promotedId,
+                        EntityType.TASK,
+                        OpOperation.SET,
+                        Fields.TITLE,
+                        JsonPrimitive(step.text.ifBlank { "清单步骤" }),
+                    ),
+                )
+                add(context.op(promotedId, EntityType.TASK, OpOperation.SET, Fields.LIST_ID, JsonPrimitive(parent.listId)))
+                // 开始时间必填（日历与「今天」视图都需要区间起点）：沿用父任务，缺失则用创建时刻。
+                add(
+                    context.op(
+                        promotedId,
+                        EntityType.TASK,
+                        OpOperation.SET,
+                        Fields.START_AT,
+                        JsonPrimitive(parent.startAt ?: createdIso),
+                    ),
+                )
+                parent.dueAt?.let {
+                    add(context.op(promotedId, EntityType.TASK, OpOperation.SET, Fields.DUE_AT, JsonPrimitive(it)))
+                }
+                add(context.op(promotedId, EntityType.TASK, OpOperation.SET, Fields.PRIORITY, JsonPrimitive(parent.priority)))
+                add(context.op(promotedId, EntityType.TASK, OpOperation.SET, Fields.ORDER, JsonPrimitive(order)))
+                // 原位置：步骤的 order 成为新任务在父详情中的 branch_order。
+                add(context.op(promotedId, EntityType.TASK, OpOperation.SET, Fields.BRANCH_ORDER, JsonPrimitive(step.order)))
+                add(
+                    context.op(
+                        promotedId,
+                        EntityType.TASK,
+                        OpOperation.SET,
+                        Fields.PARENT_TASK_ID,
+                        JsonPrimitive(taskId),
+                    ),
+                )
+                add(
+                    context.op(
+                        promotedId,
+                        EntityType.TASK,
+                        OpOperation.SET,
+                        Fields.STATUS,
+                        JsonPrimitive(if (step.done) "done" else "todo"),
+                    ),
+                )
+                // 与父任务同分类，否则升格后的任务会掉到「全部」里、在原清单中消失。
+                categories.distinct().forEach { categoryId ->
+                    add(context.op(promotedId, EntityType.TASK, OpOperation.ADD, Fields.TAG, JsonPrimitive(categoryId)))
+                }
+                add(context.op(taskId, EntityType.TASK, OpOperation.REMOVE, Fields.SUBTASK, JsonPrimitive(subtaskId)))
+            }
+        }
+        return promotedId
+    }
+
+    /**
+     * 删除分支。
+     *
+     * [expectedChildTaskIds] 是提交时看到的直属完整子任务集合：与当前投影不一致说明
+     * 另一端已经改动了结构，抛出 [DomainError.Terminal.TaskTreeConflict] 让用户重试，
+     * 避免按过期界面删掉意外的子树。
+     */
+    suspend fun deleteBranch(
+        taskId: String,
+        workspaceId: String,
+        mode: BranchDeleteMode,
+        expectedChildTaskIds: Set<String>,
+    ): List<String> {
+        val projection = requireTaskProjection(workspaceId)
+        val task = projection.tasks.firstOrNull { it.id == taskId }
+            ?: throw DomainError.Terminal.TaskTreeConflict.taskMissing()
+        val children = projection.tasks.filter { it.parentId == taskId }.map { it.id }.toSet()
+        if (children != expectedChildTaskIds) {
+            throw DomainError.Terminal.TaskTreeConflict.childrenChanged()
+        }
+        val ops = append(workspaceId) { context ->
+            buildList {
+                when (mode) {
+                    // 只删当前任务：直属完整子任务提升一级，恢复到「当前任务的父任务」下面。
+                    // 用有效父 ID 而不是原始引用：原始引用可能已经失效（父任务被删或成环），
+                    // 按失效引用重挂会让子任务再次落进一条无效边里。
+                    BranchDeleteMode.PromoteChildren -> {
+                        children.sorted().forEach { childId ->
+                            add(
+                                context.op(
+                                    childId,
+                                    EntityType.TASK,
+                                    OpOperation.SET,
+                                    Fields.PARENT_TASK_ID,
+                                    task.parentId?.let(::JsonPrimitive) ?: JsonNull,
+                                ),
+                            )
+                        }
+                        add(context.op(taskId, EntityType.TASK, OpOperation.SET, Fields.DELETED, JsonPrimitive(true)))
+                    }
+
+                    // 删整棵分支：当前任务与全部下级任务一起墓碑。
+                    BranchDeleteMode.Cascade -> {
+                        // 自身也在墓碑集合里：整棵分支一次提交，不留下只有父任务消失的中间态。
+                        (descendantIds(projection, taskId) + taskId).sorted().forEach { id ->
+                            add(context.op(id, EntityType.TASK, OpOperation.SET, Fields.DELETED, JsonPrimitive(true)))
+                        }
+                    }
+                }
+            }
+        }
+        return ops.map { it.opId }
+    }
+
+    /**
+     * 父详情里的子项排序（置顶 / 上移 / 下移 / 置底）。
+     *
+     * 清单步骤写 `__subtask:<id>:order`，完整子任务写 `branch_order`：两者在父详情里
+     * 混排，但与各自清单里的 `order` 保持分离。位置取相邻两个兄弟的中间值；
+     * 相邻差值不足 [BranchOrdering.MIN_GAP]、落点越界或精度不足时，对**该父节点的
+     * 全部直接子项**按 0,1,2… 等距重排（同一事务，见 [append]）。
+     *
+     * [expectedSiblings] 是提交时界面看到的直接子项顺序（[BranchChild.key] 列表）：
+     * 与当前投影不一致说明另一端已经改动了结构，抛出
+     * [DomainError.Terminal.TaskTreeConflict.childrenChanged]，让用户刷新后重试，
+     * 而不是按过期顺序移动。
+     */
+    suspend fun moveBranchChild(
+        parentTaskId: String,
+        workspaceId: String,
+        childKey: String,
+        move: BranchMove,
+        expectedSiblings: List<String>,
+    ): List<String> = applyBranchMove(
+        parentTaskId = parentTaskId,
+        workspaceId = workspaceId,
+        childKey = childKey,
+        expectedSiblings = expectedSiblings,
+        planOf = { children -> BranchOrdering.plan(children, childKey, move) },
+    )
+
+    /**
+     * 拖拽排序：把 [childKey] 直接放到同一父任务下的全序下标 [targetIndex]。
+     *
+     * 与按方向移动共用 [applyBranchMove]：同样的结构校验、同样的取中点/整层重排，
+     * 因此一次拖拽只提交一批 op、只触发一次同步，不需要连续调用 UP / DOWN。
+     * [targetIndex] 是 [BranchOrdering.directChildren] 全序里的下标。
+     */
+    suspend fun moveBranchChild(
+        parentTaskId: String,
+        workspaceId: String,
+        childKey: String,
+        targetIndex: Int,
+        expectedSiblings: List<String>,
+    ): List<String> = applyBranchMove(
+        parentTaskId = parentTaskId,
+        workspaceId = workspaceId,
+        childKey = childKey,
+        expectedSiblings = expectedSiblings,
+        planOf = { children -> BranchOrdering.planTo(children, childKey, targetIndex) },
+    )
+
+    /**
+     * 两个移动入口的共用实现：[planOf] 由调用方给出（按方向或按目标下标），
+     * 其余校验与写入完全一致。
+     */
+    private suspend fun applyBranchMove(
+        parentTaskId: String,
+        workspaceId: String,
+        childKey: String,
+        expectedSiblings: List<String>,
+        planOf: (List<BranchChild>) -> BranchOrderPlan,
+    ): List<String> {
+        val projection = requireTaskProjection(workspaceId)
+        val parent = projection.tasks.firstOrNull { it.id == parentTaskId }
+            ?: throw DomainError.Terminal.TaskTreeConflict.taskMissing()
+        val children = BranchOrdering.directChildren(parent, projection.tasks)
+        if (children.map { it.key } != expectedSiblings) {
+            throw DomainError.Terminal.TaskTreeConflict.childrenChanged()
+        }
+        if (children.none { it.key == childKey }) {
+            throw DomainError.Terminal.TaskTreeConflict.childrenChanged()
+        }
+        // 已经在边界上（或唯一子项）：不写无意义的 op，也不触发同步。
+        val plan = planOf(children)
+        if (plan.isEmpty) return emptyList()
+        val ops = append(workspaceId) { context ->
+            children.mapNotNull { child ->
+                val position = plan.orders[child.key] ?: return@mapNotNull null
+                when (child) {
+                    is BranchChild.Step -> context.op(
+                        parentTaskId,
+                        EntityType.TASK,
+                        OpOperation.SET,
+                        Fields.subtaskOrder(child.subtask.id),
+                        JsonPrimitive(position),
+                    )
+
+                    is BranchChild.Branch -> context.op(
+                        child.task.id,
+                        EntityType.TASK,
+                        OpOperation.SET,
+                        Fields.BRANCH_ORDER,
+                        JsonPrimitive(position),
+                    )
+                }
+            }
+        }
+        return ops.map { it.opId }
+    }
+
+    /** 删除分支的两种模式，对应设计文档 §1 的两个入口。 */
+    sealed class BranchDeleteMode {
+        /** 只删当前任务，直属完整子任务提升一级（顶层任务的子任务恢复为独立待办）。 */
+        data object PromoteChildren : BranchDeleteMode()
+
+        /** 删除整个分支：当前任务与其全部下级任务一起墓碑。 */
+        data object Cascade : BranchDeleteMode()
+    }
+
+    /** 读任务所在工作区的投影；工作区不可访问时直接拒绝，不猜。 */
+    private suspend fun requireTaskProjection(workspaceId: String): WorkspaceProjection {
+        require(workspaceId.isNotBlank()) { "工作区不可访问" }
+        return repository.loadWorkspaceProjection(workspaceId)
+    }
+
+    private fun requireTaskInProjection(projection: WorkspaceProjection, taskId: String) {
+        if (projection.tasks.none { it.id == taskId }) {
+            throw DomainError.Terminal.TaskTreeConflict.taskMissing()
+        }
+    }
+
+    /** 父任务必须存在且与当前工作区一致；跨工作区挂载由投影判定，这里提前拒绝。 */
+    private fun requireTaskParent(projection: WorkspaceProjection, parentTaskId: String) {
+        requireTaskInProjection(projection, parentTaskId)
+    }
+
+    /** 按住有效父边收集全部后代（含间接后代），迭代遍历避免深树递归溢出。 */
+    private fun descendantIds(projection: WorkspaceProjection, rootId: String): Set<String> {
+        val children = HashMap<String, MutableList<String>>()
+        projection.tasks.forEach { task ->
+            val parent = task.parentId ?: return@forEach
+            children.getOrPut(parent) { ArrayList() }.add(task.id)
+        }
+        val result = LinkedHashSet<String>()
+        val stack = ArrayList(children[rootId].orEmpty())
+        while (stack.isNotEmpty()) {
+            val id = stack.removeAt(stack.lastIndex)
+            if (!result.add(id)) continue
+            stack.addAll(children[id].orEmpty())
+        }
+        return result
+    }
+
+    private fun promotedTaskIdOf(parentTaskId: String, subtaskId: String): String =
+        "task-" + UUID.nameUUIDFromBytes("$parentTaskId/$subtaskId".toByteArray())
+            .toString()
+            .replace("-", "")
+            .take(12)
 
     suspend fun renameList(listId: String, workspaceId: String, name: String) {
         val cleanName = cleanListName(name)

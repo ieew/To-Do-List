@@ -44,6 +44,25 @@ pub struct WireOp {
     pub received_at: Option<i64>,
 }
 
+/// pull 响应下发的原子组边界。
+///
+/// 一次复合命令（步骤提升、删除分支、模板实例化、重演轮次）写入的 op 在服务端
+/// `op_log` 里占据连续 `seq` 区间，客户端必须整组安装后游标才能越过该区间。
+/// 旧服务端不返回该字段，`groups` 为缺省空数组。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireGroup {
+    pub group_id: String,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub kind: String,
+    pub start_seq: i64,
+    pub end_seq: i64,
+    /// 服务端登记的组内 op 数；pull 边界只用于日志与诊断。
+    #[serde(default)]
+    pub op_count: usize,
+}
+
 impl WireOp {
     pub fn to_local(&self) -> Op {
         Op {
@@ -183,5 +202,45 @@ mod tests {
         assert_eq!(op.seq, Some(42));
         assert_eq!(op.received_at, Some(99));
         assert_eq!(op.to_local().model, None);
+    }
+
+    #[test]
+    fn parses_pull_groups_and_defaults_to_empty() {
+        // 新服务端：groups 含组边界，未知字段忽略。
+        let raw = json!({
+            "ops": [],
+            "next_seq": 7,
+            "has_more": false,
+            "server_seq": 7,
+            "server_hlc": { "physical_ms": 1, "counter": 0, "node_id": "srv" },
+            "groups": [{
+                "group_id": "promote-step:cmd-1",
+                "workspace_id": "ws-1",
+                "kind": "task_tree",
+                "start_seq": 3,
+                "end_seq": 6,
+                "op_count": 4,
+                "unknown_future_field": true
+            }]
+        });
+        let page: super::super::client::PullResponse =
+            serde_json::from_value(raw).expect("解析失败");
+        assert_eq!(page.groups.len(), 1);
+        assert_eq!(page.groups[0].group_id, "promote-step:cmd-1");
+        assert_eq!(page.groups[0].start_seq, 3);
+        assert_eq!(page.groups[0].end_seq, 6);
+        assert_eq!(page.groups[0].op_count, 4);
+
+        // 旧服务端：没有 groups 字段时按空数组处理，行为与原来一致。
+        let legacy = json!({
+            "ops": [],
+            "next_seq": 7,
+            "has_more": false,
+            "server_seq": 7,
+            "server_hlc": { "physical_ms": 1, "counter": 0, "node_id": "srv" }
+        });
+        let page: super::super::client::PullResponse =
+            serde_json::from_value(legacy).expect("解析失败");
+        assert!(page.groups.is_empty());
     }
 }

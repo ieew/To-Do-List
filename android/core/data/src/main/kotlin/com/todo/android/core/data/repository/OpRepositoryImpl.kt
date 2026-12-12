@@ -285,11 +285,20 @@ class OpRepositoryImpl @Inject constructor(
         return count
     }
 
-    override suspend fun applyPulled(ops: List<PulledOp>, nextSeq: Long, serverHlc: Hlc?): Int {
+    override suspend fun applyPulled(
+        ops: List<PulledOp>,
+        nextSeq: Long,
+        serverHlc: Hlc?,
+        groups: List<PulledOpGroup>,
+    ): PullInstallResult {
         val now = wallClock.nowMs()
-        val applied = db.withTransaction {
+        val result = db.withTransaction {
+            // 在事务内读取当前游标：计划必须以「真正生效的游标」为准，
+            // 否则并发或异常路径下可能把游标算回退，导致 next since_seq 重复或漏组。
+            val sinceSeq = metaDao.get(KEY_SYNC_CURSOR)?.toLongOrNull() ?: 0L
+            val plan = AtomicGroupInstall.plan(ops, groups, sinceSeq, nextSeq)
             var count = 0
-            ops.forEach { pulled ->
+            plan.installable.forEach { pulled ->
                 val rowId = opLogDao.insertIgnore(
                     OpMapper.toEntity(
                         pulled.op,
@@ -305,7 +314,7 @@ class OpRepositoryImpl @Inject constructor(
                     opLogDao.markSyncedIfPending(pulled.op.opId, pulled.seq)
                 }
             }
-            metaDao.put(MetaEntity(KEY_SYNC_CURSOR, nextSeq.toString()))
+            metaDao.put(MetaEntity(KEY_SYNC_CURSOR, plan.cursor.toString()))
             serverHlc?.let { remote ->
                 val device = deviceId()
                 val local = localHlcDao.get()
@@ -319,11 +328,16 @@ class OpRepositoryImpl @Inject constructor(
                     ),
                 )
             }
-            count
+            PullInstallResult(
+                applied = count,
+                cursor = plan.cursor,
+                installedGroups = plan.completeGroups,
+                incompleteGroups = plan.incompleteGroups,
+            )
         }
         // pull 落库只更新投影；不应反过来再触发一轮同步。
-        if (applied > 0) dataChangeListener.onChanged()
-        return applied
+        if (result.applied > 0) dataChangeListener.onChanged()
+        return result
     }
 
     override suspend fun importOps(ops: List<Op>): ImportResult {
