@@ -195,6 +195,9 @@ pub struct PushResult {
     pub seq: Option<i64>,
     #[serde(default)]
     pub error: Option<super::wire::WireError>,
+    /// 服务端逐条隔离待恢复操作时给出的原因（例如 device_mismatch）。
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

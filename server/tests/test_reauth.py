@@ -1,3 +1,5 @@
+import time
+
 from tests.conftest import auth, make_op, pull_ops, push_ops, register_user, task_create_ops
 
 
@@ -259,3 +261,52 @@ async def test_unsafe_bases_and_account_mismatch(client):
         json={**credentials, "request_id": "empty", "base_seq": None, "ops": []},
     )
     assert response.status_code == 200, response.text
+
+
+async def test_invalid_ops_are_discarded_instead_of_failing_the_batch(client):
+    """坏操作只丢弃自己，不能连累整批恢复。
+
+    这些检查过去会让整批返回 400 reauth_invalid_op，用户看到的只是「待恢复操作无效」，
+    既不知道是哪条数据坏了，也无法通过重新输入密码自救。
+    """
+    credentials, base, ws, _ = await setup(client)
+    uid = credentials["expected_user_id"]
+    good = edit(uid, ws, "op-keep", "title", "仍然可以合并的标题")
+    bad_device = make_op(
+        op_id="op-other-device",
+        workspace_id=ws,
+        entity_type="task",
+        entity_id="task-reauth",
+        actor_id=uid,
+        field="notes",
+        value="来自另一台设备",
+        device_id="another-machine",
+    )
+    too_far = make_op(
+        op_id="op-future",
+        workspace_id=ws,
+        entity_type="task",
+        entity_id="task-reauth",
+        actor_id=uid,
+        field="notes",
+        value="时间超前",
+        physical_ms=int(time.time() * 1000) + 10 * 24 * 3600 * 1000,
+    )
+
+    response = await client.post(
+        "/v1/auth/reauth",
+        json={**credentials, "base_seq": base, "ops": [good, bad_device, too_far]},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    statuses = {row["op_id"]: row["status"] for row in body["results"]}
+    reasons = {row["op_id"]: row.get("reason") for row in body["results"]}
+    assert statuses["op-keep"] in {"accepted", "replaced"}
+    assert statuses["op-other-device"] == "discarded"
+    assert reasons["op-other-device"] == "device_mismatch"
+    assert statuses["op-future"] == "discarded"
+    assert reasons["op-future"] == "hlc_too_far_ahead"
+
+    # 合法操作确实落地，被丢弃的操作不写任何数据。
+    changes = (await pull_ops(client, body["tokens"]["access_token"], since_seq=base)).json()["ops"]
+    assert [(row["op_id"], row["value"]) for row in changes] == [("op-keep", "仍然可以合并的标题")]

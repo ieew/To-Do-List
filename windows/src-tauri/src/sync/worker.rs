@@ -70,7 +70,14 @@ pub fn start(app: AppHandle) {
                 }
                 Err(error) => {
                     if let Ok(mut runtime) = state.sync.runtime.lock() {
-                        runtime.last_error = Some(error.message.clone());
+                        // 登录过期是状态而不是故障：设置页已有「登录已过期」提示，
+                        // 这里再写一条「登录状态已失效，请重新登录」会把恢复流程的
+                        // 真实错误盖住（用户点「放弃数据」时看到的就是这句）。
+                        runtime.last_error = if error.code == "auth_required" {
+                            None
+                        } else {
+                            Some(error.message.clone())
+                        };
                         runtime.status = if error.code == "auth_required" {
                             SyncStatus::AuthRequired
                         } else if error.is_retryable() {

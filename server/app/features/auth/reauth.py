@@ -177,7 +177,9 @@ async def _merge(conn, services, attempt, row, state, choices):
             raise AppError("workspace_access_revoked")
         if choices is not None and state.get("resolved_choices") != choices:
             raise AppError("reauth_request_reused")
-        return 200, await _success(conn, services, attempt, row, state, []), []
+        return 200, await _success(
+            conn, services, attempt, row, state, list(state.get("discarded") or [])
+        ), []
     uid = row["user_id"]
     device = attempt["device_id"]
     at = now_ms()
@@ -375,7 +377,14 @@ async def _merge(conn, services, attempt, row, state, choices):
     state["committed_workspaces"] = sorted(
         {o.workspace_id for o in ops if receipts[o.op_id]["status"] != "discarded"}
     )
-    result = await _success(conn, services, attempt, row, state, [receipts[o.op_id] for o in ops])
+    result = await _success(
+        conn,
+        services,
+        attempt,
+        row,
+        state,
+        [receipts[o.op_id] for o in ops] + list(state.get("discarded") or []),
+    )
     return 200, result, committed
 
 
@@ -429,6 +438,31 @@ async def _merge_result(services, outcome):
     return status, result
 
 
+def _op_rejection(op, payload, services) -> str | None:
+    """单条待恢复操作不合法的原因；返回 None 表示可以参与合并。
+
+    这些检查过去会让整批恢复以 400 失败，客户端又无法指出是哪条数据坏了，
+    用户只能反复重试同一批操作。现在改为逐条隔离：坏操作以 discarded 回执返回，
+    好操作照常合并，用户至少能完成重新登录。
+    """
+    if op.actor_id != payload.expected_user_id:
+        return "actor_mismatch"
+    if op.device_id != payload.device_id:
+        return "device_mismatch"
+    if op.physical_ms > now_ms() + services.settings.hlc_max_future_ms:
+        return "hlc_too_far_ahead"
+    if op.counter >= 2**31:
+        return "counter_out_of_range"
+    try:
+        if op.field.startswith("__subtask:") and op.entity_type != "task":
+            raise OpRejected("unknown_field")
+        validate_semantics(op)
+        encode(op.value)
+    except (OpRejected, TypeError, ValueError):
+        return "invalid_value"
+    return None
+
+
 async def start_merge(services, payload):
     if len(payload.ops) > services.settings.max_ops_per_push:
         raise AppError("payload_too_large")
@@ -436,23 +470,20 @@ async def start_merge(services, payload):
     ids = {op.op_id for op in ops}
     if len(ids) != len(ops):
         raise AppError("reauth_invalid_op")
+    kept = []
+    discarded = []
     for op in ops:
-        if (
-            op.actor_id != payload.expected_user_id
-            or op.device_id != payload.device_id
-            or op.physical_ms > now_ms() + services.settings.hlc_max_future_ms
-            or op.counter >= 2**31
-        ):
-            raise AppError("reauth_invalid_op")
-        try:
-            if op.field.startswith("__subtask:") and op.entity_type != "task":
-                raise OpRejected("unknown_field")
-            validate_semantics(op)
-            encode(op.value)
-        except (OpRejected, TypeError, ValueError) as exc:
-            raise AppError("reauth_invalid_op") from exc
+        reason = _op_rejection(op, payload, services)
+        if reason is None:
+            kept.append(op)
+        else:
+            discarded.append({"op_id": op.op_id, "status": "discarded", "reason": reason})
     row = await _credential(services, payload)
-    initial = {"base_seq": payload.base_seq, "ops": [o.to_wire(with_seq=False) for o in ops]}
+    initial = {
+        "base_seq": payload.base_seq,
+        "ops": [o.to_wire(with_seq=False) for o in kept],
+        "discarded": discarded,
+    }
 
     async def txn(conn):
         attempt = await _attempt(conn, services, payload, row, "merge", digest(initial), initial)

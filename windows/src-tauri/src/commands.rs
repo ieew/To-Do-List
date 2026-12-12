@@ -1013,6 +1013,17 @@ pub async fn auth_recover(
             storage::pref_set(&conn, KEY, "").map_err(|err| err.to_string())?;
             return Err("恢复凭证已过期，请重新输入原账号密码验证".into());
         }
+        Err(err) if err.code == "reauth_invalid_op" => {
+            // 本地待恢复修改与云端记录对不上时，旧恢复请求已经没用了；
+            // 清掉它，下一次输入密码会用最新的本机修改重新发起。
+            let conn = lock_db(&state)?;
+            storage::pref_set(&conn, KEY, "").map_err(|err| err.to_string())?;
+            return Err(format!(
+                "本机待恢复的修改与云端记录不一致（{}），已重置恢复请求；\
+                 请重新输入密码重试，仍失败可选择「放弃本机数据」",
+                err.message
+            ));
+        }
         Err(err) => return Err(err.message),
     };
     let response = match result {
@@ -1032,10 +1043,17 @@ pub async fn auth_recover(
         .ok_or("恢复尝试不完整")?.iter()
         .map(|op| op["op_id"].as_str().ok_or("恢复操作缺少标识"))
         .collect::<Result<_, _>>()?;
+    let mut discarded: Vec<Value> = Vec::new();
     for result in &response.results {
         if !expected.remove(result.op_id.as_str()) || !matches!(result.status.as_str(),
             "accepted" | "duplicate" | "discarded" | "replaced") {
             return Err("重登回执不匹配".into());
+        }
+        if result.status == "discarded" {
+            discarded.push(json!({
+                "op_id": result.op_id,
+                "reason": result.reason.clone().unwrap_or_default(),
+            }));
         }
     }
     if !expected.is_empty() {
@@ -1072,7 +1090,7 @@ pub async fn auth_recover(
     state.dsh.wake();
     sync::publish(&state, &engine::RoundOutcome { changed: true, ..Default::default() });
     drop(guard);
-    Ok(json!({"recovered": true}))
+    Ok(json!({"recovered": true, "discarded": discarded}))
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -1242,9 +1260,8 @@ pub async fn auth_logout(state: State<'_, AppState>) -> Result<(), String> {
     let _guard = state.sync.round.lock().await;
     let session = {
         let conn = lock_db(&state)?;
-        if session::is_expired(&conn) {
-            return Err("原账号登录已过期，请先完成重新登录，不能通过退出跳过恢复".into());
-        }
+        // 登录过期不构成锁死：退出登录本身就是「放弃未同步数据、重新开始」的一条出路。
+        // 过期时 load_session 返回 None，因此只能清本地凭据，无法通知服务端吊销。
         session::load_session(&conn)?
     };
     if let Some(session) = session {

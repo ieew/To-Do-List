@@ -12,6 +12,7 @@
   import TitleBar from './components/TitleBar.svelte';
   import Toast from './components/Toast.svelte';
   import TemplateInstantiateModal from './components/TemplateInstantiateModal.svelte';
+  import ReauthDialog from './components/ReauthDialog.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import { ipc } from './lib/ipc';
   import { attachmentViewer } from './lib/attachment-viewer.svelte';
@@ -258,6 +259,9 @@
   {/if}
 
   <QuickAddModal />
+  {#if store.reauthOpen}
+    <ReauthDialog onClose={() => (store.reauthOpen = false)} />
+  {/if}
   {#if store.templateModalOpen}
     <TemplateInstantiateModal onClose={() => (store.templateModalOpen = false)} />
   {/if}

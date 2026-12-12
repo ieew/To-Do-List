@@ -327,6 +327,8 @@ class TodoStore {
   quickAddOpen = $state(false);
   /** 「从模板新建」对话框；模板读取与实例化都在模态框里完成。 */
   templateModalOpen = $state(false);
+  /** 「重新验证原账号」对话框：登录过期后的恢复入口，独立于设置面板。 */
+  reauthOpen = $state(false);
   aiOpen = $state(false);
   aiKeyConfigured = $state(!isTauri);
 
@@ -2230,10 +2232,13 @@ class TodoStore {
 
   async logout(): Promise<void> {
     if (!isTauri) return;
+    const wasExpired = this.sync.status === 'auth_required';
     try {
       await ipc.authLogout();
       await this.refresh();
-      this.showToast('已退出登录，本地数据保留');
+      this.showToast(
+        wasExpired ? '已退出登录，未同步的修改已放弃' : '已退出登录，本地数据保留'
+      );
     } catch (error) {
       this.showToast(errorMessage(error), 'error');
     }

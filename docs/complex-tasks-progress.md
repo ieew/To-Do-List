@@ -50,6 +50,20 @@ Android 各模块：`core:domain 144`、`core:data 76`、`core:sync 42`、`featu
 - **磁盘**：根分区长期偏紧。可安全删除的只有可重建缓存（`.toolchain/win-build/build/src-tauri/target`、`windows/src-tauri/.tmp-target`、`.tmp-cargo-home`）；不要删源码、`.toolchain/gradle-home`、`.toolchain/win-build/cargo`。
 - **绑定生成**：`npm run gen:bindings` 需要 PowerShell，本机不能跑，`ipc-bindings.generated.ts` 是手工补的，应在 Windows 上复核一次。
 
+### 登录失效后的恢复流程修复（2026-12-12）
+
+Windows 客户端登录过期后出现过三种互相矛盾的表现，根因分别是：
+
+| 现象 | 根因 | 修复 |
+| --- | --- | --- |
+| 输入正确密码仍报「待恢复操作无效」 | 服务端 `start_merge` 对整批操作严格校验（actor/device/时钟/值域），**任何一条不合法就整批 400**；客户端反复重试同一批坏操作，永远失败 | 改为**逐条隔离**：不合法操作以 `discarded` 回执返回（带 `reason`），合法操作照常合并；客户端收到 `reauth_invalid_op` 时清掉旧恢复请求，可重新输入密码重试，并在成功后提示被丢弃的条数 |
+| 点「放弃数据」提示「登录状态已失效，请重新登录」 | 后台同步在过期状态下返回 `auth_required`，worker 把它写进 `last_error`，设置页横幅把恢复流程的真实错误盖住 | 过期是状态不是故障：worker 不再为 `auth_required` 写 `last_error`，改由专门的「登录已过期」提示承担 |
+| 取消后点「退出登录」提示不能跳过恢复 | `auth_logout` 在 `is_expired` 时直接拒绝，过期账号被锁死在本机 | 允许过期账号退出（清凭据与恢复状态、保留本地数据库），退出前确认会放弃未同步修改 |
+
+界面：重新验证从设置面板内嵌区块改为**独立小弹窗** `windows/src/components/ReauthDialog.svelte`——密码恢复、逐条冲突裁决、放弃本机数据、取消四条出路都在弹窗内完成，关闭即丢弃密码，不在设置页残留。
+
+验收：服务端 `pytest` **266 passed**（新增 `test_invalid_ops_are_discarded_instead_of_failing_the_batch`）；Windows 前端 `npm test` **62 passed**、`npm run check` **0 错 0 警**、`npm run build` 通过；容器内 `cargo test --lib --no-default-features` **170 passed**。
+
 ### 已知限制（设计允许的后续增强，非缺陷）
 
 1. 两端 UI 只验证到编译与单测，**未做真机/桌面实机走查**（本机无显示与 Android 设备）。
