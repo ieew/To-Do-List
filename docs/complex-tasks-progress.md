@@ -75,12 +75,25 @@ Android 验收：`:app:compileDebugKotlin` 通过，全仓 `./gradlew test` **40
 ### 已知限制（设计允许的后续增强，非缺陷）
 
 1. 两端 UI 只验证到编译与单测，**未做真机/桌面实机走查**（本机无显示与 Android 设备）。
-2. Windows 桌面 feature 的命令封装未做真实交叉编译（容器缺 `lib.exe`/`gdk`），仅人工审查 + 邻近命令同构；新依赖已单独用 Windows 目标验证。
-3. 模板复制（§3「复制模板不复制重演计划」）未实现端点；相对日期尚无模板界面的可视化编辑。
-4. 模板实例化对话框只有覆盖项 JSON/勾选，没有设计 §3.4 所说的逐节点预览与画布布局。
-5. Windows 计划卡的手动请求等待态靠刷新对齐，没有定时轮询；Android 列表页每个计划多发一次 `requests` 请求。
-6. 客户端调度不承诺后台准点（Android WorkManager 15 分钟下限）；服务端调度器每 30 秒一轮。
-7. 日历/统计视图没有「显示已关闭」入口（仅任务列表有）。
+2. `ipc-bindings.generated.ts` 是手工补的（`npm run gen:bindings` 需要 PowerShell），应在 Windows 上跑一次 `npm run check:bindings` 复核。
+3. Android 计划列表的「最近一轮」仍是逐计划请求（`runs?limit=1`），服务端没有批量 runs 端点；`requests` 的 N+1 已消除。
+4. 客户端调度不承诺后台准点（Android WorkManager 15 分钟下限）；服务端调度器每 30 秒一轮。
+5. 统计页没有逐条任务行，因此「显示已关闭」只改变统计口径并标出关闭分支贡献，不做逐行灰显（日历行已灰显）。
+
+### 收尾补齐（2026-12-12 第二轮）
+
+原「已知限制」里的四项已补齐：
+
+| 项 | 落地 |
+| --- | --- |
+| 模板复制（设计 §3） | 服务端 `POST /v1/templates/{template_id}/copy`：复制定义与名称（缺省「原名（副本）」），`command_id` 幂等，**不复制**引用它的重演计划；两端各有「复制」入口，Android 还会选中新副本 |
+| 手动请求轮询 | Windows 计划面板每 25 秒刷新待处理请求，`$derived` 收成布尔依赖避免计时器被反复重建；Android 改用批量端点 |
+| Android 列表 N+1 | 服务端新增 `GET /v1/recurrence/requests?workspace_id=`（按 `plan_id` 分组），计划列表一次取回，请求数从 `1+N` 降到 `1` |
+| 日历/统计「显示已关闭」 | 两端都加了开关：日历行半透明 + 徽标，统计在分布图上用半透明段标出关闭分支贡献并说明口径 |
+
+顺带修掉一个真实缺陷：Android `CalendarSnapshot.build` 内层调用 `tasksOn` 时漏传 `showClosed`，导致「开关打开但当天列表仍不显示已关闭任务」——新加的用例先红后绿。
+
+验收：服务端 **272 passed**、`ruff check` 全绿；Windows 前端 **12 + 60 passed**、`svelte-check` 0 错 0 警、容器内 `cargo test --lib` **174 passed**；Android 全仓 **417 passed / 0 failed**。
 
 ### 关键文件索引
 

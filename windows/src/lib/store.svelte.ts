@@ -20,6 +20,8 @@ import {
   doneWindowDays,
   groups,
   hasScopedTasks,
+  hiddenBranchRangeTasks,
+  hiddenBranchTasks,
   listNameOf,
   progress,
   rangeTasks,
@@ -1644,6 +1646,21 @@ class TodoStore {
   /** 被关闭分支限制的任务数量，列表据此提示「显示已关闭」。 */
   get hiddenBranchTaskCount(): number {
     return this.tasks.filter((task) => !isBranchEnabled(task)).length;
+  }
+
+  /**
+   * 当前视图范围内被隐藏的关闭分支任务（日历、统计的「显示已关闭」入口）。
+   *
+   * 与 `hiddenBranchTaskCount` 的区别：那个数的是整个工作区，这里遵守侧栏
+   * 的清单 / 标签 / 今天范围，入口上的数字才和点开后新增的条目对得上。
+   */
+  get hiddenBranchTasks(): Task[] {
+    return hiddenBranchTasks(this.selectorContext);
+  }
+
+  /** 统计范围内被隐藏的关闭分支任务（数字与打开开关后新增的条目一致）。 */
+  get hiddenBranchRangeTasks(): Task[] {
+    return hiddenBranchRangeTasks(this.selectorContext);
   }
 
   async reorderTask(draggedId: string, targetId: string): Promise<void> {

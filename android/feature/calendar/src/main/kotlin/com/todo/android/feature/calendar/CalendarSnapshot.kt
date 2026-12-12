@@ -1,6 +1,7 @@
 package com.todo.android.feature.calendar
 
 import com.todo.android.core.designsystem.TimeText
+import com.todo.android.core.domain.ClosedBranchVisibility
 import com.todo.android.core.domain.ScopeFilter
 import com.todo.android.core.domain.TaskItem
 import com.todo.android.core.domain.TaskScope
@@ -34,11 +35,14 @@ object CalendarSnapshot {
         filter: ScopeFilter?,
         nowMs: Long,
         zone: ZoneId,
+        showClosed: Boolean = false,
     ): CalendarUiState {
         // 只有在筛选确实生效时才回传它的名字：失效的筛选不能继续显示在标题栏上。
         val applied = appliedFilter(projection, filter)
         val scope = resolveScope(projection, filter, allSelected)
-        val scoped = TaskScoping.viewTasks(projection.tasks, scope, nowMs)
+        val scopedAll = TaskScoping.viewTasks(projection.tasks, scope, nowMs)
+        // 已关闭分支默认不进日历：周条计数、逾期提示与月网格都读这份过滤结果。
+        val scoped = ClosedBranchVisibility.visible(scopedAll, showClosed)
         val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
 
         val days = (0..6).map { offset ->
@@ -62,6 +66,7 @@ object CalendarSnapshot {
             filter = filter,
             nowMs = nowMs,
             zone = zone,
+            showClosed = showClosed,
         )
 
         val overdue = scoped.count { task ->
@@ -91,6 +96,8 @@ object CalendarSnapshot {
                 today = today,
                 zone = zone,
             ),
+            showClosed = showClosed,
+            closedCount = ClosedBranchVisibility.closedCount(scopedAll),
         )
     }
 
@@ -107,9 +114,13 @@ object CalendarSnapshot {
         filter: ScopeFilter?,
         nowMs: Long,
         zone: ZoneId,
+        showClosed: Boolean = false,
     ): List<TaskItem> {
         val scope = resolveScope(projection, filter, allSelected)
-        val scoped = TaskScoping.viewTasks(projection.tasks, scope, nowMs)
+        val scoped = ClosedBranchVisibility.visible(
+            TaskScoping.viewTasks(projection.tasks, scope, nowMs),
+            showClosed,
+        )
         return if (scope.type == TaskScopeType.ALL) {
             // 全部范围：不按选中日裁剪，否则「全部」与「今天」看起来完全一样。
             scoped.sortedWith(

@@ -25,6 +25,7 @@ import type {
   SyncNoticeDto,
   SyncPreflight,
   SyncStateDto,
+  TemplateCopyResult,
   TemplateInstantiateResult,
   TemplateListResult
 } from './types';
@@ -78,6 +79,15 @@ export const ipc = {
 
   templateSave: async (body: Record<string, unknown>): Promise<{ template_id: string; revision: number }> =>
     narrow(await commands.templateSave(body as Value)),
+
+  /**
+   * 复制一份模板（定义 + 名称，**不含**引用它的重演计划）。
+   *
+   * `name` 省略时由服务端生成「原名（副本）」；返回新副本的模板 ID，
+   * 调用方应重新读一次模板列表并选中它。
+   */
+  templateCopy: async (templateId: string, name?: string | null): Promise<TemplateCopyResult> =>
+    narrow<TemplateCopyResult>(await commands.templateCopy(templateId, name ?? null)),
 
   /**
    * 从模板新建一棵任务树。

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { AlertTriangle, CheckSquare, GitBranch, Layers, Loader2, X } from 'lucide-svelte';
+  import { AlertTriangle, CheckSquare, Copy, GitBranch, Layers, Loader2, X } from 'lucide-svelte';
   import TemplateEditor from './TemplateEditor.svelte';
   import { ipc, isTauri } from '../lib/ipc';
   import { store } from '../lib/store.svelte';
@@ -30,6 +30,7 @@
   let loading = $state(false);
   let submitting = $state(false);
   let errorText = $state<string | null>(null);
+  let copying = $state(false);
   let selectedId = $state('');
   let listId = $state('');
   let title = $state('');
@@ -58,7 +59,13 @@
     void load();
   });
 
-  async function load(): Promise<void> {
+  /**
+   * 读取模板列表。
+   *
+   * `preferredId` 用于「复制 / 保存后选中新模板」：列表按修订号倒序，
+   * 新模板的修订号是 1，不显式指定就会停在第 0 项，用户看不到刚建的副本。
+   */
+  async function load(preferredId?: string): Promise<void> {
     if (!isTauri) {
       errorText = '浏览器预览不连接服务端，从模板新建需要桌面端登录后使用。';
       return;
@@ -72,9 +79,10 @@
     try {
       const result = await ipc.templateList();
       templates = result.templates ?? [];
-      if (templates.length > 0 && !templates.some((item) => item.id === selectedId)) {
-        selectedId = templates[0].id;
-      }
+      // 优先选中调用方指定的模板；否则保留当前选择；都不在时退回第一项。
+      selectedId = [preferredId, selectedId].find(
+        (id) => !!id && templates.some((item) => item.id === id)
+      ) ?? templates[0]?.id ?? '';
       // 默认落到当前工作清单：用户多半就是想在现在这个清单里生成。
       if (!listId) {
         listId =
@@ -85,6 +93,29 @@
       templates = [];
     } finally {
       loading = false;
+    }
+  }
+
+  /**
+   * 复制当前模板：服务端原子复制定义与名称（**不**复制引用它的重演计划）。
+   *
+   * 复制只写服务端 op，没有任何本地投影变化，所以这里只重新读一次列表并
+   * 选中新副本；覆盖项留在原处——副本的节点 ID 与源模板一致，仍然成立。
+   */
+  async function copySelected(): Promise<void> {
+    if (!selected || copying) return;
+    copying = true;
+    errorText = null;
+    try {
+      const result = await ipc.templateCopy(selected.id);
+      await load(result.templateId);
+      const name = templates.find((item) => item.id === result.templateId)?.name;
+      const label = name ? `「${name}」` : '副本';
+      store.showToast(result.created ? `已复制为${label}` : `${label}已存在（重复提交）`);
+    } catch (error) {
+      errorText = templateErrorMessage(error);
+    } finally {
+      copying = false;
     }
   }
 
@@ -200,7 +231,21 @@
           <button class="btn" onclick={() => (editor = { source: null, copy: false })}>新建模板</button>
           {#if selected}
             <button class="btn" onclick={() => (editor = { source: selected, copy: false })}>编辑模板</button>
-            <button class="btn" onclick={() => (editor = { source: selected, copy: true })}>复制模板</button>
+            <button
+              class="btn"
+              title="在服务端直接复制模板定义与名称；引用它的重演计划不会被复制"
+              disabled={copying || submitting}
+              onclick={copySelected}
+            >
+              {#if copying}<Loader2 size={13} /> 正在复制…{:else}<Copy size={13} /> 复制此模板{/if}
+            </button>
+            <button
+              class="btn"
+              title="打开编辑器并预填当前模板内容，保存后另存为新模板"
+              onclick={() => (editor = { source: selected, copy: true })}
+            >
+              以此为基础新建
+            </button>
           {/if}
         </div>
       {/if}
@@ -214,7 +259,7 @@
 
       {#if !loading && !templates.length && isTauri && store.isSignedIn}
         {#if !errorText}<div class="notice">此工作区还没有任务模板。</div>{/if}
-        <button class="btn" onclick={load}>重新读取</button>
+        <button class="btn" onclick={() => void load()}>重新读取</button>
       {/if}
 
       {#if templates.length > 0}

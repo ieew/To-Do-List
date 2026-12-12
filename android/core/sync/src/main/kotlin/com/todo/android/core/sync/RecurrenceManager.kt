@@ -25,6 +25,7 @@ import com.todo.android.core.network.wire.WirePlanExecutorRequest
 import com.todo.android.core.network.wire.WirePlanExecutorResponse
 import com.todo.android.core.network.wire.WirePlanQuotaRequest
 import com.todo.android.core.network.wire.WirePlanQuotaResponse
+import com.todo.android.core.network.wire.WirePlanRequestEntry
 import com.todo.android.core.network.wire.WirePlanRun
 import com.todo.android.core.network.wire.WirePlanRunRequest
 import com.todo.android.core.network.wire.WirePlanRunResponse
@@ -185,21 +186,54 @@ class RecurrenceManager @Inject constructor(
         ) {
             is ApiResult.Success -> ApiResult.Success(
                 PlanRunRequest.sortByCreated(
-                    result.value.requests.map { entry ->
-                        PlanRunRequest(
-                            requestId = entry.requestId,
-                            planId = entry.planId.ifBlank { planId },
-                            requestedBy = entry.requestedBy,
-                            status = entry.status,
-                            createdAtMs = entry.createdAtMs,
-                            handledAtMs = entry.handledAtMs,
-                        )
-                    },
+                    result.value.requests.map { entry -> entry.toDomainPlanRequest(planId) },
                 ),
             )
 
             is ApiResult.Failure -> result
         }
+
+    /**
+     * 一次取回工作区所有计划的手动请求，按计划 ID 分组。
+     *
+     * 计划列表原先对每个计划各发一次 `GET .../plans/{id}/requests`（N+1），
+     * 这里换成服务端的批量端点：请求数从「计划数 + 1」降到 1。
+     * 没有待处理请求的计划不会出现在结果里，界面据此决定是否占位。
+     */
+    suspend fun loadWorkspaceRequests(
+        workspaceId: String,
+        includeHandled: Boolean = false,
+    ): ApiResult<Map<String, List<PlanRunRequest>>> =
+        when (
+            val result = apiCall(json) {
+                api.listWorkspaceRequests(workspaceId, includeHandled)
+            }
+        ) {
+            is ApiResult.Success -> ApiResult.Success(
+                result.value.requests
+                    .mapValues { (planId, entries) ->
+                        PlanRunRequest.sortByCreated(entries.map { entry -> entry.toDomainPlanRequest(planId) })
+                    }
+                    .filterValues { it.isNotEmpty() },
+            )
+
+            is ApiResult.Failure -> result
+        }
+
+    /**
+     * 一条请求的线上字段 → 领域模型。
+     *
+     * `plan_id` 正常总在返回里；缺失时回退到外层已知的计划 ID，
+     * 否则界面拿到空 ID 就分不到正确的计划卡。
+     */
+    private fun WirePlanRequestEntry.toDomainPlanRequest(knownPlanId: String): PlanRunRequest = PlanRunRequest(
+        requestId = requestId,
+        planId = planId.ifBlank { knownPlanId },
+        requestedBy = requestedBy,
+        status = status,
+        createdAtMs = createdAtMs,
+        handledAtMs = handledAtMs,
+    )
 
     /**
      * 取消一条还在等待的手动请求（`DELETE .../requests/{request_id}`）。

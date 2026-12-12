@@ -17,7 +17,9 @@
   } from 'lucide-svelte';
   import { errorMessage, ipc, isTauri } from '../lib/ipc';
   import {
+    needsRequestPolling,
     pendingRequestOf,
+    plansAwaitingRequests,
     queuedRequestHint,
     queuedRequestOf,
     requestStatusLabel
@@ -52,6 +54,14 @@
     submitted: '已提交',
     generated: '已生成'
   };
+
+  /**
+   * 等待态轮询间隔（毫秒）。
+   *
+   * 执行设备上线后状态由服务端改变，客户端只能靠轮询发现；25 秒是「用户不会
+   * 觉得卡住」与「别把服务端刷爆」之间的折中，落在任务要求的 20–30 秒区间内。
+   */
+  const REQUEST_POLL_INTERVAL_MS = 25_000;
 
   function statusLabel(status: string): string {
     return STATUS_LABEL[status] ?? status;
@@ -286,6 +296,21 @@
     }
   }
 
+  /**
+   * 轮询仍挂着待处理请求的计划。
+   *
+   * 这是后台刷新，不弹 toast、不动 `busyKey`：网络抖动时保留上一次状态即可，
+   * 下一轮会再对齐。请求列表变成空之后 `awaitingRequests` 转假，计时器自动清掉。
+   */
+  async function pollPendingRequests(): Promise<void> {
+    if (!isTauri || !store.isSignedIn) return;
+    const byId = new Map(plans.map((plan) => [plan.plan.plan_id, plan]));
+    const targets = plansAwaitingRequests(planIds, requestsByPlan)
+      .map((planId) => byId.get(planId))
+      .filter((plan): plan is RecurrencePlan => !!plan);
+    await Promise.all(targets.map((plan) => loadRequests(plan)));
+  }
+
   /** 该计划最新的待处理请求；没有时返回 null。 */
   function pendingRequest(planId: string): RecurrenceRequest | null {
     return pendingRequestOf(requestsByPlan[planId] ?? []);
@@ -446,6 +471,31 @@
     if (loadedWorkspaceId === target) return;
     loadedWorkspaceId = target;
     void refreshAll();
+  });
+
+  /** 计划 ID 列表；轮询只关心这些计划，不关心计划对象的其它细节。 */
+  const planIds = $derived(plans.map((plan) => plan.plan.plan_id));
+
+  /**
+   * 是否存在等待中的手动请求。
+   *
+   * 只有这里为真时才开启轮询：没有排队请求时状态不会因时间变化，定时器白跑。
+   * 依赖被收敛成一个布尔值——直接依赖 `requestsByPlan` 会让每次刷新都重建
+   * 计时器，轮询间隔被反复清零，反而看不到状态更新。
+   */
+  const awaitingRequests = $derived(needsRequestPolling(planIds, requestsByPlan));
+
+  $effect(() => {
+    if (!isTauri || !store.isSignedIn) return;
+    if (!awaitingRequests) return;
+    // 工作区在一轮轮询中途被切走时，别拿旧的 workspace_id 去请求。
+    const currentWorkspace = workspaceId;
+    const timer = setInterval(() => {
+      if (workspaceId !== currentWorkspace) return;
+      void pollPendingRequests();
+    }, REQUEST_POLL_INTERVAL_MS);
+    // 组件卸载（切换离开「重演」视图）或 awaitingRequests 变假时清掉计时器。
+    return () => clearInterval(timer);
   });
 </script>
 

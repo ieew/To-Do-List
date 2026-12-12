@@ -1362,6 +1362,7 @@ Content-Type: application/json
 | `GET /v1/templates?workspace_id=` | 列出模板（含 `definition` 与 `revision`） |
 | `POST /v1/templates` | 新建或覆盖模板；结构编辑带 `expected_revision`，过期 → `409 revision_conflict` |
 | `POST /v1/templates/{template_id}/instantiate` | 原子实例化为任务树，返回 `root_task_id`；`command_id` 幂等；`reference_ms` 为相对日期基准；`activate=false` 整棵关闭 |
+| `POST /v1/templates/{template_id}/copy` | 复制模板（新 `template_id`）；`command_id` 幂等；名称缺省为「原名（副本）」；**不复制**引用它的重演计划 |
 
 模板定义（`definition`）格式：
 
@@ -1396,6 +1397,7 @@ Content-Type: application/json
 | `DELETE /v1/recurrence/plans/{plan_id}?workspace_id=` | 删除计划定义与控制记录 |
 | `POST /v1/recurrence/plans/{plan_id}/run` | 手动触发一轮；`request_id` 幂等，重复提交返回原轮次 |
 | `GET /v1/recurrence/plans/{plan_id}/runs?workspace_id=` | 历次轮次（新的在前） |
+| `GET /v1/recurrence/requests?workspace_id=` | 整个工作区的手动请求，按 `plan_id` 分组返回；客户端列表页用它替代逐计划查询（`include_handled=true` 时含已处理请求） |
 
 调度约定：五段式 Cron + IANA 时区，按本地时间求候选并持久化 UTC；夏令时跳过的本地分钟不生成，重复的本地分钟只取第一次；恢复点严格排他，跨过的定时点跳过且不补建；额度与截止同时设置时先达到者生效；成功生成整轮才计一次额度（`count_used`）。挂载分支关闭或目标删除时计划进入 `blocked`；执行方为 `device` 时当前服务端拒绝生成（`409 plan_executor_unavailable`）。
 

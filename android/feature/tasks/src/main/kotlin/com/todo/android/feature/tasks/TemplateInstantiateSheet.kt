@@ -60,6 +60,7 @@ internal fun TemplateInstantiateSheet(
     onOpenEditor: (TemplateSummary?, Boolean) -> Unit,
     onCloseEditor: () -> Unit,
     onSaveEditor: (String, JsonObject, String) -> Unit,
+    onCopyTemplate: () -> Unit,
     onSelect: (TemplateSummary?) -> Unit,
     onTitle: (String) -> Unit,
     onPriority: (String?) -> Unit,
@@ -122,7 +123,10 @@ internal fun TemplateInstantiateSheet(
                         TextButton(onClick = { onOpenEditor(null, false) }) { Text("新建模板") }
                         state.selected?.let { template ->
                             TextButton(onClick = { onOpenEditor(template, false) }) { Text("编辑") }
-                            TextButton(onClick = { onOpenEditor(template, true) }) { Text("复制") }
+                            // 一键复制走服务端 copy 端点：定义不落客户端，副本直接出现在列表里。
+                            TextButton(onClick = onCopyTemplate) { Text("复制") }
+                            // 带改动的复制：把模板内容取进编辑器，保存时按「新建」提交。
+                            TextButton(onClick = { onOpenEditor(template, true) }) { Text("复制并编辑") }
                         }
                     }
                 }

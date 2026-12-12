@@ -198,6 +198,20 @@ data class WirePlanRequestsResponse(
     val requests: List<WirePlanRequestEntry> = emptyList(),
 )
 
+/**
+ * 整个工作区的手动请求（`GET /v1/recurrence/requests`），按计划 ID 分组。
+ *
+ * 计划列表用它一次取回所有计划的排队状态，替代「每个计划各发一次」的 N+1；
+ * 逐计划端点仍然保留给计划详情页（那里只有一个计划）。
+ * 每组里的条目与逐计划端点同构，直接复用 [WirePlanRequestEntry]。
+ */
+@Serializable
+data class WireWorkspaceRequestsResponse(
+    @SerialName("workspace_id") val workspaceId: String = "",
+    /** `plan_id` → 该计划的请求；服务端没有请求的计划不会出现在这里。 */
+    val requests: Map<String, List<WirePlanRequestEntry>> = emptyMap(),
+)
+
 @Serializable
 data class WirePlanRequestCancelResponse(
     @SerialName("request_id") val requestId: String = "",
@@ -320,4 +334,27 @@ data class WireTemplateEntry(
 data class WireTemplateListResponse(
     @SerialName("workspace_id") val workspaceId: String = "",
     val templates: List<WireTemplateEntry> = emptyList(),
+)
+
+/**
+ * 复制模板（协议 19.4 `POST /v1/templates/{template_id}/copy`）。
+ *
+ * 服务端只复制模板定义与名称，**不复制**引用它的重演计划。
+ * `command_id` 是幂等键；`name` 缺省时服务端用「原名（副本）」。
+ */
+@Serializable
+data class WireTemplateCopyRequest(
+    @SerialName("workspace_id") val workspaceId: String,
+    @SerialName("command_id") val commandId: String,
+    val name: String? = null,
+)
+
+/** 复制结果：`template_id` 是新副本，`source_template_id` 是原始模板。 */
+@Serializable
+data class WireTemplateCopyResponse(
+    @SerialName("template_id") val templateId: String = "",
+    @SerialName("source_template_id") val sourceTemplateId: String = "",
+    /** 同一 `command_id` 重试时为 false（返回已存在的副本）。 */
+    val created: Boolean = false,
+    val revision: Int = 1,
 )

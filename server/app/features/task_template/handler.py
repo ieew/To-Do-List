@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, status
 from app.api.deps import get_current_user, get_services
 from app.features.task_template import usecase
 from app.features.task_template.schemas import (
+    TemplateCopyRequest,
     TemplateInstantiateRequest,
     TemplateSaveRequest,
 )
@@ -41,6 +42,23 @@ async def save_template(
         definition=payload.definition,
         command_id=payload.command_id,
         expected_revision=payload.expected_revision,
+    )
+
+
+@router.post("/{template_id}/copy", status_code=status.HTTP_201_CREATED)
+async def copy_template(
+    template_id: str,
+    payload: TemplateCopyRequest,
+    services: Annotated[Services, Depends(get_services)],
+    user_id: Annotated[str, Depends(get_current_user)],
+) -> dict:
+    return await usecase.copy_template(
+        services,
+        user_id,
+        workspace_id=payload.workspace_id,
+        template_id=template_id,
+        name=payload.name,
+        command_id=payload.command_id,
     )
 
 

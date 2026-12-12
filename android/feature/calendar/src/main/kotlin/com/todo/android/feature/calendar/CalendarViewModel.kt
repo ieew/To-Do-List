@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.data.repository.TaskCommands
 import com.todo.android.core.designsystem.TimeText
+import com.todo.android.core.domain.ClosedBranchVisibility
 import com.todo.android.core.domain.ScopeFilter
 import com.todo.android.core.domain.TaskItem
+import com.todo.android.core.domain.WorkspaceProjection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import java.time.LocalDate
@@ -34,6 +36,10 @@ data class CalendarUiState(
     val expanded: Boolean = false,
     val monthLabel: String = "",
     val monthWeeks: List<List<MonthCell>> = emptyList(),
+    /** 是否显示已关闭分支（默认关闭：关闭的分支不进日历）。 */
+    val showClosed: Boolean = false,
+    /** 被开关挡住的已关闭分支任务数（开关文案的计数）。 */
+    val closedCount: Int = 0,
 ) {
     /** 右上的筛选标记：分类或标签二选一。 */
     val scopeLabel: String? get() = categoryName?.let { "分类：$it" } ?: tagName?.let { "标签：$it" }
@@ -57,37 +63,54 @@ class CalendarViewModel @Inject constructor(
     private val all = MutableStateFlow(false)
     private val expanded = MutableStateFlow(false)
 
+    /** 「显示已关闭分支」开关：默认关闭，关闭的分支不进日历。 */
+    private val showClosedBranches = MutableStateFlow(false)
+
     val initialState: CalendarUiState
         get() = CalendarUiState(
             selectedDate = selected.value,
             days = emptyWeek(),
             allSelected = all.value,
             expanded = expanded.value,
+            showClosed = showClosedBranches.value,
         )
+
+    /** 切换「显示已关闭分支」：只影响可见性，不改任何数据。 */
+    fun toggleShowClosed() {
+        showClosedBranches.value = !showClosedBranches.value
+    }
 
     /**
      * [scopeFilter] 与清单页共享：分类或标签筛选，`null` 表示跟随「今天/全部」开关。
      * 按当前投影重新查找，避免沿用旧工作区或已删除的分类/已隐藏的标签。
      */
     fun observeState(scopeFilter: Flow<ScopeFilter?>): Flow<CalendarUiState> = combine(
-        projectionHolder.projection,
-        selected,
-        all,
-        expanded,
-        scopeFilter,
-    ) { projection, selectedDate, allSelected, isExpanded, filter ->
+        // 五个输入先合成一份「数据来源」，再与「显示已关闭分支」开关组合：
+        // combine 的类型化重载最多 5 个 flow，嵌套一层比把开关塞进任何一个既有 flow 更清楚。
+        combine(
+            projectionHolder.projection,
+            selected,
+            all,
+            expanded,
+            scopeFilter,
+        ) { projection, selectedDate, allSelected, isExpanded, filter ->
+            CalendarViewInput(projection, selectedDate, allSelected, isExpanded, filter)
+        },
+        showClosedBranches,
+    ) { input, showClosed ->
         val now = TimeText.now()
         val snapshot = CalendarSnapshot.build(
-            projection = projection,
-            selectedDate = selectedDate,
+            projection = input.projection,
+            selectedDate = input.selectedDate,
             today = today,
-            allSelected = allSelected,
-            filter = filter,
+            allSelected = input.allSelected,
+            filter = input.filter,
             nowMs = now,
             zone = zone,
+            showClosed = showClosed,
         )
         // 展开态由本 ViewModel 掌握，快照只负责数据部分。
-        snapshot.copy(expanded = isExpanded)
+        snapshot.copy(expanded = input.expanded)
     }
 
     fun select(date: LocalDate) {
@@ -115,8 +138,9 @@ class CalendarViewModel @Inject constructor(
     fun tasksOn(date: LocalDate, scopeFilter: Flow<ScopeFilter?>): Flow<List<TaskItem>> = combine(
         projectionHolder.projection,
         all,
+        showClosedBranches,
         scopeFilter,
-    ) { projection, allSelected, filter ->
+    ) { projection, allSelected, showClosed, filter ->
         CalendarSnapshot.tasksOn(
             projection = projection,
             date = date,
@@ -124,8 +148,18 @@ class CalendarViewModel @Inject constructor(
             filter = filter,
             nowMs = TimeText.now(),
             zone = zone,
+            showClosed = showClosed,
         )
     }
+
+    /** [observeState] 的中间聚合：把五个数据来源打包，避免超长参数列表。 */
+    private data class CalendarViewInput(
+        val projection: WorkspaceProjection,
+        val selectedDate: LocalDate,
+        val allSelected: Boolean,
+        val expanded: Boolean,
+        val filter: ScopeFilter?,
+    )
 
     fun shiftWeek(days: Long) {
         selected.value = selected.value.plusDays(days)

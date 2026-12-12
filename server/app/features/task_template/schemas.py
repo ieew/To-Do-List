@@ -20,6 +20,12 @@ class TemplateSaveRequest(_StrictModel):
     expected_revision: int | None = Field(default=None, ge=1)
 
 
+class TemplateCopyRequest(_StrictModel):
+    workspace_id: str = Field(min_length=1, max_length=64)
+    command_id: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+
+
 class InstanceOverrides(_StrictModel):
     """本次实例化的临时调整：只作用于这一棵树，不写回模板。"""
 

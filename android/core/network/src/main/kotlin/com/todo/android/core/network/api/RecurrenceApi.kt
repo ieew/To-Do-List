@@ -21,6 +21,7 @@ import com.todo.android.core.network.wire.WirePlanRunsResponse
 import com.todo.android.core.network.wire.WirePlanStatusRequest
 import com.todo.android.core.network.wire.WirePlanStatusResponse
 import com.todo.android.core.network.wire.WireSchedulePreview
+import com.todo.android.core.network.wire.WireWorkspaceRequestsResponse
 import kotlinx.serialization.json.JsonObject
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -78,6 +79,18 @@ interface RecurrenceApi {
         @Query("workspace_id") workspaceId: String,
         @Query("include_handled") includeHandled: Boolean = false,
     ): WirePlanRequestsResponse
+
+    /**
+     * 一次取回整个工作区的手动请求，按计划 ID 分组。
+     *
+     * 计划列表用它替代逐计划查询（原先每个计划一次请求，计划多时是 N+1）；
+     * 计划详情页只有一个计划，继续用 [listRequests]。
+     */
+    @GET("v1/recurrence/requests")
+    suspend fun listWorkspaceRequests(
+        @Query("workspace_id") workspaceId: String,
+        @Query("include_handled") includeHandled: Boolean = false,
+    ): WireWorkspaceRequestsResponse
 
     /** 取消一条还在等待的手动请求（只有发起者或 owner/editor 能取消）。 */
     @DELETE("v1/recurrence/plans/{plan_id}/requests/{request_id}")

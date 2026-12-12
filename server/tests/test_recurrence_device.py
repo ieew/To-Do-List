@@ -442,3 +442,26 @@ async def test_manual_request_can_be_cancelled(client: AsyncClient) -> None:
         headers=auth(token),
     )
     assert pending.json()["requests"] == []
+
+
+async def test_workspace_requests_merges_pending_requests_across_plans(client: AsyncClient) -> None:
+    """一次请求取回整个工作区的手动请求，客户端不必按计划逐个查（N+1）。"""
+    token, _user_id, workspace_id, device_id = await _setup_with_device(client)
+    plan = await _create_plan(client, token, workspace_id)
+    await _handover_to_device(client, token, workspace_id, plan["plan_id"], device_id)
+
+    queued = await client.post(
+        f"/v1/recurrence/plans/{plan['plan_id']}/run",
+        json={"workspace_id": workspace_id, "request_id": "req-batch-1"},
+        headers=auth(token),
+    )
+    assert queued.status_code == 201, queued.text
+    assert queued.json().get("queued") is True
+
+    listed = await client.get(
+        "/v1/recurrence/requests", params={"workspace_id": workspace_id}, headers=auth(token)
+    )
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()["requests"].get(plan["plan_id"], [])
+    assert [row["request_id"] for row in rows] == ["req-batch-1"]
+    assert rows[0]["status"] == "pending"

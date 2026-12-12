@@ -1,6 +1,7 @@
 package com.todo.android.core.sync
 
 import com.todo.android.core.domain.TemplateOverrides
+import com.todo.android.core.domain.templateMessage
 import com.todo.android.core.network.ApiResult
 import com.todo.android.core.network.JsonConverterFactory
 import com.todo.android.core.network.api.TemplateApi
@@ -157,5 +158,60 @@ class TemplateManagerTest {
         val failure = (result as ApiResult.Failure).failure
         assertEquals("template_not_found", failure.code)
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `复制模板提交 workspace_id 与 command_id 并返回副本`() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody(
+                """{"template_id":"tpl-copy","source_template_id":"tpl-1","created":true,"revision":1}""",
+            ),
+        )
+
+        val result = manager().copyTemplate("ws-1", "tpl-1", commandId = "cmd-fixed")
+
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/v1/templates/tpl-1/copy", request.path)
+        val body = request.body.readUtf8()
+        assertTrue(body.contains("\"workspace_id\":\"ws-1\""))
+        assertTrue(body.contains("\"command_id\":\"cmd-fixed\""))
+
+        val copied = (result as ApiResult.Success).value
+        assertEquals("tpl-copy", copied.templateId)
+        assertEquals("tpl-1", copied.sourceTemplateId)
+        assertTrue(copied.created)
+        assertEquals(1, copied.revision)
+    }
+
+    @Test
+    fun `复制模板的名称缺省时不提交自造的名字`() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(201).setBody(
+                """{"template_id":"tpl-copy","source_template_id":"tpl-1","created":true,"revision":1}""",
+            ),
+        )
+
+        manager().copyTemplate("ws-1", "tpl-1", name = "   ", commandId = "cmd-4")
+
+        val body = server.takeRequest().body.readUtf8()
+        // 空白名字要当成「没给」：服务端据此生成「原名（副本）」。
+        assertTrue(body.contains("\"name\":null") || !body.contains("\"name\":\""))
+    }
+
+    @Test
+    fun `复制不存在的模板时透传 template_not_found`() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(404).setBody(
+                """{"error":{"code":"template_not_found","message":"模板不存在","retryable":false}}""",
+            ),
+        )
+
+        val result = manager().copyTemplate("ws-1", "tpl-missing", commandId = "cmd-5")
+
+        val failure = (result as ApiResult.Failure).failure
+        assertEquals("template_not_found", failure.code)
+        // 界面据此显示「模板不存在或已被删除」，并禁用重试。
+        assertEquals("模板不存在或已被删除", templateMessage(failure.code))
     }
 }

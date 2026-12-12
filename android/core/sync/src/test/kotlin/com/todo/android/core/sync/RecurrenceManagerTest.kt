@@ -323,6 +323,40 @@ class RecurrenceManagerTest {
     }
 
     @Test
+    fun `工作区批量请求一次取回并按计划分组`() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {"workspace_id":"ws-1","requests":{
+                  "plan-1":[
+                    {"request_id":"req-b","plan_id":"plan-1","workspace_id":"ws-1",
+                     "requested_by":"user-1","trigger_key":"manual:2","status":"pending",
+                     "created_at_ms":200,"handled_at_ms":null,"run_id":null},
+                    {"request_id":"req-a","plan_id":"plan-1","workspace_id":"ws-1",
+                     "requested_by":"user-1","trigger_key":"manual:1","status":"pending",
+                     "created_at_ms":100,"handled_at_ms":null,"run_id":null}],
+                  "plan-2":[
+                    {"request_id":"req-c","plan_id":"plan-2","workspace_id":"ws-1",
+                     "requested_by":"user-2","trigger_key":"manual:3","status":"pending",
+                     "created_at_ms":300,"handled_at_ms":null,"run_id":null}]}}
+                """.trimIndent(),
+            ),
+        )
+
+        val result = manager(FakeSigner()).loadWorkspaceRequests("ws-1")
+
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/v1/recurrence/requests?workspace_id=ws-1&include_handled=false", request.path)
+
+        val grouped = (result as ApiResult.Success).value
+        assertEquals(setOf("plan-1", "plan-2"), grouped.keys)
+        // 组内按创建时间升序：服务端顺序不保证，界面顺序必须稳定。
+        assertEquals(listOf("req-a", "req-b"), grouped.getValue("plan-1").map { it.requestId })
+        assertEquals("plan-2", grouped.getValue("plan-2").single().planId)
+    }
+
+    @Test
     fun `暂停恢复与额度追加走专用命令端点`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"plan_id":"plan-1","status":"paused"}"""))
         server.enqueue(

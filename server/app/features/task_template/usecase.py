@@ -561,6 +561,80 @@ async def save_definition(
     return await services.writer.submit(txn)
 
 
+async def copy_template(
+    services: Services,
+    user_id: str,
+    *,
+    workspace_id: str,
+    template_id: str,
+    name: str | None,
+    command_id: str,
+) -> dict[str, Any]:
+    """复制一份模板。
+
+    只复制模板自身（名称与定义），**不复制**引用它的重演计划：计划各自绑定
+    `source_id`，副本没有任何计划指向它，避免一次复制凭空多出定时任务。
+    """
+    at_ms = now_ms()
+
+    async def txn(conn: aiosqlite.Connection) -> dict[str, Any]:
+        await require_role(conn, workspace_id, user_id, _EDIT_ROLES)
+        if not command_id:
+            raise AppError("invalid_request", message="缺少命令 ID")
+        state = State()
+        state.apply_all(await ops_repo.load_ops(conn, workspace_id=workspace_id))
+        if state.deleted("task_template", template_id) or (
+            state.text("task_template", template_id, "workspace_id") != workspace_id
+        ):
+            raise AppError("template_not_found")
+        definition = state.raw("task_template", template_id, "definition")
+        if definition is None:
+            raise AppError("template_not_found")
+        copied = json.loads(json.dumps(definition))
+        nodes = validate_definition(copied, reference_ms=at_ms)
+        await _validate_tag_references(conn, workspace_id, nodes)
+
+        new_id = _template_id(command_id)
+        if state.text("task_template", new_id, "__created") is not None and not state.deleted(
+            "task_template", new_id
+        ):
+            return {
+                "template_id": new_id,
+                "source_template_id": template_id,
+                "created": False,
+                "revision": int(state.number("task_template", new_id, "revision", 1.0)),
+            }
+        source_name = state.text("task_template", template_id, "name") or "未命名模板"
+        fields: list[tuple[str, Any]] = [
+            ("__created", _rfc3339(at_ms)),
+            ("workspace_id", workspace_id),
+            ("name", name or f"{source_name}（副本）"),
+            ("definition", copied),
+            ("revision", 1.0),
+        ]
+        for field_name, value in fields:
+            await append_server_op(
+                conn,
+                workspace_id=workspace_id,
+                entity_type="task_template",
+                entity_id=new_id,
+                operation="set",
+                field_name=field_name,
+                value=value,
+                actor_id=user_id,
+                now_ms=at_ms,
+                source="human",
+            )
+        return {
+            "template_id": new_id,
+            "source_template_id": template_id,
+            "created": True,
+            "revision": 1,
+        }
+
+    return await services.writer.submit(txn)
+
+
 async def list_templates(services: Services, user_id: str, *, workspace_id: str) -> dict[str, Any]:
     """列出工作区内未删除的模板，按修订号倒序。"""
     async with services.read.acquire() as conn:

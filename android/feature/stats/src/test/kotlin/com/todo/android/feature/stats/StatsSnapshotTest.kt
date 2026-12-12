@@ -10,7 +10,9 @@ import com.todo.android.core.domain.WorkspaceProjection
 import java.time.Instant
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StatsSnapshotTest {
@@ -87,6 +89,32 @@ class StatsSnapshotTest {
             mapOf("工作" to 2, "生活" to 1),
             byList.listDistribution.associate { it.name to it.count },
         )
+    }
+
+    @Test
+    fun `已关闭分支默认不计入统计 打开开关后计入且计数保持`() {
+        val closed = task("closed", due = now, tagged = true)
+            .copy(branchEnabled = false, effectiveEnabled = false)
+        val snapshot = projection.copy(tasks = projection.tasks + closed)
+
+        val hidden = stats(snapshot, StatsRange.ALL)
+        // 默认口径不含已关闭分支：总数与既有「标签范围」用例一致（3 个）。
+        assertEquals(3, hidden.scopedTotal)
+        assertEquals(1, hidden.closedTasks)
+        assertFalse(hidden.showClosed)
+
+        val shown = StatsSnapshot.build(
+            snapshot,
+            StatsRange.ALL,
+            selection,
+            now,
+            ZoneOffset.UTC,
+            showClosed = true,
+        )
+        assertEquals(4, shown.scopedTotal)
+        // 打开后计数不变：否则开关会因为「计数为 0」消失，用户再也关不回去。
+        assertEquals(1, shown.closedTasks)
+        assertTrue(shown.showClosed)
     }
 
     private fun stats(snapshot: WorkspaceProjection, range: StatsRange) =

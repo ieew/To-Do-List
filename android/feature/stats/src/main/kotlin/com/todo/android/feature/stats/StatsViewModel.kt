@@ -3,6 +3,7 @@ package com.todo.android.feature.stats
 import androidx.lifecycle.ViewModel
 import com.todo.android.core.data.ProjectionHolder
 import com.todo.android.core.designsystem.TimeText
+import com.todo.android.core.domain.ClosedBranchVisibility
 import com.todo.android.core.domain.OpSource
 import com.todo.android.core.domain.ScopeFilter
 import com.todo.android.core.domain.TaskItem
@@ -53,6 +54,10 @@ data class StatsUiState(
     val lastSevenDays: List<Float> = List(7) { 0f },
     val todayIndex: Int = 6,
     val averagePerDay: String = "0",
+    /** 是否把已关闭分支的任务计入统计（默认不计入）。 */
+    val showClosed: Boolean = false,
+    /** 本范围内被开关挡住的已关闭分支任务数（界面的提示文案用）。 */
+    val closedTasks: Int = 0,
 )
 
 @HiltViewModel
@@ -62,15 +67,24 @@ class StatsViewModel @Inject constructor(
     private val zone: ZoneId get() = ZoneId.systemDefault()
     private val range = MutableStateFlow(StatsRange.WEEK)
 
+    /** 「显示已关闭分支」开关：默认关闭，关闭的分支不进统计口径。 */
+    private val showClosedBranches = MutableStateFlow(false)
+
     val initialState: StatsUiState get() = StatsUiState(range = range.value)
+
+    /** 切换「显示已关闭分支」：只影响统计口径，不改任何数据。 */
+    fun toggleShowClosed() {
+        showClosedBranches.value = !showClosedBranches.value
+    }
 
     /** [scopeFilter] 与清单页共享；按当前投影重新查找，避免沿用旧工作区或已删除/隐藏的筛选。 */
     fun observeState(scopeFilter: Flow<ScopeFilter?>): Flow<StatsUiState> = combine(
         projectionHolder.projection,
         range,
         scopeFilter,
-    ) { projection, selectedRange, filter ->
-        StatsSnapshot.build(projection, selectedRange, filter, TimeText.now(), zone)
+        showClosedBranches,
+    ) { projection, selectedRange, filter, showClosed ->
+        StatsSnapshot.build(projection, selectedRange, filter, TimeText.now(), zone, showClosed)
     }
 
     fun selectRange(value: StatsRange) {
@@ -85,6 +99,7 @@ internal object StatsSnapshot {
         filter: ScopeFilter?,
         now: Long,
         zone: ZoneId,
+        showClosed: Boolean = false,
     ): StatsUiState {
         // 分类与标签共用同一套作用域；筛选失效时回落「全部」，统计页本来就是全量口径。
         val valid: ScopeFilter? = filter?.takeIf { it.workspaceId == projection.activeWorkspaceId }
@@ -97,7 +112,19 @@ internal object StatsSnapshot {
             else -> TaskScope.All
         }
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        val tasks = tasksInRange(TaskScoping.viewTasks(projection.tasks, scope, now), selectedRange, today, zone)
+        val scopedAll = TaskScoping.viewTasks(projection.tasks, scope, now)
+        // 已关闭分支默认不计入：它们不该拉低完成率，也不该出现在分类分布里。
+        val tasks = tasksInRange(
+            ClosedBranchVisibility.visible(scopedAll, showClosed),
+            selectedRange,
+            today,
+            zone,
+        )
+        // 本范围内已关闭分支的任务数：它不随开关变化，否则打开后开关会因为「计数为 0」消失，
+        // 用户就再也关不回去了。口径与统计范围一致（同样按 `due_at` 裁剪）。
+        val closedTasks = ClosedBranchVisibility.closedCount(
+            tasksInRange(scopedAll, selectedRange, today, zone),
+        )
         val completed = tasks.count { it.done }
         val active = tasks.count { !it.done }
         val overdue = tasks.count { task ->
@@ -139,6 +166,8 @@ internal object StatsSnapshot {
             lastSevenDays = trend,
             todayIndex = 6,
             averagePerDay = String.format("%.1f", trend.sum() / 7f),
+            showClosed = showClosed,
+            closedTasks = closedTasks,
         )
     }
 

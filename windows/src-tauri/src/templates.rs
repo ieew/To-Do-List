@@ -214,6 +214,38 @@ pub fn instantiate_body(input: &InstantiateInput, command_id: &str) -> Result<Va
     Ok(body)
 }
 
+/// `POST /v1/templates/{id}/copy` 的请求体。
+///
+/// 名称只在用户显式给出时发送；省略时服务端用「原名（副本）」作默认名。
+/// 复制只带走模板定义与名称，**不**带走引用它的重演计划——计划各自绑定
+/// `source_id`，服务端保证副本名下没有任何计划，避免一次复制凭空多出定时任务。
+pub fn copy_body(
+    workspace_id: &str,
+    name: Option<&str>,
+    command_id: &str,
+) -> Result<Value, String> {
+    if workspace_id.trim().is_empty() {
+        return Err("缺少工作区 ID（invalid_request）".to_string());
+    }
+    if command_id.trim().is_empty() {
+        return Err("缺少命令 ID（invalid_request）".to_string());
+    }
+    let mut body = json!({
+        "workspace_id": workspace_id,
+        "command_id": command_id,
+    });
+    if let Some(name) = name.map(str::trim).filter(|value| !value.is_empty()) {
+        // 服务端上限 60 个字符：先本地拦住，免得把 422 翻成一句含糊的错误。
+        if name.chars().count() > 60 {
+            return Err(format!(
+                "模板名称最长 60 个字符（invalid_request）：{name}"
+            ));
+        }
+        body["name"] = json!(name);
+    }
+    Ok(body)
+}
+
 /// 只读模板 API 客户端；复用同步客户端的地址规范化与错误解析。
 pub struct TemplateApi {
     base_url: String,
@@ -295,6 +327,21 @@ impl TemplateApi {
         )
         .await
     }
+
+    pub async fn copy(
+        &self,
+        access_token: &str,
+        template_id: &str,
+        body: &Value,
+    ) -> Result<Value, ApiError> {
+        self.send(
+            self.http
+                .post(self.url(&format!("/templates/{template_id}/copy")))
+                .bearer_auth(access_token)
+                .json(body),
+        )
+        .await
+    }
 }
 
 /// 取登录态；未登录给出可直接展示的中文提示。
@@ -319,6 +366,36 @@ pub async fn list(state: &AppState, workspace_id: &str) -> Result<Vec<TemplateRo
 pub async fn save(state: &AppState, body: &Value) -> Result<Value, String> {
     let (api, token) = session(state).await?;
     api.save(&token, body).await.map_err(fail)
+}
+
+/// 复制一份模板（定义 + 名称，不含引用它的重演计划）。
+///
+/// 模板不落本地投影，界面每次从服务端读列表，所以这里不需要 pull；
+/// 调用方拿到新 `templateId` 后重新 `list` 一次并选中它即可。
+/// 同一 `command_id` 的重复复制返回同一个副本（`created=false`）。
+pub async fn copy(
+    state: &AppState,
+    workspace_id: &str,
+    template_id: &str,
+    name: Option<&str>,
+) -> Result<Value, String> {
+    if template_id.trim().is_empty() {
+        return Err("缺少模板 ID（invalid_request）".to_string());
+    }
+    let command_id = format!("template-copy:{}", uuid::Uuid::new_v4());
+    let body = copy_body(workspace_id, name, &command_id)?;
+    let (api, token) = session(state).await?;
+    let result = api
+        .copy(&token, template_id, &body)
+        .await
+        .map_err(fail)?;
+    Ok(json!({
+        "templateId": result.get("template_id").cloned().unwrap_or(Value::Null),
+        "sourceTemplateId": result.get("source_template_id").cloned().unwrap_or(Value::Null),
+        "created": result.get("created").and_then(Value::as_bool).unwrap_or(false),
+        "revision": result.get("revision").and_then(Value::as_i64).unwrap_or(1),
+        "commandId": command_id,
+    }))
 }
 
 /// 用模板实例化一棵任务树，然后拉取一次把它落到本地，返回主任务 ID。
@@ -482,5 +559,46 @@ mod tests {
         assert!(error_hint("template_not_found").unwrap().contains("模板不存在"));
         assert!(error_hint("revision_conflict").unwrap().contains("模板已被其他设备修改"));
         assert_eq!(error_hint("plan_not_found"), None, "未知码回落服务端 message");
+    }
+
+    #[test]
+    fn copy_body_omits_name_when_unset() {
+        let body = copy_body("ws-1", None, "cmd-1").expect("构造失败");
+        assert_eq!(
+            body,
+            json!({"workspace_id": "ws-1", "command_id": "cmd-1"}),
+            "没有名称时不发 name 字段，由服务端生成「原名（副本）」"
+        );
+
+        let blank = copy_body("ws-1", Some("   "), "cmd-1").expect("构造失败");
+        assert_eq!(blank, body, "空白名称与省略等价");
+    }
+
+    #[test]
+    fn copy_body_trims_explicit_name() {
+        let body = copy_body("ws-1", Some("  发布流程副本  "), "cmd-2").expect("构造失败");
+        assert_eq!(body["name"], json!("发布流程副本"));
+        assert_eq!(body["workspace_id"], json!("ws-1"));
+        assert_eq!(body["command_id"], json!("cmd-2"));
+    }
+
+    #[test]
+    fn copy_body_requires_workspace_and_command() {
+        let error = copy_body("  ", None, "cmd").expect_err("缺工作区必须报错");
+        assert!(error.contains("invalid_request"), "{error}");
+
+        let error = copy_body("ws-1", None, "").expect_err("缺命令 ID 必须报错");
+        assert!(error.contains("invalid_request"), "{error}");
+    }
+
+    #[test]
+    fn copy_body_rejects_overlong_name() {
+        let name = "模".repeat(61);
+        let error = copy_body("ws-1", Some(&name), "cmd").expect_err("超长名称必须本地拦住");
+        assert!(error.contains("invalid_request"), "{error}");
+        assert!(error.contains("60"), "{error}");
+
+        let ok = "模".repeat(60);
+        assert!(copy_body("ws-1", Some(&ok), "cmd").is_ok(), "正好 60 个字符必须放行");
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.todo.android.core.designsystem.DistributionBar
+import com.todo.android.core.designsystem.ClosedBranchesToggle
 import com.todo.android.core.designsystem.StatNumberCard
 import com.todo.android.core.designsystem.StatsRing
 import com.todo.android.core.designsystem.TimeText
@@ -86,6 +87,15 @@ fun StatsScreen(
             }
         }
         Spacer(Modifier.height(12.dp))
+
+        // 「显示已关闭分支」：统计页没有逐条任务行，开关改变的是统计口径。
+        // 关闭时提示还有多少已关闭分支任务未计入，避免完成率看起来「莫名其妙变高」。
+        ClosedBranchesToggle(
+            showClosed = state.showClosed,
+            closedCount = state.closedTasks,
+            onToggle = viewModel::toggleShowClosed,
+        )
+        Spacer(Modifier.height(8.dp))
 
         Row(
             modifier = Modifier

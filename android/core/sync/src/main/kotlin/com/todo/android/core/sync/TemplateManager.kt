@@ -1,11 +1,14 @@
 package com.todo.android.core.sync
 
 import com.todo.android.core.domain.TemplateDefinitionParser
+import com.todo.android.core.domain.TemplateErrorCodes
 import com.todo.android.core.domain.TemplateNode
 import com.todo.android.core.domain.TemplateOverrides
+import com.todo.android.core.network.ApiFailure
 import com.todo.android.core.network.ApiResult
 import com.todo.android.core.network.api.TemplateApi
 import com.todo.android.core.network.apiCall
+import com.todo.android.core.network.wire.WireTemplateCopyRequest
 import com.todo.android.core.network.wire.WireTemplateInstantiateRequest
 import com.todo.android.core.network.wire.WireTemplateOverrides
 import java.util.UUID
@@ -36,6 +39,15 @@ data class TemplateInstantiateResult(
     /** 同一 `command_id` 重试时为 false（返回已存在的树）。 */
     val created: Boolean,
     val templateRevision: Int,
+)
+
+/** 复制结果：副本 ID、来源模板 ID 与副本修订。 */
+data class TemplateCopyResult(
+    val templateId: String,
+    val sourceTemplateId: String,
+    /** 同一 `command_id` 重试时为 false（返回已存在的副本）。 */
+    val created: Boolean,
+    val revision: Int,
 )
 
 /**
@@ -85,6 +97,47 @@ class TemplateManager @Inject constructor(
             if (templateId != null) put("template_id", templateId)
             if (expectedRevision != null) put("expected_revision", expectedRevision)
         })
+    }
+
+    /**
+     * 复制一份模板（协议 19.4 `POST /v1/templates/{template_id}/copy`）。
+     *
+     * 只复制模板定义与名称（`name` 为空时服务端用「原名（副本）」），
+     * **不复制**引用它的重演计划：副本没有任何计划指向它，不会凭空多出定时任务。
+     * 与 [save] 的区别是内容不用客户端往返：定义留在服务端，避免大模板来回传输。
+     */
+    suspend fun copyTemplate(
+        workspaceId: String,
+        templateId: String,
+        name: String? = null,
+        commandId: String = newCommandId(),
+    ): ApiResult<TemplateCopyResult> {
+        if (templateId.isBlank()) {
+            return ApiResult.Failure(
+                ApiFailure(
+                    code = TemplateErrorCodes.TEMPLATE_NOT_FOUND,
+                    message = "未选择模板",
+                    retryable = false,
+                ),
+            )
+        }
+        val body = WireTemplateCopyRequest(
+            workspaceId = workspaceId,
+            commandId = commandId,
+            name = name?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        return when (val result = apiCall(json) { api.copy(templateId, body) }) {
+            is ApiResult.Success -> ApiResult.Success(
+                TemplateCopyResult(
+                    templateId = result.value.templateId,
+                    sourceTemplateId = result.value.sourceTemplateId,
+                    created = result.value.created,
+                    revision = result.value.revision,
+                ),
+            )
+
+            is ApiResult.Failure -> result
+        }
     }
 
     /**

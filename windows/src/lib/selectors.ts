@@ -197,6 +197,16 @@ export function hiddenBranchTasks(ctx: SelectorContext): Task[] {
   return viewTasks({ ...ctx, showDisabledBranches: true }).filter((task) => !isBranchEnabled(task));
 }
 
+/**
+ * 统计范围内被关闭分支限制的任务。
+ *
+ * 与 `hiddenBranchTasks` 的差别是它同时套了统计时间窗（`statsRange`），
+ * 所以数量正好等于统计视图打开「显示已关闭」后新增的条目。
+ */
+export function hiddenBranchRangeTasks(ctx: SelectorContext): Task[] {
+  return rangeTasks({ ...ctx, showDisabledBranches: true }).filter((task) => !isBranchEnabled(task));
+}
+
 /** 智能清单「今天」的任务：已到开始时间的未完成 + 今天完成（便利贴也用它）。 */
 export function todayTasks(ctx: SelectorContext): Task[] {
   const baseTime = ctx.now;

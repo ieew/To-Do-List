@@ -1425,6 +1425,38 @@ async def list_requests(
     return {"plan_id": plan_id, "requests": rows}
 
 
+async def list_workspace_requests(
+    services: Services,
+    user_id: str,
+    *,
+    workspace_id: str,
+    include_handled: bool = False,
+) -> dict[str, Any]:
+    """一次取回整个工作区的手动请求，按计划分组。
+
+    客户端计划列表此前要为每个计划各发一次请求（N+1），这个端点把它们合并成一次。
+    """
+    async with services.read.acquire() as conn:
+        await require_role(conn, workspace_id, user_id, _READ_ROLES)
+        if include_handled:
+            query = (
+                "SELECT * FROM recurrence_request WHERE workspace_id = ? "
+                "ORDER BY created_at_ms DESC LIMIT 200"
+            )
+        else:
+            query = (
+                "SELECT * FROM recurrence_request WHERE workspace_id = ? AND status = 'pending' "
+                "ORDER BY created_at_ms DESC LIMIT 200"
+            )
+        cursor = await conn.execute(query, (workspace_id,))
+        rows = [dict(row) for row in await cursor.fetchall()]
+        await cursor.close()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(str(row["plan_id"]), []).append(row)
+    return {"workspace_id": workspace_id, "requests": grouped}
+
+
 async def cancel_request(
     services: Services, user_id: str, *, workspace_id: str, plan_id: str, request_id: str
 ) -> dict[str, Any]:

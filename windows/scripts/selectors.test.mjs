@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   doneWindowDays,
   groups,
+  hiddenBranchRangeTasks,
+  hiddenBranchTasks,
   progress,
   rangeTasks,
   searchResults,
@@ -143,4 +145,66 @@ test('doneWindowDays：标签优先于清单', () => {
   assert.equal(doneWindowDays(ctx({ activeListId: 'all' })), null);
   assert.equal(doneWindowDays(ctx({ activeListId: 'work' })), 7);
   assert.equal(doneWindowDays(ctx({ activeListId: 'all', activeTagId: 'x' })), 7);
+});
+
+test('hiddenBranchTasks：关闭分支的任务默认隐藏，计数与开关无关', () => {
+  const tasks = [
+    task({ id: 'on', effective_enabled: true, order: 1 }),
+    task({ id: 'off', effective_enabled: false, order: 2 }),
+    task({ id: 'inherit-off', effective_enabled: false, order: 3 })
+  ];
+
+  // 默认不显示：活动视图里只剩有效启用的任务。
+  const hiddenByDefault = ctx({ tasks });
+  assert.deepEqual(viewTasks(hiddenByDefault).map((t) => t.id), ['on']);
+  assert.deepEqual(hiddenBranchTasks(hiddenByDefault).map((t) => t.id), ['off', 'inherit-off']);
+
+  // 打开开关后它们进入视图；入口上的数字仍按「范围内共有多少关闭分支任务」
+  // 计算，所以不随开关变化（界面在开关打开时改显示「已显示关闭」）。
+  const shown = ctx({ tasks, showDisabledBranches: true });
+  assert.deepEqual(viewTasks(shown).map((t) => t.id), ['on', 'off', 'inherit-off']);
+  assert.deepEqual(hiddenBranchTasks(shown).map((t) => t.id), ['off', 'inherit-off']);
+});
+
+test('hiddenBranchTasks：遵守侧栏的清单与标签范围', () => {
+  const tasks = [
+    task({ id: 'work-off', listId: 'work', effective_enabled: false }),
+    task({ id: 'life-off', listId: 'life', effective_enabled: false })
+  ];
+  assert.deepEqual(
+    hiddenBranchTasks(ctx({ tasks, activeListId: 'work' })).map((t) => t.id),
+    ['work-off']
+  );
+  assert.deepEqual(
+    hiddenBranchTasks(ctx({ tasks, activeTagId: 'x' })).map((t) => t.id),
+    [],
+    '标签范围下只算带该标签的任务'
+  );
+});
+
+test('hiddenBranchRangeTasks：套上统计时间窗，数量等于打开开关后新增的条目', () => {
+  const tasks = [
+    task({ id: 'in-off', dueAt: iso(at(3, 20)), effective_enabled: false }),
+    task({ id: 'out-off', dueAt: iso(at(5, 1)), effective_enabled: false }),
+    task({ id: 'in-on', dueAt: iso(at(3, 18)), effective_enabled: true }),
+    task({ id: 'no-due-off', dueAt: null, effective_enabled: false })
+  ];
+  const off = ctx({ tasks, statsRange: 'month' });
+  assert.deepEqual(rangeTasks(off).map((t) => t.id), ['in-on']);
+  assert.deepEqual(hiddenBranchRangeTasks(off).map((t) => t.id), ['in-off']);
+
+  const on = ctx({ tasks, statsRange: 'month', showDisabledBranches: true });
+  assert.deepEqual(rangeTasks(on).map((t) => t.id), ['in-off', 'in-on']);
+  assert.deepEqual(
+    hiddenBranchRangeTasks(on).map((t) => t.id),
+    ['in-off'],
+    '计数口径不随开关变化：始终是「范围内属于关闭分支的条目」'
+  );
+
+  // statsRange = all 时窗口失效（与 rangeTasks 一致：这一档不做截止时间过滤）。
+  const all = ctx({ tasks, statsRange: 'all' });
+  assert.deepEqual(
+    hiddenBranchRangeTasks(all).map((t) => t.id).sort(),
+    ['in-off', 'no-due-off', 'out-off']
+  );
 });

@@ -1,6 +1,8 @@
 package com.todo.android.core.network.api
 
 import com.todo.android.core.network.wire.WireTemplateListResponse
+import com.todo.android.core.network.wire.WireTemplateCopyRequest
+import com.todo.android.core.network.wire.WireTemplateCopyResponse
 import com.todo.android.core.network.wire.WireTemplateInstantiateRequest
 import com.todo.android.core.network.wire.WireTemplateInstantiateResponse
 import kotlinx.serialization.json.JsonObject
@@ -35,4 +37,16 @@ interface TemplateApi {
         @Path("template_id") templateId: String,
         @Body body: WireTemplateInstantiateRequest,
     ): WireTemplateInstantiateResponse
+
+    /**
+     * 复制一份模板（协议 19.4）。
+     *
+     * 只复制模板定义与名称，**不复制**引用它的重演计划：副本没有任何计划指向它，
+     * 不会凭空多出定时任务。`command_id` 是幂等键，重试返回同一个副本。
+     */
+    @POST("v1/templates/{template_id}/copy")
+    suspend fun copy(
+        @Path("template_id") templateId: String,
+        @Body body: WireTemplateCopyRequest,
+    ): WireTemplateCopyResponse
 }

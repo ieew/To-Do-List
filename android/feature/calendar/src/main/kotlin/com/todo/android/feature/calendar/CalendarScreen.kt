@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -89,6 +90,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.todo.android.core.designsystem.EmptyState
+import com.todo.android.core.designsystem.ClosedBranchesToggle
 import com.todo.android.core.designsystem.LunarDatePickerDialog
 import com.todo.android.core.designsystem.SectionTitle
 import com.todo.android.core.designsystem.TaskRow
@@ -99,6 +101,7 @@ import com.todo.android.core.designsystem.PagerMotion
 import com.todo.android.core.designsystem.PagerSlideMotion
 import com.todo.android.core.designsystem.positionInGroup
 import com.todo.android.core.designsystem.selectionEmphasis
+import com.todo.android.core.domain.ClosedBranchVisibility
 import com.todo.android.core.domain.ScopeFilter
 import java.time.Instant
 import java.time.LocalDate
@@ -424,6 +427,14 @@ fun CalendarScreen(
             }
         }
 
+        // 「显示已关闭分支」：默认隐藏；打开后关闭分支的任务以半透明 + 徽标出现。
+        ClosedBranchesToggle(
+            showClosed = state.showClosed,
+            closedCount = state.closedCount,
+            onToggle = viewModel::toggleShowClosed,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
         SectionTitle(
             // 「全部」范围列出全部任务，标题不能再写选中日。
             text = state.listTitle,
@@ -476,6 +487,11 @@ fun CalendarScreen(
                         nowMs = nowMs,
                         onToggle = { },
                         onClick = { onOpenDetail(task.id) },
+                        // 已关闭分支的任务在开关打开时半透明 + 挂徽标：看得见，但不与常规任务混淆。
+                        modifier = Modifier.alpha(
+                            ClosedBranchVisibility.contentAlpha(task, state.showClosed),
+                        ),
+                        showClosedBadge = ClosedBranchVisibility.showBadge(task, state.showClosed),
                         onLongClick = { rescheduleTarget = task },
                     )
                 }

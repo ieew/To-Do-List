@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  needsRequestPolling,
   pendingRequestOf,
+  plansAwaitingRequests,
   queuedRequestHint,
   queuedRequestOf,
   requestStatusLabel,
@@ -72,4 +74,38 @@ test('queuedRequestHint 与 shortRequestId：等待态一行文案', () => {
     'aaaaaaaaaa…aaaa',
     '超长请求 ID 截断显示'
   );
+});
+
+test('plansAwaitingRequests：只留仍挂着待处理请求的计划', () => {
+  const byPlan = {
+    'plan-1': [request({ plan_id: 'plan-1', status: 'pending' })],
+    'plan-2': [request({ plan_id: 'plan-2', status: 'handled' })],
+    'plan-3': [],
+    'plan-4': undefined
+  };
+  assert.deepEqual(plansAwaitingRequests(['plan-1', 'plan-2', 'plan-3', 'plan-4'], byPlan), [
+    'plan-1'
+  ]);
+  assert.deepEqual(plansAwaitingRequests([], byPlan), [], '没有计划时不轮询任何东西');
+  assert.deepEqual(
+    plansAwaitingRequests(['plan-1'], {}),
+    [],
+    '还没读过请求列表的计划不参与轮询（否则每次打开面板都白跑一轮）'
+  );
+});
+
+test('plansAwaitingRequests：保持传入的计划顺序，便于界面稳定呈现', () => {
+  const byPlan = {
+    b: [request({ plan_id: 'b', status: 'pending' })],
+    a: [request({ plan_id: 'a', status: 'pending' })]
+  };
+  assert.deepEqual(plansAwaitingRequests(['b', 'a'], byPlan), ['b', 'a']);
+});
+
+test('needsRequestPolling：是否有任何计划在等待', () => {
+  const pending = { p1: [request({ status: 'pending' })] };
+  const settled = { p1: [request({ status: 'handled' }), request({ status: 'cancelled' })] };
+  assert.equal(needsRequestPolling(['p1'], pending), true);
+  assert.equal(needsRequestPolling(['p1'], settled), false);
+  assert.equal(needsRequestPolling([], pending), false, '没有计划时不该起定时器');
 });

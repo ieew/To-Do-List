@@ -381,6 +381,7 @@ fun TasksScreen(
             onOpenEditor = templateViewModel::openEditor,
             onCloseEditor = templateViewModel::closeEditor,
             onSaveEditor = templateViewModel::saveEditor,
+            onCopyTemplate = templateViewModel::copyTemplate,
             onSelect = templateViewModel::select,
             onTitle = templateViewModel::setTitle,
             onPriority = templateViewModel::setPriority,

@@ -140,6 +140,22 @@ async def submit_device_run(
     )
 
 
+@router.get("/requests")
+async def list_workspace_requests(
+    workspace_id: str,
+    services: Annotated[Services, Depends(get_services)],
+    user_id: Annotated[str, Depends(get_current_user)],
+    include_handled: bool = False,
+) -> dict:
+    """整个工作区的手动请求（按计划分组），客户端用它替代逐计划查询。"""
+    return await usecase.list_workspace_requests(
+        services,
+        user_id,
+        workspace_id=workspace_id,
+        include_handled=include_handled,
+    )
+
+
 @router.get("/plans/{plan_id}/requests")
 async def list_requests(
     plan_id: str,

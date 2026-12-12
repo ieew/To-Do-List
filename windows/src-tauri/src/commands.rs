@@ -301,6 +301,20 @@ pub async fn template_instantiate(
     Ok(result)
 }
 
+/// 复制一份模板（定义与名称，不含引用它的重演计划）。
+// 模板不落本地投影，所以这里不拉取、也不广播投影更新；
+// 界面拿到新 ID 后自己重新读一次模板列表并选中副本。
+#[tauri::command]
+#[specta::specta]
+pub async fn template_copy(
+    state: State<'_, AppState>,
+    template_id: String,
+    name: Option<String>,
+) -> Result<Value, String> {
+    let workspace_id = with_db(&state, |conn| Ok(active_workspace(conn)))?;
+    templates::copy(&state, &workspace_id, &template_id, name.as_deref()).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn update_task_field(

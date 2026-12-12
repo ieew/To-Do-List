@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CalendarDays, ChevronLeft, ChevronRight, Sparkles } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
+  import { isBranchEnabled } from '../lib/task-tree';
   import type { Task } from '../lib/types';
   import { isOverdue, sameDay } from '../lib/utils';
 
@@ -63,6 +64,20 @@
   );
   const overdue = $derived(store.viewTasks.filter((t) => isOverdue(t)).length);
 
+  /**
+   * 「显示已关闭」入口的数字：当前范围里被关闭分支隐藏的任务数。
+   *
+   * 与任务列表用的是同一个偏好（`store.showDisabledBranches`），所以两个视图
+   * 的开关状态天然同步；再按日历当前可见的日期收窄，数字才等于点开后实际
+   * 多出来的条目（关闭分支里没有截止时间的任务本来就不进日历）。为 0 时不必
+   * 给出入口——点开也不会多出任何条目。
+   */
+  const hiddenBranchCount = $derived(
+    store.hiddenBranchTasks.filter(
+      (task) => !!task.dueAt && days.some((day) => sameDay(new Date(task.dueAt as string), day))
+    ).length
+  );
+
   function shift(delta: number): void {
     if (mode === 'week') {
       anchor = addDays(anchor, delta * 7);
@@ -120,6 +135,23 @@
       <span class="stat-chip" class:is-danger={overdue > 0}>
         逾期 {overdue} 项
       </span>
+      {#if store.showDisabledBranches}
+        <button
+          class="branch-flag is-on"
+          title="收起被关闭分支里的任务"
+          onclick={() => (store.showDisabledBranches = false)}
+        >
+          已显示关闭
+        </button>
+      {:else if hiddenBranchCount > 0}
+        <button
+          class="branch-flag"
+          title="关闭的分支默认不进日历；打开后以灰色显示"
+          onclick={() => (store.showDisabledBranches = true)}
+        >
+          显示已关闭 {hiddenBranchCount}
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -160,6 +192,7 @@
               <button
                 class="calendar-task"
                 class:is-done={task.status === 'done'}
+                class:is-branch-off={!isBranchEnabled(task)}
                 draggable="true"
                 onclick={() => store.openTask(task.id)}
                 ondragstart={(event) => handleDragStart(event, task)}
@@ -210,6 +243,7 @@
               <button
                 class="calendar-task month-task"
                 class:is-done={task.status === 'done'}
+                class:is-branch-off={!isBranchEnabled(task)}
                 draggable="true"
                 onclick={() => store.openTask(task.id)}
                 ondragstart={(event) => handleDragStart(event, task)}
@@ -266,6 +300,8 @@
 
   .calendar-chips {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--space-2);
     flex-shrink: 0;
   }
@@ -288,6 +324,30 @@
     border-color: #fecaca;
     background: #fef2f2;
     color: var(--color-danger);
+  }
+
+  /* 「显示已关闭」开关：与工具栏的同名开关同一套观感（本组件样式隔离，
+     不能复用 Toolbar 里的类）。 */
+  .branch-flag {
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .branch-flag:hover {
+    border-color: var(--color-text-3);
+    color: var(--color-text-2);
+  }
+
+  .branch-flag.is-on {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
   }
 
   .week-grid {
@@ -376,6 +436,23 @@
   .calendar-task.is-done .calendar-task-title {
     text-decoration: line-through;
     color: var(--color-text-3);
+  }
+
+  /* 关闭分支里的任务只在「显示已关闭」打开时出现：灰底 + 半透明，
+     与任务列表的 is-disabled-branch 保持同一观感，避免误当成活动任务。 */
+  .calendar-task.is-branch-off {
+    opacity: 0.55;
+    border-style: dashed;
+    background: var(--color-border-2);
+  }
+
+  .calendar-task.is-branch-off .calendar-task-title {
+    text-decoration: line-through;
+    text-decoration-color: var(--color-border);
+  }
+
+  .calendar-task.is-branch-off .priority-dot {
+    filter: grayscale(1);
   }
 
   .calendar-task-title {

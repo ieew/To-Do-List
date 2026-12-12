@@ -166,11 +166,9 @@ class RecurrencePlansViewModel @Inject constructor(
                     val rows = result.value.map { plan ->
                         PlanRow(plan = plan, latestRun = latestRunOrNull(plan.planId))
                     }
-                    // 待处理请求只对「设备执行」有意义；取不到不影响列表主体。
-                    val requests = result.value
-                        .map { plan -> plan.planId to requestsOrEmpty(plan.planId) }
-                        .filter { (_, value) -> value.isNotEmpty() }
-                        .toMap()
+                    // 待处理请求只对「设备执行」有意义；一次批量取回，按 plan_id 分发到各计划卡。
+                    // 原先对每个计划各发一次（N+1），计划多时请求数线性增长。
+                    val requests = workspaceRequestsOrEmpty()
                     _state.value = _state.value.copy(loading = false, rows = rows, requests = requests)
                 }
 
@@ -334,11 +332,16 @@ class RecurrencePlansViewModel @Inject constructor(
             is com.todo.android.core.network.ApiResult.Failure -> null
         }
 
-    /** 待处理的手动请求；取不到按「没有」处理，不影响列表主体。 */
-    private suspend fun requestsOrEmpty(planId: String): List<PlanRunRequest> =
-        when (val result = manager.loadRequests(workspaceId, planId)) {
+    /**
+     * 整个工作区待处理的手动请求（一条批量请求，而不是每个计划一次）。
+     *
+     * 取不到按「没有排队」处理：排队状态只是列表卡的附加信息，不该拖垮计划列表。
+     * 空组不占位——没有待处理请求的计划不出现在表里。
+     */
+    private suspend fun workspaceRequestsOrEmpty(): Map<String, List<PlanRunRequest>> =
+        when (val result = manager.loadWorkspaceRequests(workspaceId)) {
             is com.todo.android.core.network.ApiResult.Success -> result.value
-            is com.todo.android.core.network.ApiResult.Failure -> emptyList()
+            is com.todo.android.core.network.ApiResult.Failure -> emptyMap()
         }
 
     /**

@@ -117,6 +117,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         commands::template_list,
         commands::template_save,
         commands::template_instantiate,
+        commands::template_copy,
         commands::update_task_field,
         commands::delete_task,
         commands::reorder_task,

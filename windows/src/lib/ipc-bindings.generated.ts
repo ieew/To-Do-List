@@ -22,6 +22,8 @@ export const commands = {
 	templateSave: (body: Value, options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_save", { body }, options),
 	/**  从模板新建一棵任务树：服务端原子写入后本地拉取一次，返回主任务 ID。 */
 	templateInstantiate: (templateId: string, listId: string, title: string | null, notes: string | null, priority: string | null, skipNodeIds: string[], deactivateNodeIds: string[], activateNodeIds: string[], activate: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_instantiate", { templateId, listId, title, notes, priority, skipNodeIds, deactivateNodeIds, activateNodeIds, activate }, options),
+	/**  复制一份模板（定义与名称，不含引用它的重演计划）。 */
+	templateCopy: (templateId: string, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Value>("template_copy", { templateId, name }, options),
 	updateTaskField: (taskId: string, field: string, value: Value, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_task_field", { taskId, field, value }, options),
 	deleteTask: (taskId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_task", { taskId }, options),
 	reorderTask: (taskId: string, targetId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("reorder_task", { taskId, targetId }, options),

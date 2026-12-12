@@ -161,6 +161,44 @@ class TemplateInstantiateViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 复制当前选中的模板（服务端 copy 端点，协议 19.4）。
+     *
+     * 只复制模板本身：定义留在服务端，副本创建后刷新列表并**选中新副本**，
+     * 引用模板的重演计划仍指向原模板，不会因为一次复制多出定时任务。
+     * `command_id` 由仓库生成，网络失败后用同一个 ID 重试不会产生两份副本。
+     */
+    fun copyTemplate() {
+        val state = _state.value
+        val template = state.selected ?: return
+        if (state.busy) return
+        val workspace = projectionHolder.projection.value
+        val role = workspace.members.firstOrNull { it.userId == workspace.currentUserId }?.role
+        if (role !in setOf("owner", "editor")) {
+            _state.value = state.copy(error = "没有权限复制模板")
+            return
+        }
+        val target = workspace.activeWorkspaceId
+        _state.value = state.copy(busy = true, error = null)
+        viewModelScope.launch {
+            when (val result = templates.copyTemplate(target, template.templateId)) {
+                is ApiResult.Success -> {
+                    _state.value = _state.value.copy(
+                        busy = false,
+                        toast = if (result.value.created) "已复制模板" else "副本已存在",
+                    )
+                    // 刷新列表并选中新副本：用户接着就能在副本上实例化。
+                    loadTemplates(target, result.value.templateId)
+                }
+
+                is ApiResult.Failure -> {
+                    val message = templateErrorFor(result.failure.code, result.failure.message).message
+                    _state.value = _state.value.copy(busy = false, error = message ?: "复制模板失败")
+                }
+            }
+        }
+    }
+
     /** 换模板时清除本次覆盖项，留空沿用模板。 */
     fun select(template: TemplateSummary?) {
         _state.value = _state.value.copy(

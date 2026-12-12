@@ -590,3 +590,19 @@ export interface TemplateInstantiateResult {
   /** 本地投影是否发生了变化（真时界面必须刷新）。 */
   changed: boolean;
 }
+
+/**
+ * 模板复制结果。
+ *
+ * 只复制定义与名称：副本名下没有任何重演计划（计划各自绑定 source_id）。
+ */
+export interface TemplateCopyResult {
+  /** 新副本的模板 ID。 */
+  templateId: string;
+  /** 被复制的源模板 ID。 */
+  sourceTemplateId: string | null;
+  /** false 表示同一 command_id 的重复复制，服务端返回了已存在的副本。 */
+  created: boolean;
+  revision: number;
+  commandId: string;
+}

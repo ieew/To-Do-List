@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Activity, CheckCircle2, Clock3, Sparkles } from 'lucide-svelte';
   import { store } from '../lib/store.svelte';
+  import { isBranchEnabled } from '../lib/task-tree';
   import type { StatsRange } from '../lib/types';
   import { isOverdue } from '../lib/utils';
 
@@ -32,13 +33,25 @@
         return {
           ...list,
           total: tasks.length,
-          done: tasks.filter((t) => t.status === 'done').length
+          done: tasks.filter((t) => t.status === 'done').length,
+          /** 其中来自已关闭分支的数量：条形图上用半透明斜纹段标出。 */
+          disabled: tasks.filter((t) => !isBranchEnabled(t)).length
         };
       })
   );
 
   const maxListTotal = $derived(Math.max(1, ...listStats.map((item) => item.total)));
   const maxPriority = $derived(Math.max(1, priorityCounts.high, priorityCounts.mid, priorityCounts.low));
+
+  /**
+   * 「显示已关闭」：与任务列表、日历共用同一个偏好 `store.showDisabledBranches`。
+   *
+   * 入口数字取自统计范围内被隐藏的部分，正好等于打开后各项数字的增幅。
+   */
+  const hiddenCount = $derived(store.hiddenBranchRangeTasks.length);
+
+  /** 当前已计入统计的关闭分支任务数（开关打开时用来标注口径）。 */
+  const disabledInRange = $derived(store.rangeTasks.filter((task) => !isBranchEnabled(task)).length);
 </script>
 
 <div class="main-scroll">
@@ -61,6 +74,23 @@
         {/each}
       </div>
       <span class="fresh-chip"><Activity size="12" />{rangeLabel}</span>
+      {#if store.showDisabledBranches}
+        <button
+          class="branch-flag is-on"
+          title="收起被关闭分支里的任务"
+          onclick={() => (store.showDisabledBranches = false)}
+        >
+          已显示关闭
+        </button>
+      {:else if hiddenCount > 0}
+        <button
+          class="branch-flag"
+          title="关闭的分支默认不计入统计；打开后以半透明口径计入"
+          onclick={() => (store.showDisabledBranches = true)}
+        >
+          显示已关闭 {hiddenCount}
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -104,6 +134,12 @@
     </div>
   </div>
 
+  {#if store.showDisabledBranches && disabledInRange > 0}
+    <div class="branch-note">
+      已计入 {disabledInRange} 项来自已关闭分支的任务；它们不参与提醒与进度，只在开关打开时进入统计。
+    </div>
+  {/if}
+
   <div class="panel-grid">
     <section class="chart-card">
       <div class="chart-head">
@@ -119,6 +155,12 @@
             </span>
             <div class="bar-track">
               <span class="bar-fill" style="width:{(item.total / maxListTotal) * 100}%;background:{item.color}"></span>
+              {#if item.disabled > 0}
+                <span
+                  class="bar-off"
+                  style="width:{(item.disabled / maxListTotal) * 100}%"
+                  title="{item.disabled} 项来自已关闭分支，半透明计入"></span>
+              {/if}
               <span class="bar-done" style="width:{(item.done / maxListTotal) * 100}%"></span>
             </div>
             <span class="bar-value">{item.total} · {item.done}</span>
@@ -210,6 +252,40 @@
     font-size: var(--text-sm);
     font-weight: var(--weight-medium);
     flex-shrink: 0;
+  }
+
+  /* 「显示已关闭」开关：本组件样式隔离，不能复用 Toolbar 里的同名类。 */
+  .branch-flag {
+    flex-shrink: 0;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .branch-flag:hover {
+    border-color: var(--color-text-3);
+    color: var(--color-text-2);
+  }
+
+  .branch-flag.is-on {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+  }
+
+  .branch-note {
+    margin-bottom: var(--space-3);
+    padding: 7px 11px;
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-border-2);
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+    opacity: 0.85;
   }
 
   .stat-cards {
@@ -394,6 +470,19 @@
     border-radius: var(--radius-full);
     background: var(--color-success);
     transition: width var(--duration-progress) var(--ease-standard);
+  }
+
+  /* 来自已关闭分支的那一段：半透明斜纹，压在总长之上、完成段之下。 */
+  .bar-off {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 1;
+    opacity: 0.5;
+    background-image: repeating-linear-gradient(
+      45deg,
+      var(--color-text-3) 0 2px,
+      transparent 2px 4px
+    );
   }
 
   .bar-value {

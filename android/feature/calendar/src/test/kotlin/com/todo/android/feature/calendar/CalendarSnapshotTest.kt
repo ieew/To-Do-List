@@ -31,7 +31,13 @@ class CalendarSnapshotTest {
     private fun ms(day: Int, hour: Int = 9): Long =
         java.time.ZonedDateTime.of(2026, 11, day, hour, 0, 0, 0, zone).toInstant().toEpochMilli()
 
-    private fun task(id: String, dueDay: Int?, categories: List<String> = emptyList(), tags: List<String> = emptyList()) =
+    private fun task(
+        id: String,
+        dueDay: Int?,
+        categories: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        closed: Boolean = false,
+    ) =
         TaskItem(
             id = id,
             title = id,
@@ -52,6 +58,8 @@ class CalendarSnapshotTest {
             completedAtMs = null,
             order = 0.0,
             model = null,
+            branchEnabled = !closed,
+            effectiveEnabled = !closed,
         )
 
     private val projection = WorkspaceProjection.EMPTY.copy(
@@ -69,6 +77,46 @@ class CalendarSnapshotTest {
             task("tagged", dueDay = 29, categories = listOf("cat-work"), tags = listOf("tag-important")),
         ),
     )
+
+    @Test
+    fun `已关闭分支默认不进日历 打开开关后计入当天列表`() {
+        val closedProjection = projection.copy(
+            tasks = projection.tasks + task(
+                "closed-29",
+                dueDay = 29,
+                categories = listOf("cat-work"),
+                closed = true,
+            ),
+        )
+
+        val hidden = CalendarSnapshot.build(
+            projection = closedProjection,
+            selectedDate = today,
+            today = today,
+            allSelected = false,
+            filter = null,
+            nowMs = ms(29, 12),
+            zone = zone,
+        )
+        assertFalse(hidden.tasks.any { it.id == "closed-29" })
+        assertFalse(hidden.showClosed)
+        // 计数不随开关变化：打开后开关仍要用它显示「隐藏已关闭分支」。
+        assertEquals(1, hidden.closedCount)
+
+        val shown = CalendarSnapshot.build(
+            projection = closedProjection,
+            selectedDate = today,
+            today = today,
+            allSelected = false,
+            filter = null,
+            nowMs = ms(29, 12),
+            zone = zone,
+            showClosed = true,
+        )
+        assertTrue(shown.tasks.any { it.id == "closed-29" })
+        assertTrue(shown.showClosed)
+        assertEquals(1, shown.closedCount)
+    }
 
     private fun snapshot(all: Boolean, filter: ScopeFilter? = null) = CalendarSnapshot.build(
         projection = projection,

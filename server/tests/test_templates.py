@@ -281,3 +281,69 @@ async def test_edit_template_stores_tags_and_requires_current_revision(client: A
     task_id = result.json()["root_task_id"]
     task = next(task for task in projection.json()["tasks"] if task["id"] == task_id)
     assert task["tag_ids"] == [prize]
+
+
+async def test_copy_template_clones_definition_without_plans(client: AsyncClient) -> None:
+    """复制模板只复制模板本身：定义一致、名称带副本，且不复制引用它的重演计划。"""
+    token, _user_id, workspace_id = await _setup(client)
+    saved = await _save(client, token, workspace_id)
+    template_id = saved["template_id"]
+
+    plan = await client.post(
+        "/v1/recurrence/plans",
+        json={
+            "workspace_id": workspace_id,
+            "name": "引用原模板的计划",
+            "source_kind": "template",
+            "source_id": template_id,
+            "list_id": f"{workspace_id}-today",
+            "trigger": "manual",
+            "command_id": "plan-uses-template",
+        },
+        headers=auth(token),
+    )
+    assert plan.status_code == 201, plan.text
+
+    copied = await client.post(
+        f"/v1/templates/{template_id}/copy",
+        json={"workspace_id": workspace_id, "command_id": "copy-1"},
+        headers=auth(token),
+    )
+    assert copied.status_code == 201, copied.text
+    body = copied.json()
+    new_id = body["template_id"]
+    assert new_id != template_id and body["created"] is True
+
+    listed = (
+        await client.get(
+            "/v1/templates", params={"workspace_id": workspace_id}, headers=auth(token)
+        )
+    ).json()["templates"]
+    source = next(item for item in listed if item["id"] == template_id)
+    clone = next(item for item in listed if item["id"] == new_id)
+    assert clone["name"] == "设备维护模板（副本）"
+    assert clone["definition"] == source["definition"]
+    assert clone["revision"] == 1
+
+    plans = (
+        await client.get(
+            "/v1/recurrence/plans", params={"workspace_id": workspace_id}, headers=auth(token)
+        )
+    ).json()["plans"]
+    assert [item["plan"]["source_id"] for item in plans] == [template_id]
+
+    again = await client.post(
+        f"/v1/templates/{template_id}/copy",
+        json={"workspace_id": workspace_id, "command_id": "copy-1"},
+        headers=auth(token),
+    )
+    assert again.status_code == 201
+    assert again.json()["template_id"] == new_id
+    assert again.json()["created"] is False
+
+    missing = await client.post(
+        "/v1/templates/not-a-template/copy",
+        json={"workspace_id": workspace_id, "command_id": "copy-2"},
+        headers=auth(token),
+    )
+    assert missing.status_code == 404

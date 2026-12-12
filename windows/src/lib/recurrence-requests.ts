@@ -71,3 +71,29 @@ export function shortRequestId(value: string): string {
   if (!value) return '—';
   return value.length > 18 ? `${value.slice(0, 10)}…${value.slice(-4)}` : value;
 }
+
+/**
+ * 仍需要轮询待处理请求的计划 ID。
+ *
+ * 只有还挂着 pending 请求的计划值得再查一次：执行设备上线后状态会变，
+ * 其余计划的状态不会因为时间流逝而改变，每轮都查只是白花一次往返。
+ */
+export function plansAwaitingRequests(
+  planIds: readonly string[],
+  requestsByPlan: Record<string, RecurrenceRequest[] | null | undefined>
+): string[] {
+  return planIds.filter((planId) => pendingRequestOf(requestsByPlan[planId]) !== null);
+}
+
+/**
+ * 是否需要开启等待态轮询：有任何一个计划还挂着待处理请求就要轮询。
+ *
+ * 抽成纯函数是为了让组件里的 `$effect` 只依赖一个布尔值——依赖整个请求映射
+ * 会让每次刷新都重建计时器，轮询间隔被反复清零。
+ */
+export function needsRequestPolling(
+  planIds: readonly string[],
+  requestsByPlan: Record<string, RecurrenceRequest[] | null | undefined>
+): boolean {
+  return plansAwaitingRequests(planIds, requestsByPlan).length > 0;
+}
